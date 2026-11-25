@@ -11,7 +11,7 @@ Inspired by and built on top of the MIT-licensed tooling from [Saorax/bifrost](h
 - **Patched HashLink 1.15 Parallel GC (`pipeline/hashlink_patch.py`)**: Cross-platform parallel mark worker pool (up to 8 threads, P-core QoS), configurable heap floor (`HL_GC_MIN_BASE`, default 128 MiB), mid-match manual `System.gc()` deferral, and cross-platform `hl_gc_mark_stats` instrumentation.
 - **Direct-Present Fast Path & Zero-Alloc Frame Loop**: Skips redundant fullscreen render-target blit passes when screenshots/flicker checks are inactive, eliminates per-frame `FrameLoop` event/array churn, and reuses `DisplayRenderer` root transform matrices.
 - **Dedicated Non-Blocking UDP Receive Ringbuffer (`native/dopamine_perf.c`, `UdpEndpoint.hx`)**: Drains match UDP sockets immediately on a high-priority background thread into a lock-free SPSC ringbuffer with 512 KB kernel buffers, DSCP EF (`IP_TOS=0xB8`), and macOS `NET_SERVICE_TYPE_RV`.
-- **Zero-Rosetta Apple Silicon Audio & Native SteamAir**: Loads Brawlhalla's native `arm64` `SteamAir.framework` in-process via a universal (`arm64` + `x86_64`) `Adobe AIR_64` FRE ABI shim (`native/dopamine_fre.c`), while bridging the `x86_64`-only Wwise `SoundEngineExtension.framework` through an isolated out-of-process helper (`native/dopamine_audio_helper.c`) with fire-and-forget async hot-path IPC.
+- **Zero-Rosetta Apple Silicon & Linux Wine Audio Bridge**: Loads Brawlhalla's native `arm64` `SteamAir.framework` in-process via a universal (`arm64` + `x86_64`) `Adobe AIR_64` FRE ABI shim (`native/dopamine_fre.c`), while bridging the `x86_64`-only macOS `SoundEngineExtension.framework` (via Rosetta helper) and the Linux Steam depot's Windows `SoundEngineExtension.dll` (via headless Winelib Wine64 helper over loopback TCP -> PipeWire/PulseAudio) with non-blocking async hot-path IPC.
 - **DopamineBH Studio (`app/`)**: Native Rust + `eframe`/`egui` cross-platform desktop launcher (4.7 MB stripped ARM64 binary) with Steam install discovery, one-click native build with live step progress, engine/GC/network/pacer tuning, non-destructive symlink mod overrides, live frame-time telemetry sparklines, and diagnostics.
 
 ## Measured Performance
@@ -27,7 +27,7 @@ Measured locally against Steam Brawlhalla `11.01.17529` (offline live Main Menu,
 | Steady-State Live Menu FPS (`8,970` frames / `2,400`-frame snapshot) | `120.0 FPS` (`avg 8.33 ms`, `p50 8.33 ms`, `p95 8.40-8.50 ms`, `p99 8.50-8.82 ms`, `max 8.83-8.98 ms`) |
 | Per-Frame CPU Game + GPU Render Cost (120 frames) | `~0.04 ms` game + `~0.05 ms` render (`~99%` idle headroom at 120 FPS) |
 | Asset Ingestion | `678 SWFs` (`86,676` symbol classes) parsed in `0.73 s` (`0 ms` main-thread inflate, `824-861 ms` across 2 workers) |
-| Audio / ANE Handling | Safe no-op Wwise `SoundEngineExtension` & offline `SteamAir` stubs when Steam depot ships Windows `.dll` PE binaries |
+| Audio / ANE Handling | Full Wwise `SoundEngineExtension.dll` audio via headless Winelib Wine64 helper (`48 kHz` PipeWire/PulseAudio) + safe offline `SteamAir` / mute fallback |
 | Uncaught Exceptions | `0` |
 
 ### Apple M1 Max, macOS ARM64 Native
@@ -65,9 +65,9 @@ DopamineBH/
 - A legal Steam installation of Brawlhalla (tested with `11.01.17529` on Linux Steam and macOS Steam).
 - Python 3.11+, Clang/LLVM (or GCC) C & C++ toolchain, `pkg-config`, and Rust (`cargo`) to build `DopamineBH Studio`.
 - **Linux system packages**:
-  - **Arch / CachyOS**: `clang gcc pkgconf python git rust sdl2 libglvnd libpng libjpeg-turbo libuv zlib libxkbcommon openssl fontconfig libxcb ttf-dejavu`
-  - **Debian / Ubuntu**: `clang gcc g++ pkg-config python3 git cargo libsdl2-dev libgl-dev libpng-dev libturbojpeg0-dev libuv1-dev zlib1g-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libfontconfig1-dev fonts-dejavu-core`
-  - **Fedora**: `clang gcc gcc-c++ pkgconf-pkg-config python3 git cargo SDL2-devel mesa-libGL-devel libpng-devel turbojpeg-devel libuv-devel zlib-devel libxcb-devel libxkbcommon-devel openssl-devel fontconfig-devel dejavu-sans-fonts`
+  - **Arch / CachyOS**: `clang gcc pkgconf python git rust sdl2 libglvnd libpng libjpeg-turbo libuv zlib libxkbcommon openssl fontconfig libxcb ttf-dejavu` (+ optional `wine` for Wwise game audio)
+  - **Debian / Ubuntu**: `clang gcc g++ pkg-config python3 git cargo libsdl2-dev libgl-dev libpng-dev libturbojpeg0-dev libuv1-dev zlib1g-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libfontconfig1-dev fonts-dejavu-core` (+ optional `wine wine64-tools` for Wwise game audio)
+  - **Fedora**: `clang gcc gcc-c++ pkgconf-pkg-config python3 git cargo SDL2-devel mesa-libGL-devel libpng-devel turbojpeg-devel libuv-devel zlib-devel libxcb-devel libxkbcommon-devel openssl-devel fontconfig-devel dejavu-sans-fonts` (+ optional `wine wine-devel` for Wwise game audio)
   - Note: Native Wayland OpenGL works out of the box; if a compositor has SDL2/Wayland context issues, run with `SDL_VIDEODRIVER=x11`.
 - **macOS (Homebrew)**: `sdl2-compat` (or `sdl2`), `libpng`, `jpeg-turbo`, `libuv`, `zlib`.
 

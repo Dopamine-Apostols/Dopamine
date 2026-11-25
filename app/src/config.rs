@@ -27,7 +27,10 @@ impl Default for DopamineConfig {
         } else {
             "opengl"
         };
-        let default_audio = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        let default_audio = if cfg!(any(
+            target_os = "linux",
+            all(target_os = "macos", target_arch = "aarch64")
+        )) {
             "async-helper"
         } else {
             "native"

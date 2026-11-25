@@ -149,6 +149,78 @@ class TestLaunchEnv(unittest.TestCase):
             self.assertEqual(env["DOPAMINE_DIRECT_PRESENT"], "1")
             self.assertEqual(env["BH_PORT_OFFLINE"], "1")
 
+    def test_launch_env_audio_helper_and_mute(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            client_dir = d / "client"
+            client_dir.mkdir(parents=True)
+            helper = client_dir / "dopamine-audio-helper"
+            helper.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            helper.chmod(0o755)
+            info = paths.InstallInfo(
+                root_dir=d,
+                resources_dir=d,
+                swf_path=d / "BrawlhallaAir.swf",
+                swf_sha256="0" * 64,
+                swf_size=100,
+                game_version="11.01.17529",
+                platform_kind="linux-steam",
+                has_steam_air=True,
+                has_sound_engine=True,
+            )
+            cfg_on = dict(dopamine.DEFAULT_CONFIG, audioMode="async-helper")
+            env_on = dopamine.build_launch_env(
+                info, d / "storage", client_dir, cfg_on,
+                offline=True, seconds=None, shots=None, log_file=d / "boot.txt",
+            )
+            self.assertEqual(env_on.get("DOPAMINE_AUDIO_HELPER"), str(helper))
+            self.assertNotEqual(env_on.get("DOPAMINE_MUTE_AUDIO"), "1")
+
+            cfg_muted = dict(dopamine.DEFAULT_CONFIG, audioMode="muted")
+            env_muted = dopamine.build_launch_env(
+                info, d / "storage", client_dir, cfg_muted,
+                offline=True, seconds=None, shots=None, log_file=d / "boot.txt",
+            )
+            self.assertEqual(env_muted.get("DOPAMINE_MUTE_AUDIO"), "1")
+            self.assertNotIn("DOPAMINE_AUDIO_HELPER", env_muted)
+
+
+class TestLinuxWineAudioHelper(unittest.TestCase):
+    def test_air_spec_exports_wwise_fre_imports(self) -> None:
+        spec = (ROOT / "native" / "dopamine_air.spec").read_text(encoding="utf-8")
+        for sym in (
+            "FREGetObjectAsUint32",
+            "FREGetObjectAsDouble",
+            "FRENewObjectFromUint32",
+            "FREGetArrayElementAt",
+            "FREGetObjectAsUTF8",
+            "ncfre_reset",
+        ):
+            self.assertIn(sym, spec)
+
+    def test_build_native_helpers_linux_wine(self) -> None:
+        import os
+        import platform
+        import shutil
+        from pipeline import build_client
+
+        if platform.system() != "Linux":
+            self.skipTest("Linux-only Wine audio helper build test")
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td)
+            helpers = build_client.build_native_helpers(out)
+            self.assertIn("fre_shim", helpers)
+            self.assertTrue((out / "libAdobeAIR.so").is_file())
+            if shutil.which("winegcc") and shutil.which("winebuild"):
+                self.assertIn("audio_helper", helpers)
+                wrapper = out / "dopamine-audio-helper"
+                self.assertTrue(wrapper.is_file())
+                self.assertTrue(os.access(wrapper, os.X_OK))
+                self.assertTrue((out / "wine-audio" / "Adobe AIR.dll").is_file())
+                self.assertTrue((out / "wine-audio" / "dopamine_air.dll.so").is_file())
+                self.assertTrue((out / "wine-audio" / "x86_64-unix" / "dopamine_air.dll.so").is_file())
+                self.assertTrue((out / "wine-audio" / "DopamineBH-Audio.exe.so").is_file())
+
 
 class TestToolchainDoctor(unittest.TestCase):
     def test_doctor_shape(self) -> None:

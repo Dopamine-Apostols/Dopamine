@@ -29,7 +29,7 @@ DEFAULT_CONFIG = {
     "gcMinBaseMb": 128,
     "gcDeferInMatch": True,
     "fastNet": True,
-    "audioMode": "async-helper" if (platform.system() == "Darwin" and platform.machine().lower() in ("arm64", "aarch64")) else "native",
+    "audioMode": "async-helper" if (platform.system() == "Linux" or (platform.system() == "Darwin" and platform.machine().lower() in ("arm64", "aarch64"))) else "native",
     "offlineMode": False,
     "extraArgs": [],
 }

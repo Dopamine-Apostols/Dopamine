@@ -100,8 +100,122 @@ def _c_compiler() -> str:
     return os.environ.get("CC") or ("clang" if shutil.which("clang") else "cc")
 
 
+def _build_linux_wine_audio_helper(out_dir: Path, native_dir: Path) -> Path | None:
+    """Build Linux Wine64 out-of-process Wwise audio helper using Winelib (winegcc + winebuild).
+
+    Brawlhalla's Steam depot on Linux ships Windows x86_64 SoundEngineExtension.dll (Wwise).
+    Compiling a lightweight Winelib Adobe AIR.dll FRE shim and DopamineBH-Audio.exe.so helper
+    lets the native Linux ELF client play full Wwise music & SFX through PipeWire/PulseAudio
+    without running the game engine under Wine/Proton.
+    """
+    winegcc = shutil.which("winegcc")
+    winebuild = shutil.which("winebuild")
+    if not winegcc or not winebuild:
+        print(
+            "  | note: winegcc/winebuild not found; skipping Linux Wwise audio helper "
+            "(install wine for game audio)",
+            flush=True,
+        )
+        return None
+
+    wine_dir = out_dir / "wine-audio"
+    unix_dir = wine_dir / "x86_64-unix"
+    wine_dir.mkdir(parents=True, exist_ok=True)
+    unix_dir.mkdir(parents=True, exist_ok=True)
+
+    spec_file = native_dir / "dopamine_air.spec"
+    air_dll_target = wine_dir / "dopamine_air.dll"
+    air_so = wine_dir / "dopamine_air.dll.so"
+    air_fake_pe = wine_dir / "Adobe AIR.dll"
+    helper_exe_target = wine_dir / "DopamineBH-Audio.exe"
+
+    # 1. Compile MS-ABI Winelib FRE shim (no spaces in output name to avoid winegcc nm quoting bug)
+    run_cmd(
+        [
+            winegcc, "-m64", "-O2", "-shared",
+            str(spec_file),
+            f"-I{native_dir}",
+            str(native_dir / "dopamine_fre.c"),
+            "-o", str(air_dll_target),
+        ],
+        cwd=ROOT,
+    )
+    shutil.copy2(air_so, unix_dir / "dopamine_air.dll.so")
+
+    # 2. Generate Wine fake PE module named "Adobe AIR.dll" pointing to builtin dopamine_air.dll.so
+    run_cmd(
+        [
+            winebuild, "--dll", "--fake-module", "-m64",
+            "-E", str(spec_file),
+            "-o", str(air_fake_pe),
+        ],
+        cwd=ROOT,
+    )
+
+    # 3. Compile Winelib audio helper binary (loopback TCP IPC + COM/WASAPI + POSIX->Wine path translation)
+    run_cmd(
+        [
+            winegcc, "-m64", "-O2",
+            f"-I{native_dir}",
+            str(native_dir / "dopamine_audio_helper.c"),
+            "-lole32", "-lws2_32",
+            "-o", str(helper_exe_target),
+        ],
+        cwd=ROOT,
+    )
+
+    # 4. Write headless launcher wrapper script invoked by native/dopamine_ane.c
+    helper_wrapper = out_dir / "dopamine-audio-helper"
+    helper_wrapper.write_text(
+        """#!/bin/sh
+set -eu
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+WINE_DIR="$SCRIPT_DIR/wine-audio"
+
+WINE_BIN="${DOPAMINE_WINE:-}"
+if [ -z "$WINE_BIN" ]; then
+    if command -v wine >/dev/null 2>&1; then
+        WINE_BIN="$(command -v wine)"
+    else
+        for cand in \
+            "$HOME/.local/share/Steam/compatibilitytools.d"/*/files/bin/wine \
+            "/usr/share/steam/compatibilitytools.d"/*/files/bin/wine \
+            "$HOME/.local/share/Steam/steamapps/common"/Proton*/files/bin/wine; do
+            if [ -x "$cand" ]; then
+                WINE_BIN="$cand"
+                break
+            fi
+        done
+    fi
+fi
+
+if [ -z "$WINE_BIN" ] || [ ! -x "$WINE_BIN" ]; then
+    echo "dopamine-audio-helper: wine binary not found" >&2
+    exit 127
+fi
+
+WINEPREFIX="${DOPAMINE_WINEPREFIX:-${XDG_CACHE_HOME:-$HOME/.cache}/dopaminebh/wineprefix}"
+mkdir -p "$(dirname "$WINEPREFIX")"
+
+export WINEPREFIX
+export WINEARCH="${WINEARCH:-win64}"
+export WINEDLLPATH="$WINE_DIR${WINEDLLPATH:+:$WINEDLLPATH}"
+export WINEDEBUG="${WINEDEBUG:--all}"
+export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-mscoree,mshtml=}"
+# Keep Wine 100% headless so no X11/Wayland dialogs or focus steals ever occur; PipeWire/PulseAudio uses XDG_RUNTIME_DIR.
+unset DISPLAY
+unset WAYLAND_DISPLAY
+
+exec "$WINE_BIN" "$WINE_DIR/DopamineBH-Audio.exe.so" "$@"
+""",
+        encoding="utf-8",
+    )
+    helper_wrapper.chmod(0o755)
+    return helper_wrapper
+
+
 def build_native_helpers(out_dir: Path) -> dict[str, Path]:
-    """Compile cross-platform FRE shim and (on macOS ARM64) out-of-process x86_64 Wwise audio helper."""
+    """Compile cross-platform FRE shim and out-of-process Wwise audio helper (macOS ARM64 & Linux)."""
     out_dir.mkdir(parents=True, exist_ok=True)
     native_dir = ROOT / "native"
     results: dict[str, Path] = {}
@@ -151,6 +265,10 @@ def build_native_helpers(out_dir: Path) -> dict[str, Path]:
             cwd=ROOT,
         )
         results["fre_shim"] = fre_so
+
+        audio_helper = _build_linux_wine_audio_helper(out_dir, native_dir)
+        if audio_helper is not None:
+            results["audio_helper"] = audio_helper
     return results
 
 

@@ -43,6 +43,10 @@ typedef HMODULE dynlib_t;
 #include <sys/wait.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <arpa/inet.h>
+#include <poll.h>
 #include <errno.h>
 #include <wchar.h>
 #ifdef __APPLE__
@@ -207,15 +211,37 @@ static int g_snd_ctx = 1;
 static pid_t g_audio_pid = -1;
 static int g_audio_wfd = -1;
 static int g_audio_rfd = -1;
+static int g_audio_is_socket = 0;
 static int g_audio_ipc_count = 0;
+static int g_audio_atexit_registered = 0;
+
+static void audio_ipc_close_handles(void) {
+    if (g_audio_wfd >= 0) {
+        close(g_audio_wfd);
+    }
+    if (g_audio_rfd >= 0 && g_audio_rfd != g_audio_wfd) {
+        close(g_audio_rfd);
+    }
+    g_audio_wfd = -1;
+    g_audio_rfd = -1;
+    g_audio_is_socket = 0;
+}
 
 static int ipc_write_all(int fd, const void *buf, size_t n) {
     const uint8_t *p = (const uint8_t *)buf;
     size_t sent = 0;
     while (sent < n) {
-        ssize_t w = write(fd, p + sent, n - sent);
+        ssize_t w;
+#ifdef MSG_NOSIGNAL
+        if (g_audio_is_socket) {
+            w = send(fd, p + sent, n - sent, MSG_NOSIGNAL);
+        } else
+#endif
+        {
+            w = write(fd, p + sent, n - sent);
+        }
         if (w <= 0) {
-            if (errno == EINTR) continue;
+            if (w < 0 && errno == EINTR) continue;
             return 0;
         }
         sent += (size_t)w;
@@ -223,13 +249,25 @@ static int ipc_write_all(int fd, const void *buf, size_t n) {
     return 1;
 }
 
-static int ipc_read_all(int fd, void *buf, size_t n) {
+static int ipc_read_all_timeout(int fd, void *buf, size_t n, int timeout_ms) {
     uint8_t *p = (uint8_t *)buf;
     size_t got = 0;
     while (got < n) {
+        if (timeout_ms > 0) {
+            struct pollfd pfd;
+            pfd.fd = fd;
+            pfd.events = POLLIN;
+            pfd.revents = 0;
+            int pr = poll(&pfd, 1, timeout_ms);
+            if (pr < 0) {
+                if (errno == EINTR) continue;
+                return 0;
+            }
+            if (pr == 0) return 0; /* timed out */
+        }
         ssize_t r = read(fd, p + got, n - got);
         if (r <= 0) {
-            if (errno == EINTR) continue;
+            if (r < 0 && errno == EINTR) continue;
             return 0;
         }
         got += (size_t)r;
@@ -237,8 +275,8 @@ static int ipc_read_all(int fd, void *buf, size_t n) {
     return 1;
 }
 
-static int audio_ipc_send(uint8_t op, uint8_t sync, const char *name, const void *payload, uint32_t payload_len,
-                          int32_t *out_status, double *out_res) {
+static int audio_ipc_send_timeout(uint8_t op, uint8_t sync, const char *name, const void *payload, uint32_t payload_len,
+                                  int timeout_ms, int32_t *out_status, double *out_res) {
     if (g_audio_wfd < 0) return 0;
     uint16_t name_len = name ? (uint16_t)strlen(name) : 0;
     uint8_t hdr[8];
@@ -251,11 +289,64 @@ static int audio_ipc_send(uint8_t op, uint8_t sync, const char *name, const void
     if (payload_len && !ipc_write_all(g_audio_wfd, payload, payload_len)) return 0;
     if (sync) {
         uint8_t rep[12];
-        if (!ipc_read_all(g_audio_rfd, rep, sizeof(rep))) return 0;
+        if (!ipc_read_all_timeout(g_audio_rfd, rep, sizeof(rep), timeout_ms)) return 0;
         if (out_status) memcpy(out_status, rep, 4);
         if (out_res) memcpy(out_res, rep + 4, 8);
     }
     return 1;
+}
+
+static int audio_ipc_send(uint8_t op, uint8_t sync, const char *name, const void *payload, uint32_t payload_len,
+                          int32_t *out_status, double *out_res) {
+    return audio_ipc_send_timeout(op, sync, name, payload, payload_len, 15000, out_status, out_res);
+}
+
+static uint8_t audio_ipc_fn_is_sync(const char *fn) {
+    return (strcmp(fn, "Init") == 0 ||
+            strcmp(fn, "SetBasePath") == 0 ||
+            strcmp(fn, "LoadBank") == 0 ||
+            strcmp(fn, "UnloadBank") == 0 ||
+            strcmp(fn, "RegisterGameObj") == 0 ||
+            strcmp(fn, "PostEvent") == 0) ? 1 : 0;
+}
+
+static void audio_ipc_shutdown(void) {
+    if (g_audio_wfd >= 0) {
+        int32_t st = 0;
+        double r = 0.0;
+        audio_ipc_send_timeout(4, 1, "", NULL, 0, 2000, &st, &r);
+        audio_ipc_close_handles();
+    }
+    if (g_audio_pid > 0) {
+        int waited = 0;
+        for (int i = 0; i < 100; i++) {
+            if (waitpid(g_audio_pid, NULL, WNOHANG) == g_audio_pid) {
+                waited = 1;
+                break;
+            }
+            usleep(20000);
+        }
+        if (!waited) {
+            kill(g_audio_pid, SIGTERM);
+            for (int i = 0; i < 25; i++) {
+                if (waitpid(g_audio_pid, NULL, WNOHANG) == g_audio_pid) {
+                    waited = 1;
+                    break;
+                }
+                usleep(20000);
+            }
+        }
+        if (!waited) {
+            kill(g_audio_pid, SIGKILL);
+            waitpid(g_audio_pid, NULL, 0);
+        }
+        g_audio_pid = -1;
+    }
+    g_audio_ipc_count = 0;
+}
+
+static void audio_ipc_atexit(void) {
+    audio_ipc_shutdown();
 }
 
 static int try_spawn_audio_helper(const char *fw_path, const char *initializer, const char *finalizer) {
@@ -281,6 +372,80 @@ static int try_spawn_audio_helper(const char *fw_path, const char *initializer, 
     }
     if (helper_path[0] == 0 || access(helper_path, X_OK) != 0) return -10;
 
+#ifdef __linux__
+    /* On Linux, communicate with the Wine64 Wwise audio helper over loopback TCP so Wine
+     * stdout/stderr messages never corrupt the binary protocol and EOF triggers clean exit. */
+    int lfd = socket(AF_INET, SOCK_STREAM, 0);
+    if (lfd < 0) return -11;
+    int one = 1;
+    setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    if (bind(lfd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(lfd, 1) != 0) {
+        close(lfd);
+        return -11;
+    }
+    socklen_t alen = sizeof(addr);
+    if (getsockname(lfd, (struct sockaddr *)&addr, &alen) != 0) {
+        close(lfd);
+        return -11;
+    }
+    int port = (int)ntohs(addr.sin_port);
+    char port_str[16];
+    snprintf(port_str, sizeof(port_str), "%d", port);
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(lfd);
+        return -12;
+    }
+    if (pid == 0) {
+        close(lfd);
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            if (devnull > STDERR_FILENO) close(devnull);
+        }
+        execl(helper_path, helper_path, "--tcp", port_str, (char *)NULL);
+        _exit(127);
+    }
+
+    int conn_fd = -1;
+    /* Allow up to 25s for first-time Wine prefix initialization, while failing immediately if child exits */
+    for (int elapsed_ms = 0; elapsed_ms < 25000; elapsed_ms += 100) {
+        struct pollfd pfd;
+        pfd.fd = lfd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int pr = poll(&pfd, 1, 100);
+        if (pr > 0 && (pfd.revents & POLLIN)) {
+            conn_fd = accept(lfd, NULL, NULL);
+            break;
+        }
+        int wst = 0;
+        if (waitpid(pid, &wst, WNOHANG) == pid) {
+            pid = -1;
+            break;
+        }
+    }
+    close(lfd);
+    if (conn_fd < 0) {
+        if (pid > 0) {
+            kill(pid, SIGTERM);
+            waitpid(pid, NULL, 0);
+        }
+        return -13;
+    }
+    setsockopt(conn_fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    g_audio_pid = pid;
+    g_audio_wfd = conn_fd;
+    g_audio_rfd = conn_fd;
+    g_audio_is_socket = 1;
+#else
     int to_child[2], from_child[2];
     if (pipe(to_child) != 0) return -11;
     if (pipe(from_child) != 0) { close(to_child[0]); close(to_child[1]); return -11; }
@@ -303,21 +468,29 @@ static int try_spawn_audio_helper(const char *fw_path, const char *initializer, 
     g_audio_pid = pid;
     g_audio_wfd = to_child[1];
     g_audio_rfd = from_child[0];
+    g_audio_is_socket = 0;
+#endif
+
+    if (!g_audio_atexit_registered) {
+        atexit(audio_ipc_atexit);
+        g_audio_atexit_registered = 1;
+    }
 
     size_t l1 = strlen(initializer) + 1;
     size_t l2 = strlen(finalizer) + 1;
     char *pay = (char *)malloc(l1 + l2);
+    if (!pay) {
+        audio_ipc_shutdown();
+        return -13;
+    }
     memcpy(pay, initializer, l1);
     memcpy(pay + l1, finalizer, l2);
     int32_t st = -1;
     double cnt = 0.0;
-    int ok = audio_ipc_send(1, 1, fw_path, pay, (uint32_t)(l1 + l2), &st, &cnt);
+    int ok = audio_ipc_send_timeout(1, 1, fw_path, pay, (uint32_t)(l1 + l2), 15000, &st, &cnt);
     free(pay);
     if (!ok || st != 0) {
-        close(g_audio_wfd); close(g_audio_rfd);
-        g_audio_wfd = g_audio_rfd = -1;
-        waitpid(g_audio_pid, NULL, 0);
-        g_audio_pid = -1;
+        audio_ipc_shutdown();
         return st ? st : -13;
     }
     g_audio_ipc_count = (int)cnt;
@@ -329,6 +502,8 @@ HL_PRIM int bhsound_load(vbyte *dll_path, vbyte *initializer, vbyte *finalizer) 
     const char *path = (const char *)dll_path;
     const char *init_s = (const char *)initializer;
     const char *fin_s = (const char *)finalizer;
+    const char *muted = getenv("DOPAMINE_MUTE_AUDIO");
+    if (muted && muted[0] == '1') return -5;
 #ifdef _WIN32
     HMODULE m = LoadLibraryA(path);
     if (!m) return -1;
@@ -337,7 +512,7 @@ HL_PRIM int bhsound_load(vbyte *dll_path, vbyte *initializer, vbyte *finalizer) 
 #else
     void *m = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!m) {
-        /* On Apple Silicon ARM64, x86_64 SoundEngineExtension fails dlopen -> bridge via x86_64 audio helper */
+        /* On Apple Silicon ARM64 & Linux, bridge Wwise SoundEngineExtension via out-of-process audio helper */
         int ipc_rc = try_spawn_audio_helper(path, init_s, fin_s);
         return ipc_rc;
     }
@@ -366,11 +541,13 @@ HL_PRIM double bhsound_call(vbyte *name, vbyte *args, int length) {
 #ifndef _WIN32
     if (g_audio_wfd >= 0) {
         /* Non-blocking fire-and-forget for hot per-frame audio events so Wwise never stalls rendering */
-        uint8_t sync = (strcmp(fn, "Init") == 0 || strcmp(fn, "LoadBank") == 0 ||
-                        strcmp(fn, "UnloadBank") == 0 || strcmp(fn, "SetBasePath") == 0) ? 1 : 0;
+        uint8_t sync = audio_ipc_fn_is_sync(fn);
         int32_t st = 0;
         double res = sync ? NAN : 1.0;
-        if (!audio_ipc_send(2, sync, fn, args, (uint32_t)(length > 0 ? length : 0), &st, &res)) return NAN;
+        if (!audio_ipc_send(2, sync, fn, args, (uint32_t)(length > 0 ? length : 0), &st, &res)) {
+            audio_ipc_close_handles();
+            return NAN;
+        }
         return res;
     }
 #endif
@@ -401,13 +578,7 @@ HL_PRIM double bhsound_call(vbyte *name, vbyte *args, int length) {
 
 HL_PRIM void bhsound_dispose(void) {
 #ifndef _WIN32
-    if (g_audio_wfd >= 0) {
-        int32_t st = 0; double r = 0;
-        audio_ipc_send(4, 1, "", NULL, 0, &st, &r);
-        close(g_audio_wfd); close(g_audio_rfd);
-        g_audio_wfd = g_audio_rfd = -1;
-        if (g_audio_pid > 0) { waitpid(g_audio_pid, NULL, 0); g_audio_pid = -1; }
-    }
+    audio_ipc_shutdown();
 #endif
     if (g_snd_ctx_fin) { g_snd_ctx_fin(&g_snd_ctx); g_snd_ctx_fin = NULL; }
     if (g_snd_ext_fin) { g_snd_ext_fin(g_snd_data); g_snd_ext_fin = NULL; }
@@ -659,17 +830,27 @@ HL_PRIM vbyte *ncane_call(int handle, vbyte *name, vbyte *args, int length, int 
 #ifndef _WIN32
     if (e->is_audio_ipc) {
         const char *fn = (const char *)name;
-        uint8_t sync = (strcmp(fn, "Init") == 0 || strcmp(fn, "LoadBank") == 0 ||
-                        strcmp(fn, "UnloadBank") == 0 || strcmp(fn, "SetBasePath") == 0) ? 1 : 0;
+        uint8_t sync = audio_ipc_fn_is_sync(fn);
         int32_t st = 0;
         double res = sync ? 0.0 : 1.0;
-        if (!audio_ipc_send(2, sync, fn, args, (uint32_t)(length > 0 ? length : 0), &st, &res)) {
-            return NULL;
+        if (g_audio_wfd >= 0) {
+            if (!audio_ipc_send(2, sync, fn, args, (uint32_t)(length > 0 ? length : 0), &st, &res)) {
+                /* Do not crash gameplay if the out-of-process audio helper exits unexpectedly */
+                audio_ipc_close_handles();
+                res = 0.0;
+            }
+        } else {
+            res = 0.0;
         }
         BhFreValue rv;
         memset(&rv, 0, sizeof(rv));
-        rv.type = BHFRE_DOUBLE;
-        rv.d = res;
+        if (isfinite(res) && res >= 0.0 && res <= 4294967295.0 && floor(res) == res) {
+            rv.type = BHFRE_UINT;
+            rv.u = (uint32_t)res;
+        } else {
+            rv.type = BHFRE_DOUBLE;
+            rv.d = res;
+        }
         encode_val(&out, &rv, 0);
         result = hl_alloc_bytes(out.length);
         memcpy(result, out.data, (size_t)out.length);
@@ -728,6 +909,12 @@ HL_PRIM vbyte *ncane_pop_event(int *out_handle, int *out_length) {
 HL_PRIM void ncane_dispose(int handle) {
     if (handle < 0 || handle >= g_ext_count) return;
     NcExt *e = &g_exts[handle];
+#ifndef _WIN32
+    if (e->is_audio_ipc) {
+        audio_ipc_shutdown();
+        e->is_audio_ipc = 0;
+    }
+#endif
     if (e->ctx_fin) { e->ctx_fin(&e->token); e->ctx_fin = NULL; }
     if (e->ext_fin) { e->ext_fin(e->data); e->ext_fin = NULL; }
     e->count = 0;

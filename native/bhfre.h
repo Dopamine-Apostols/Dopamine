@@ -47,7 +47,21 @@ typedef struct {
     uint32_t *bits32;
 } FREBitmapData2;
 
-typedef FREObject (*FREFunction)(FREContext ctx, void *functionData, uint32_t argc, FREObject argv[]);
+#if defined(__WINE__) && defined(__x86_64__)
+#define DOPAMINE_FRE_CALL __attribute__((ms_abi))
+#define DOPAMINE_EXPORT __attribute__((visibility("default"), ms_abi))
+#elif defined(__WINE__)
+#define DOPAMINE_FRE_CALL
+#define DOPAMINE_EXPORT __attribute__((visibility("default")))
+#elif defined(_WIN32)
+#define DOPAMINE_FRE_CALL
+#define DOPAMINE_EXPORT __declspec(dllexport)
+#else
+#define DOPAMINE_FRE_CALL
+#define DOPAMINE_EXPORT __attribute__((visibility("default")))
+#endif
+
+typedef FREObject (DOPAMINE_FRE_CALL *FREFunction)(FREContext ctx, void *functionData, uint32_t argc, FREObject argv[]);
 
 typedef struct {
     const uint8_t *name;
@@ -55,12 +69,12 @@ typedef struct {
     FREFunction function;
 } FRENamedFunction;
 
-typedef void (*FREContextInitializer)(void *extData, const uint8_t *ctxType, FREContext ctx,
-                                      uint32_t *numFunctionsToSet, const FRENamedFunction **functionsToSet);
-typedef void (*FREContextFinalizer)(FREContext ctx);
-typedef void (*FREInitializer)(void **extDataToSet, FREContextInitializer *ctxInitializerToSet,
-                               FREContextFinalizer *ctxFinalizerToSet);
-typedef void (*FREFinalizer)(void *extData);
+typedef void (DOPAMINE_FRE_CALL *FREContextInitializer)(void *extData, const uint8_t *ctxType, FREContext ctx,
+                                                        uint32_t *numFunctionsToSet, const FRENamedFunction **functionsToSet);
+typedef void (DOPAMINE_FRE_CALL *FREContextFinalizer)(FREContext ctx);
+typedef void (DOPAMINE_FRE_CALL *FREInitializer)(void **extDataToSet, FREContextInitializer *ctxInitializerToSet,
+                                                 FREContextFinalizer *ctxFinalizerToSet);
+typedef void (DOPAMINE_FRE_CALL *FREFinalizer)(void *extData);
 
 enum {
     BHFRE_UINT = 0,
@@ -81,12 +95,6 @@ typedef struct BhFreValue {
     uint32_t length;
     struct BhFreValue **items;
 } BhFreValue;
-
-#ifdef _WIN32
-#define DOPAMINE_EXPORT __declspec(dllexport)
-#else
-#define DOPAMINE_EXPORT __attribute__((visibility("default")))
-#endif
 
 #ifdef __cplusplus
 extern "C" {

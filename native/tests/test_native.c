@@ -20,6 +20,9 @@
 #include <unistd.h>
 #include <dlfcn.h>
 #include <sys/wait.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <poll.h>
 #include "../bhfre.h"
 
 extern uint64_t dopamine_now_ns(void);
@@ -35,6 +38,10 @@ extern FREResult FRENewObjectFromUTF8(uint32_t length, const uint8_t *value, FRE
 extern FREResult FREGetObjectAsUTF8(FREObject object, uint32_t *length, const uint8_t **value);
 extern FREResult FRENewObjectFromUint32(uint32_t value, FREObject *object);
 extern FREResult FREGetObjectAsUint32(FREObject object, uint32_t *value);
+extern FREResult FRENewObjectFromDouble(double value, FREObject *object);
+extern FREResult FREGetObjectAsDouble(FREObject object, double *value);
+extern FREResult FRESetArrayElementAt(FREObject arrayOrVector, uint32_t index, FREObject value);
+extern FREResult FREGetArrayElementAt(FREObject arrayOrVector, uint32_t index, FREObject *value);
 extern FREResult FRENewObject(const uint8_t *className, uint32_t argc, FREObject argv[], FREObject *object, FREObject *thrown);
 extern FREResult FRESetObjectProperty(FREObject object, const uint8_t *name, FREObject val, FREObject *thrown);
 extern FREResult FREAcquireByteArray(FREObject object, FREByteArray *ba);
@@ -57,6 +64,15 @@ static void test_fre_shim(void) {
 
     assert(FRENewObjectFromUint32(291550, &u) == FRE_OK);
     assert(FREGetObjectAsUint32(u, &n) == FRE_OK && n == 291550);
+
+    FREObject dbl = NULL, arr = NULL, elem = NULL;
+    double dv = 0.0;
+    assert(FRENewObjectFromDouble(75.5, &dbl) == FRE_OK);
+    assert(FREGetObjectAsDouble(dbl, &dv) == FRE_OK && fabs(dv - 75.5) < 1e-9);
+    assert(FREGetObjectAsDouble(u, &dv) == FRE_OK && fabs(dv - 291550.0) < 1e-9);
+    assert(FRENewObject((const uint8_t *)"Array", 0, NULL, &arr, NULL) == FRE_OK);
+    assert(FRESetArrayElementAt(arr, 0, u) == FRE_OK);
+    assert(FREGetArrayElementAt(arr, 0, &elem) == FRE_OK && elem == u);
 
     assert(FRENewObject((const uint8_t *)"flash.utils.ByteArray", 0, NULL, &ba, NULL) == FRE_OK);
     assert(FRENewObjectFromUint32(16, &len_obj) == FRE_OK);
@@ -172,9 +188,38 @@ static void test_live_macos_anes(const char *steam_fw, const char *helper_bin, c
     }
 
     if (helper_bin && sound_fw && access(helper_bin, X_OK) == 0 && access(sound_fw, R_OK) == 0) {
+        int rfd = -1, wfd = -1;
+        pid_t pid = -1;
+#ifdef __linux__
+        int lfd = socket(AF_INET, SOCK_STREAM, 0);
+        assert(lfd >= 0);
+        int one = 1;
+        setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        struct sockaddr_in addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        assert(bind(lfd, (struct sockaddr *)&addr, sizeof(addr)) == 0 && listen(lfd, 1) == 0);
+        socklen_t alen = sizeof(addr);
+        assert(getsockname(lfd, (struct sockaddr *)&addr, &alen) == 0);
+        char port_str[16];
+        snprintf(port_str, sizeof(port_str), "%d", (int)ntohs(addr.sin_port));
+        pid = fork();
+        if (pid == 0) {
+            close(lfd);
+            execl(helper_bin, helper_bin, "--tcp", port_str, (char *)NULL);
+            _exit(127);
+        }
+        struct pollfd pfd = { lfd, POLLIN, 0 };
+        assert(poll(&pfd, 1, 25000) > 0);
+        int cfd = accept(lfd, NULL, NULL);
+        close(lfd);
+        assert(cfd >= 0);
+        rfd = wfd = cfd;
+#else
         int to_c[2], from_c[2];
         assert(pipe(to_c) == 0 && pipe(from_c) == 0);
-        pid_t pid = fork();
+        pid = fork();
         if (pid == 0) {
             dup2(to_c[0], STDIN_FILENO);
             dup2(from_c[1], STDOUT_FILENO);
@@ -183,6 +228,8 @@ static void test_live_macos_anes(const char *steam_fw, const char *helper_bin, c
             _exit(127);
         }
         close(to_c[0]); close(from_c[1]);
+        wfd = to_c[1]; rfd = from_c[0];
+#endif
         const char *init_s = "SoundEngineExtInitializer";
         const char *fin_s = "SoundEngineExtFinalizer";
         uint16_t nlen = (uint16_t)strlen(sound_fw);
@@ -190,22 +237,23 @@ static void test_live_macos_anes(const char *steam_fw, const char *helper_bin, c
         uint8_t hdr[8] = {1, 1, 0, 0, 0, 0, 0, 0};
         memcpy(hdr + 2, &nlen, 2);
         memcpy(hdr + 4, &plen, 4);
-        assert(write(to_c[1], hdr, 8) == 8);
-        assert(write(to_c[1], sound_fw, nlen) == nlen);
-        assert(write(to_c[1], init_s, strlen(init_s) + 1) == (ssize_t)strlen(init_s) + 1);
-        assert(write(to_c[1], fin_s, strlen(fin_s) + 1) == (ssize_t)strlen(fin_s) + 1);
+        assert(write(wfd, hdr, 8) == 8);
+        assert(write(wfd, sound_fw, nlen) == nlen);
+        assert(write(wfd, init_s, strlen(init_s) + 1) == (ssize_t)strlen(init_s) + 1);
+        assert(write(wfd, fin_s, strlen(fin_s) + 1) == (ssize_t)strlen(fin_s) + 1);
         uint8_t rep[12];
-        assert(read(from_c[0], rep, 12) == 12);
+        assert(read(rfd, rep, 12) == 12);
         int32_t st = -1; double cnt = 0;
         memcpy(&st, rep, 4); memcpy(&cnt, rep + 4, 8);
         assert(st == 0 && cnt >= 5.0);
         /* Send dispose */
         uint8_t bye[8] = {4, 1, 0, 0, 0, 0, 0, 0};
-        assert(write(to_c[1], bye, 8) == 8);
-        assert(read(from_c[0], rep, 12) == 12);
-        close(to_c[1]); close(from_c[0]);
+        assert(write(wfd, bye, 8) == 8);
+        assert(read(rfd, rep, 12) == 12);
+        close(wfd);
+        if (rfd != wfd) close(rfd);
         waitpid(pid, NULL, 0);
-        printf("[PASS] Out-of-process x86_64 Wwise SoundEngineExtension loaded via helper (%.0f FRE functions)\n", cnt);
+        printf("[PASS] Out-of-process Wwise SoundEngineExtension loaded via helper (%.0f FRE functions)\n", cnt);
     }
 }
 
