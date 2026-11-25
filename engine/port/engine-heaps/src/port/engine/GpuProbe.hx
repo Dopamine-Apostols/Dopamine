@@ -60,6 +60,7 @@ class GpuProbe {
 	public function draw(e:h3d.Engine):Void {
 		step("clear");
 		e.clear(0xFF000000, 1, 0);
+		shader.setVariable("flipY", e.driver.hasFeature(BottomLeftCoords) && e.getCurrentTarget() != null ? -1.0 : 1.0);
 		shader.setVariable("vc", vc);
 		shader.setVariable("fc", []);
 		shader.setVariable("fs0", texture);

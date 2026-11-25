@@ -324,7 +324,7 @@ class Graphics {
 			var c:flash.display.DisplayObjectContainer = cast o;
 			for (i in 0...c.numChildren) {
 				var child = c.getChildAt(i);
-				if (child == null) continue;
+				if (child == null || !child.visible || child.__isMask) continue;
 				var m = child.transform.matrix;
 				if (space != null) m.concat(space);
 				__readInto(out, child, recurse, m);
@@ -346,12 +346,14 @@ class Graphics {
 				cast paintData(st.paint, space));
 			out.push(stroke);
 			out.push(pathData(st.commands, st.data, space));
+			out.push(new flash.display.GraphicsStroke());
 		}
 	}
 
 	static function paintData(p:port.engine.art.VectorRecord.Paint, space:flash.geom.Matrix):flash.display.IGraphicsData {
-		var m = p.matrix == null ? null : new flash.geom.Matrix(p.matrix[0], p.matrix[1], p.matrix[2], p.matrix[3], p.matrix[4], p.matrix[5]);
-		if (m != null && space != null) m.concat(space);
+		var m = p.matrix == null ? (space != null ? space.clone() : null)
+			: new flash.geom.Matrix(p.matrix[0], p.matrix[1], p.matrix[2], p.matrix[3], p.matrix[4], p.matrix[5]);
+		if (p.matrix != null && space != null) m.concat(space);
 		return switch (p.kind) {
 			case port.engine.art.VectorRecord.Paint.BITMAP: new flash.display.GraphicsBitmapFill(p.bitmap, m, p.repeat, p.smooth);
 			case port.engine.art.VectorRecord.Paint.LINEAR | port.engine.art.VectorRecord.Paint.RADIAL:

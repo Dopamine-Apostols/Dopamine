@@ -69,7 +69,6 @@ class GpuBitmaps {
 			bytes.set(i * 4 + 3, a);
 		}
 		var pixels = new hxd.Pixels(w, h, bytes, BGRA);
-		if (engine.driver.hasFeature(BottomLeftCoords)) pixels.flipY();
 		port.engine.UploadStats.add("gpu bitmap", pixels.width * pixels.height * 4.0);
 		t.uploadPixels(pixels);
 	}
@@ -100,7 +99,7 @@ class GpuBitmaps {
 		var a = ((argb >>> 24) & 255) / 255;
 		fillShader.color.set(((argb >> 16) & 255) / 255 * a, ((argb >> 8) & 255) / 255 * a, (argb & 255) / 255 * a, a);
 		engine.pushTarget(b.__gpu);
-		engine.setRenderZone(x, engine.driver.hasFeature(BottomLeftCoords) ? b.height - y - h : y, w, h);
+		engine.setRenderZone(x, y, w, h);
 		var entered = FxContext.enter();
 		fillFx.render();
 		FxContext.leave(entered);

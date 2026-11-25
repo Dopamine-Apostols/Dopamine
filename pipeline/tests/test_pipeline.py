@@ -165,5 +165,219 @@ class TestToolchainDoctor(unittest.TestCase):
         self.assertTrue(any(f.startswith("-I") for f in flags))
 
 
+class TestSpriteAndRenderFixes(unittest.TestCase):
+    def test_opengl_fbo_coordinate_invariants(self) -> None:
+        heaps_src = ROOT / "engine" / "port" / "engine-heaps" / "src"
+
+        gpu_bitmaps = (heaps_src / "port" / "engine" / "art" / "GpuBitmaps.hx").read_text(encoding="utf-8")
+        self.assertIn("engine.setRenderZone(x, y, w, h);", gpu_bitmaps)
+        self.assertNotIn("b.height - y - h", gpu_bitmaps)
+        self.assertNotIn("pixels.flipY()", gpu_bitmaps)
+
+        gpu_stage3d = (heaps_src / "port" / "engine" / "GpuStage3D.hx").read_text(encoding="utf-8")
+        self.assertIn('shader.setVariable("flipY", flip);', gpu_stage3d)
+        self.assertIn("flip < 0 ? Front : Back", gpu_stage3d)
+        self.assertNotIn("pixels.flipY()", gpu_stage3d)
+
+        gpu_probe = (heaps_src / "port" / "engine" / "GpuProbe.hx").read_text(encoding="utf-8")
+        self.assertIn('shader.setVariable("flipY",', gpu_probe)
+
+        heaps_main = (heaps_src / "port" / "engine" / "HeapsMain.hx").read_text(encoding="utf-8")
+        self.assertNotIn("pixels.flipY()", heaps_main)
+
+        replay_view = (heaps_src / "port" / "engine" / "ReplayViewApp.hx").read_text(encoding="utf-8")
+        self.assertNotIn("pixels.flipY()", replay_view)
+
+        display_renderer = (heaps_src / "port" / "engine" / "DisplayRenderer.hx").read_text(encoding="utf-8")
+        self.assertNotIn("BottomLeftCoords", display_renderer)
+        self.assertIn("MAX_LAYER = 4096", display_renderer)
+
+        stage3d = (heaps_src / "flash" / "display" / "Stage3D.hx").read_text(encoding="utf-8")
+        self.assertNotIn("BASELINE_EXTENDED: 2048", stage3d)
+
+    def test_agal_hxsl_flip_y_and_graphics_read_data_via_haxe(self) -> None:
+        haxe = toolchain.haxe_bin()
+        heaps_lib = toolchain.haxelib_dir("heaps")
+        if not haxe or not haxe.exists() or not heaps_lib.is_dir():
+            self.skipTest("portable Haxe/Heaps toolchain not installed")
+
+        import subprocess
+
+        heaps_src = ROOT / "engine" / "port" / "engine-heaps" / "src"
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            # 1) Test real AgalHxsl compilation to both GLSL (OpenGL) and HLSL (DX11/DX12)
+            agal_test = d / "AgalFlipYTest.hx"
+            agal_test.write_text(
+                """
+import port.engine.agal.AgalHxsl;
+import port.engine.agal.AgalProgram;
+
+class AgalFlipYTest {
+    static var VERTEX = "a001000000a1001800000000000f03000000e400000000010000e4010000000000000001000f04010000e4000000000000000000000000";
+    static var FRAGMENT = "a001000000a1012800000000000f03010000e4040000000000000005000010";
+    static function main() {
+        var v = new AgalProgram(haxe.io.Bytes.ofHex(VERTEX));
+        var f = new AgalProgram(haxe.io.Bytes.ofHex(FRAGMENT));
+        var shared = AgalHxsl.build(v, f, ["float2", "float2"]);
+        var hasFlip = false;
+        for (vr in shared.data.vars) {
+            if (vr.name == "flipY" && vr.kind == hxsl.Ast.VarKind.Param && vr.type == hxsl.Ast.Type.TFloat) {
+                hasFlip = true;
+            }
+        }
+        if (!hasFlip) throw "flipY float Param missing";
+
+        var cache = @:privateAccess new hxsl.Cache();
+        var linkShader = cache.getLinkShader([hxsl.Output.Value("output.color")]);
+        var linked = new hxsl.Linker(Default).link([@:privateAccess linkShader.shader.data, shared.data]);
+        var split = new hxsl.Splitter().split(linked, false);
+        var g = new hxsl.GlslOut();
+        g.version = 330;
+        var glsl = g.run(split[0]);
+        var hlsl = new hxsl.HlslOut().run(split[0]);
+        if (glsl.indexOf("flipY") < 0) throw "GLSL missing flipY: " + glsl;
+        if (hlsl.indexOf("flipY") < 0) throw "HLSL missing flipY: " + hlsl;
+    }
+}
+""",
+                encoding="utf-8",
+            )
+            format_lib = toolchain.haxelib_dir("format")
+            py_out = d / "agal_test.py"
+            r1 = subprocess.run(
+                [
+                    str(haxe),
+                    "-cp", str(d),
+                    "-cp", str(heaps_src),
+                    "-cp", str(heaps_lib),
+                    "-cp", str(format_lib),
+                    "-main", "AgalFlipYTest",
+                    "--python", str(py_out),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r1.returncode, 0, f"AgalFlipYTest compile failed:\nSTDOUT:\n{r1.stdout}\nSTDERR:\n{r1.stderr}")
+            r1_run = subprocess.run([sys.executable, str(py_out)], capture_output=True, text=True)
+            self.assertEqual(r1_run.returncode, 0, f"AgalFlipYTest run failed:\nSTDOUT:\n{r1_run.stdout}\nSTDERR:\n{r1_run.stderr}")
+
+            # 2) Test real Graphics.readGraphicsData + drawGraphicsData 3-tuple alignment & stroke termination
+            stubs_candidates = sorted((ROOT / "build" / "work" / "build").glob("port-heaps-*/e1/stubs"))
+            if stubs_candidates:
+                stubs_dir = stubs_candidates[-1]
+                (d / "Single.hx").write_text("typedef Single = Float;\n", encoding="utf-8")
+                for rel, src in [
+                    ("flash/display/Loader.hx", "package flash.display; class Loader extends DisplayObjectContainer { public var contentLoaderInfo:LoaderInfo; public function new() super(); }\n"),
+                    ("flash/display/BitmapData.hx", "package flash.display; class BitmapData implements IBitmapDrawable { public var width:Int; public var height:Int; public var __gpu:Dynamic; public function new(w:Int = 0, h:Int = 0, t:Bool = true, c:UInt = 0) { width = w; height = h; } public function dispose():Void {} public function clone():BitmapData return this; }\n"),
+                    ("port/runtime/Twips.hx", "package port.runtime; class Twips { public static function snap(r:flash.geom.Rectangle):flash.geom.Rectangle return r; }\n"),
+                    ("port/runtime/swf/SwfSymbols.hx", "package port.runtime.swf; class SwfSymbols { public static function resolve(d:Dynamic, n:String):Dynamic return null; public static function has(d:Dynamic, n:String):Bool return false; }\n"),
+                    ("port/runtime/AS3Vector.hx", "package port.runtime; class AS3Vector { public var length:Int = 0; public function getNumber(i:Int):Float return 0; public function getInt(i:Int):Int return 0; public function get(i:Int):Dynamic return null; }\n"),
+                    ("port/engine/NativeIntMap.hx", "package port.engine; typedef NativeIntMap<T> = Map<Int, T>;\n"),
+                ]:
+                    p = d / rel
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text(src, encoding="utf-8")
+                gfx_test = d / "GraphicsReadDataTest.hx"
+                gfx_test.write_text(
+                    """
+import flash.display.GraphicsEndFill;
+import flash.display.GraphicsGradientFill;
+import flash.display.GraphicsPath;
+import flash.display.GraphicsSolidFill;
+import flash.display.GraphicsStroke;
+import flash.display.Shape;
+import flash.display.Sprite;
+import flash.geom.Matrix;
+
+class GraphicsReadDataTest {
+    static function main() {
+        var root = new Sprite();
+        root.visible = false; // queried root must still be read
+
+        var stroked = new Shape();
+        stroked.graphics.lineStyle(2.0, 0x112233, 1.0);
+        stroked.graphics.moveTo(0, 0);
+        stroked.graphics.lineTo(10, 10);
+        root.addChild(stroked);
+
+        var hidden = new Shape();
+        hidden.visible = false;
+        hidden.graphics.beginFill(0xABCDEF, 1.0);
+        hidden.graphics.drawRect(0, 0, 5, 5);
+        hidden.graphics.endFill();
+        root.addChild(hidden);
+
+        var maskShape = new Shape();
+        maskShape.graphics.beginFill(0x999999, 1.0);
+        maskShape.graphics.drawRect(0, 0, 5, 5);
+        maskShape.graphics.endFill();
+        root.addChild(maskShape);
+
+        var filled = new Shape();
+        filled.mask = maskShape;
+        filled.graphics.beginFill(0x445566, 1.0);
+        filled.graphics.drawRect(1, 2, 10, 20);
+        filled.graphics.endFill();
+        root.addChild(filled);
+
+        var gradChild = new Shape();
+        gradChild.x = 12;
+        gradChild.y = 34;
+        gradChild.graphics.beginGradientFill(flash.display.GradientType.LINEAR, [0x111111, 0x222222], [1.0, 1.0], [0, 255], null);
+        gradChild.graphics.drawRect(0, 0, 8, 8);
+        gradChild.graphics.endFill();
+        root.addChild(gradChild);
+
+        var data = root.graphics.readGraphicsData(true);
+        // Expected 3 items (stroke) + 3 items (solid fill) + 3 items (gradient fill) = 9
+        if (data.length != 9) throw "expected 9 items, got " + data.length;
+        if (!Std.isOfType(data[0], GraphicsStroke) || (cast data[0] : GraphicsStroke).fill == null) throw "item 0 should be active stroke";
+        if (!Std.isOfType(data[1], GraphicsPath)) throw "item 1 should be stroke path";
+        if (!Std.isOfType(data[2], GraphicsStroke) || (cast data[2] : GraphicsStroke).fill != null) throw "item 2 should be closing empty stroke";
+        if (!Std.isOfType(data[3], GraphicsSolidFill) || (cast data[3] : GraphicsSolidFill).color != 0x445566) throw "item 3 should be solid fill on stride-3 alignment";
+        if (!Std.isOfType(data[4], GraphicsPath)) throw "item 4 should be fill path";
+        if (!Std.isOfType(data[5], GraphicsEndFill)) throw "item 5 should be endFill";
+        if (!Std.isOfType(data[6], GraphicsGradientFill)) throw "item 6 should be gradient fill on stride-3 alignment";
+        var gm = (cast data[6] : GraphicsGradientFill).matrix;
+        if (gm == null || Math.abs(gm.tx - 12) > 1e-6 || Math.abs(gm.ty - 34) > 1e-6) throw "gradient fill lost parent transform";
+
+        // Perform stride-3 color swap like GraphicsRender.CreateSrcBitmap and replay via drawGraphicsData
+        var count = Std.int(data.length / 3);
+        for (i in 0...count) {
+            var item = data[i * 3];
+            if (Std.isOfType(item, GraphicsSolidFill)) {
+                (cast item : GraphicsSolidFill).color = 0xFF00AA;
+            }
+        }
+        var out = new Sprite();
+        out.graphics.drawGraphicsData(data);
+        if (out.graphics.strokes.length != 1) throw "stroke leaked into subsequent fills: strokes=" + out.graphics.strokes.length;
+        if (out.graphics.fills.length != 2) throw "expected 2 fills, got " + out.graphics.fills.length;
+        if (out.graphics.fills[0].paint.color != 0xFF00AA) throw "solid fill color swap missed";
+    }
+}
+""",
+                    encoding="utf-8",
+                )
+                r2 = subprocess.run(
+                    [
+                        str(haxe),
+                        "-cp", str(format_lib),
+                        "-cp", str(heaps_lib),
+                        "-cp", str(ROOT / "engine" / "port" / "runtime" / "haxe"),
+                        "-cp", str(stubs_dir),
+                        "-cp", str(heaps_src),
+                        "-cp", str(d),
+                        "--macro", "allowPackage('flash')",
+                        "-main", "GraphicsReadDataTest",
+                        "--interp",
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(r2.returncode, 0, f"GraphicsReadDataTest failed:\nSTDOUT:\n{r2.stdout}\nSTDERR:\n{r2.stderr}")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -36,7 +36,7 @@ class Stage3D extends flash.events.EventDispatcher {
 
 	static function maxBackBuffer(profile:flash.display3D.Context3DProfile):Int {
 		return switch (profile) {
-			case BASELINE | BASELINE_CONSTRAINED | BASELINE_EXTENDED: 2048;
+			case BASELINE | BASELINE_CONSTRAINED: 2048;
 			default: 4096;
 		}
 	}

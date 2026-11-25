@@ -255,7 +255,6 @@ class HeapsMain extends hxd.App {
 		if (shot == null) return;
 		try {
 			var pixels = target.capturePixels();
-			if (e.driver.hasFeature(BottomLeftCoords)) pixels.flipY();
 			sys.io.File.saveBytes(shot, pixels.toPNG());
 			log("shot " + shot + " at frame " + (frames - 1) + (isBlack(pixels) ? " BLACK FRAME" : "") + ": " + gpuState());
 		} catch (error:Dynamic) {

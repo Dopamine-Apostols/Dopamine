@@ -372,7 +372,6 @@ class ReplayViewApp extends HeapsMain {
 		sentFrame = frames;
 		try {
 			var pixels = capture(shrunk(e), e);
-			if (e.driver.hasFeature(BottomLeftCoords)) pixels.flipY();
 			var format = switch (pixels.format) {
 				case RGBA: 0;
 				case BGRA: 1;

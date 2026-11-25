@@ -66,7 +66,6 @@ class GpuStage3D implements Stage3DBackend {
 			return;
 		}
 		var pixels = target.capturePixels();
-		if (engine.driver.hasFeature(BottomLeftCoords)) pixels.flipY();
 		pixels.convert(BGRA);
 		copyInto(pixels.bytes, pixels.width, pixels.height, destination);
 	}
@@ -139,6 +138,8 @@ class GpuStage3D implements Stage3DBackend {
 			cache.lists.set(key, new hxsl.ShaderList(shader));
 			cache.lastShader = shader;
 		}
+		var flip = engine.driver.hasFeature(BottomLeftCoords) && engine.getCurrentTarget() != null ? -1.0 : 1.0;
+		shader.setVariable("flipY", flip);
 		shader.setVariable("vc", constants(c.vertexConstants, cache.vcCount, cache.vc));
 		shader.setVariable("fc", constants(c.fragmentConstants, cache.fcCount, cache.fc));
 		for (ins in cache.fragment.instructions) if (ins.sampler != null) {
@@ -164,8 +165,8 @@ class GpuStage3D implements Stage3DBackend {
 		var indexes = indexBuffer3D(indexBuffer);
 		pass.blend(blend(c.blend.source), blend(c.blend.destination));
 		pass.culling = switch (c.culling) {
-			case Context3DTriangleFace.BACK: Back;
-			case Context3DTriangleFace.FRONT: Front;
+			case Context3DTriangleFace.BACK: flip < 0 ? Front : Back;
+			case Context3DTriangleFace.FRONT: flip < 0 ? Back : Front;
 			case Context3DTriangleFace.FRONT_AND_BACK: Both;
 			default: None;
 		};

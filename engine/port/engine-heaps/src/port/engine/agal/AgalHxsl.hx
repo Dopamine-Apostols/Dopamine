@@ -38,7 +38,9 @@ class AgalHxsl {
 	var samplers:Map<Int, TVar> = new Map();
 	var vc:TVar;
 	var fc:TVar;
+	var flipY:TVar;
 	var position:TVar;
+	var vertexOut:TVar;
 	var color:TVar;
 	var temps:Map<Int, TVar>;
 	var program:AgalProgram;
@@ -54,8 +56,10 @@ class AgalHxsl {
 		vars.push(output);
 		vc = variable("vc", TArray(V4, SConst(constantCount(vertex))), Param);
 		fc = variable("fc", TArray(V4, SConst(constantCount(fragment))), Param);
+		flipY = variable("flipY", TFloat, Param);
 		vars.push(vc);
 		vars.push(fc);
+		vars.push(flipY);
 	}
 
 	static function variable(name:String, type:Type, kind:VarKind, ?parent:TVar):TVar {
@@ -79,9 +83,21 @@ class AgalHxsl {
 		this.program = program;
 		temps = new Map();
 		written = new Map();
+		vertexOut = kind == Vertex ? variable("op", V4, Local) : null;
 		var body:Array<TExpr> = [];
 		for (ins in program.instructions) instruction(ins, body);
 		var decls = [for (index => v in temps) ex(TVarDecl(v, splat(float(0))), TVoid)];
+		if (vertexOut != null) {
+			decls.unshift(ex(TVarDecl(vertexOut, splat(float(0))), TVoid));
+			var op = ex(TVar(vertexOut), V4);
+			var flipped = call(Vec4, [
+				swiz(op, [X]),
+				ex(TBinop(OpMult, swiz(op, [Y]), ex(TVar(flipY), TFloat)), TFloat),
+				swiz(op, [Z]),
+				swiz(op, [W])
+			], V4);
+			body.push(ex(TBinop(OpAssign, ex(TVar(position), V4), flipped), V4));
+		}
 		var ref = variable(name, TFun([{args: [], ret: TVoid}]), Function);
 		return {kind: kind, ref: ref, args: [], ret: TVoid, expr: ex(TBlock(decls.concat(body)), TVoid)};
 	}
@@ -160,7 +176,7 @@ class AgalHxsl {
 
 	function destination(ins:Instruction):TVar {
 		return switch (ins.destType) {
-			case RegisterType.Output: program.type == AgalProgram.VERTEX ? position : color;
+			case RegisterType.Output: program.type == AgalProgram.VERTEX ? vertexOut : color;
 			case RegisterType.Temporary: temp(ins.destIndex);
 			case RegisterType.Varying: varying(ins.destIndex);
 			default: throw "AGAL: register type " + ins.destType + " cannot be written";

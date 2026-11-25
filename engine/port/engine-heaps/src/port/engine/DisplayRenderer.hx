@@ -20,6 +20,7 @@ class DisplayRenderer {
 	public static var filterMathSeconds(default, null) = 0.0;
 
 	static inline var KEEP = 120;
+	static inline var MAX_LAYER = 4096;
 
 	var engine:h3d.Engine;
 	var raster:VectorRaster;
@@ -122,7 +123,7 @@ class DisplayRenderer {
 		frame++;
 		width = engine.width;
 		height = engine.height;
-		ySign = engine.driver.hasFeature(BottomLeftCoords) && engine.getCurrentTarget() != null ? -1 : 1;
+		ySign = 1;
 		layers = [];
 		stageRef = stage;
 		clip = null;
@@ -684,8 +685,8 @@ class DisplayRenderer {
 		var w = Math.ceil(x1) + mx - ox, h = Math.ceil(y1) + my - oy;
 		var saved = clip;
 		clip = outerClip;
-		if (w > VectorRaster.MAX || h > VectorRaster.MAX) {
-			skip("filter layer over " + VectorRaster.MAX + " px");
+		if (w > MAX_LAYER || h > MAX_LAYER) {
+			skip("filter layer over " + MAX_LAYER + " px");
 			for (q in inner) {
 				q.mul = [q.mul[0] * mul[0], q.mul[1] * mul[1], q.mul[2] * mul[2], q.mul[3] * mul[3]];
 				q.add = [q.add[0] * mul[0] + add[0], q.add[1] * mul[1] + add[1], q.add[2] * mul[2] + add[2],
