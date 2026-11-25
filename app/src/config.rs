@@ -1,0 +1,294 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DopamineConfig {
+    pub renderer: String,
+    pub display_mode: String,
+    pub vsync: bool,
+    pub fps_cap: u32,
+    pub precision_pacer: bool,
+    pub direct_present: bool,
+    pub pcore_qos: bool,
+    pub gc_min_base_mb: u32,
+    pub gc_defer_in_match: bool,
+    pub fast_net: bool,
+    pub audio_mode: String,
+    pub offline_mode: bool,
+    pub extra_args: Vec<String>,
+}
+
+impl Default for DopamineConfig {
+    fn default() -> Self {
+        let default_renderer = if cfg!(target_os = "windows") {
+            "dx11"
+        } else {
+            "opengl"
+        };
+        let default_audio = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            "async-helper"
+        } else {
+            "native"
+        };
+        Self {
+            renderer: default_renderer.to_string(),
+            display_mode: "game".to_string(),
+            vsync: false,
+            fps_cap: 120,
+            precision_pacer: true,
+            direct_present: true,
+            pcore_qos: true,
+            gc_min_base_mb: 128,
+            gc_defer_in_match: true,
+            fast_net: true,
+            audio_mode: default_audio.to_string(),
+            offline_mode: false,
+            extra_args: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TelemetrySnapshot {
+    #[serde(default)]
+    pub arch: String,
+    #[serde(default)]
+    pub renderer: String,
+    #[serde(default)]
+    pub total_frames: u64,
+    #[serde(default)]
+    pub fps: f64,
+    #[serde(default)]
+    pub avg_ms: f64,
+    #[serde(default)]
+    pub p50_ms: f64,
+    #[serde(default)]
+    pub p95_ms: f64,
+    #[serde(default)]
+    pub p99_ms: f64,
+    #[serde(default)]
+    pub max_ms: f64,
+    #[serde(default)]
+    pub hitches: u64,
+    #[serde(default)]
+    pub memory_mb: f64,
+    #[serde(default)]
+    pub suppressed_gc_calls: u64,
+    #[serde(default)]
+    pub uptime_sec: f64,
+    #[serde(default)]
+    pub frame_history_ms: Vec<f64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BuildManifest {
+    #[serde(default)]
+    pub game_version: String,
+    #[serde(default)]
+    pub swf_sha256: String,
+    #[serde(default)]
+    pub resources_dir: String,
+    #[serde(default)]
+    pub binary: String,
+    #[serde(default)]
+    pub arch: String,
+    #[serde(default)]
+    pub os: String,
+    #[serde(default)]
+    pub built_at: String,
+    #[serde(default)]
+    pub build_seconds: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ModEntry {
+    pub name: String,
+    pub path: PathBuf,
+    pub enabled: bool,
+    pub file_count: usize,
+}
+
+pub fn find_workspace_root() -> PathBuf {
+    if let Ok(env_root) = std::env::var("DOPAMINE_ROOT") {
+        let p = PathBuf::from(env_root);
+        if p.join("dopamine.py").exists() {
+            return p;
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        for anc in cwd.ancestors() {
+            if anc.join("dopamine.py").exists() {
+                return anc.to_path_buf();
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        for anc in exe.ancestors() {
+            if anc.join("dopamine.py").exists() {
+                return anc.to_path_buf();
+            }
+        }
+    }
+    PathBuf::from(".")
+}
+
+pub fn discover_game_dir() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(env_dir) = std::env::var("DOPAMINE_GAME_DIR") {
+        candidates.push(PathBuf::from(env_dir));
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let h = PathBuf::from(home);
+        candidates.push(
+            h.join("Library/Application Support/Steam/steamapps/common/Brawlhalla/Brawlhalla.app/Contents/Resources"),
+        );
+        candidates.push(h.join(".steam/steam/steamapps/common/Brawlhalla"));
+        candidates.push(h.join(".local/share/Steam/steamapps/common/Brawlhalla"));
+    }
+    if let Ok(pf) = std::env::var("ProgramFiles(x86)") {
+        candidates.push(PathBuf::from(pf).join("Steam/steamapps/common/Brawlhalla"));
+    }
+    for c in candidates {
+        if c.join("BrawlhallaAir.swf").is_file() {
+            return Some(c);
+        }
+        let app_res = c.join("Brawlhalla.app/Contents/Resources");
+        if app_res.join("BrawlhallaAir.swf").is_file() {
+            return Some(app_res);
+        }
+    }
+    None
+}
+
+pub fn load_config(root: &Path) -> DopamineConfig {
+    let path = root.join("build").join("dopamine-config.json");
+    if let Ok(text) = fs::read_to_string(&path) {
+        if let Ok(cfg) = serde_json::from_str::<DopamineConfig>(&text) {
+            return cfg;
+        }
+    }
+    DopamineConfig::default()
+}
+
+pub fn save_config(root: &Path, cfg: &DopamineConfig) -> Result<(), String> {
+    let path = root.join("build").join("dopamine-config.json");
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+    fs::write(&path, format!("{json}\n")).map_err(|e| e.to_string())
+}
+
+pub fn load_manifest(root: &Path) -> Option<BuildManifest> {
+    let path = root.join("build/client/build-manifest.json");
+    let text = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+pub fn load_telemetry(root: &Path) -> Option<TelemetrySnapshot> {
+    for rel in [
+        "build/storage/dopamine-telemetry.json",
+        "build/bench/storage/dopamine-telemetry.json",
+    ] {
+        let p = root.join(rel);
+        if let Ok(text) = fs::read_to_string(p) {
+            if let Ok(snap) = serde_json::from_str(&text) {
+                return Some(snap);
+            }
+        }
+    }
+    None
+}
+
+pub fn scan_mods(root: &Path) -> Vec<ModEntry> {
+    let mods_root = root.join("build/mods");
+    let active_root = root.join("build/mods-active");
+    let mut entries = Vec::new();
+    let Ok(rd) = fs::read_dir(&mods_root) else {
+        return entries;
+    };
+    for item in rd.flatten() {
+        let path = item.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = item.file_name().to_string_lossy().to_string();
+        let enabled = active_root.join(&name).exists();
+        let file_count = count_files(&path);
+        entries.push(ModEntry {
+            name,
+            path,
+            enabled,
+            file_count,
+        });
+    }
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    entries
+}
+
+pub fn set_mod_enabled(root: &Path, mod_entry: &ModEntry, enable: bool) -> Result<(), String> {
+    let active_root = root.join("build/mods-active");
+    fs::create_dir_all(&active_root).map_err(|e| e.to_string())?;
+    let link = active_root.join(&mod_entry.name);
+    if link.exists() || link.symlink_metadata().is_ok() {
+        if link.is_dir() && !link.is_symlink() {
+            fs::remove_dir_all(&link).map_err(|e| e.to_string())?;
+        } else {
+            fs::remove_file(&link).map_err(|e| e.to_string())?;
+        }
+    }
+    if enable {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&mod_entry.path, &link).map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(&mod_entry.path, &link).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn count_files(dir: &Path) -> usize {
+    let mut n = 0;
+    if let Ok(rd) = fs::read_dir(dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                n += count_files(&p);
+            } else {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_roundtrip_json() {
+        let cfg = DopamineConfig {
+            fps_cap: 240,
+            gc_min_base_mb: 256,
+            extra_args: vec!["-unlockfps".to_string()],
+            ..DopamineConfig::default()
+        };
+        let s = serde_json::to_string(&cfg).expect("serialize");
+        let parsed: DopamineConfig = serde_json::from_str(&s).expect("deserialize");
+        assert_eq!(cfg, parsed);
+    }
+
+    #[test]
+    fn telemetry_parses_engine_json() {
+        let raw = r#"{"arch":"macOS-ARM64 (Apple Silicon Native)","renderer":"opengl","totalFrames":600,"fps":120.1,"avgMs":8.32,"p50Ms":8.33,"p95Ms":8.41,"p99Ms":8.55,"maxMs":9.1,"hitches":0,"memoryMb":142.5,"suppressedGcCalls":2,"uptimeSec":5.0,"frameHistoryMs":[8.32,8.33]}"#;
+        let snap: TelemetrySnapshot = serde_json::from_str(raw).expect("parse telemetry");
+        assert!(snap.arch.contains("ARM64"));
+        assert!(snap.fps > 119.0);
+        assert_eq!(snap.hitches, 0);
+        assert_eq!(snap.suppressed_gc_calls, 2);
+        assert_eq!(snap.frame_history_ms.len(), 2);
+    }
+}

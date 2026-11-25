@@ -1,0 +1,47 @@
+# Third-Party Licenses and Attributions
+
+DopamineBH contains original code by Pepituwu (MIT License) alongside code adapted from the following open-source projects. No Ubisoft or Blue Mammoth Games code, binaries, artwork, soundbanks, or assets are included in this repository; users convert their own legal Brawlhalla installation locally on their own machine.
+
+---
+
+## Saorax — bifrost & bh-client (MIT License)
+
+Portions of the ActionScript-to-Haxe conversion tools, Flash/AIR runtime layer, Heaps display/Stage3D engine, symbol maps, and FRE/ANE bridge concepts are adapted from [Saorax/bifrost](https://github.com/Saorax/bifrost) (`main` and `engine` branches) and [Saorax/bh-client](https://github.com/Saorax/bh-client).
+
+```
+MIT License
+
+Copyright (c) 2026 Saorax
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+---
+
+## HashLink & Heaps.io (MIT License)
+
+Downloaded locally by `pipeline/toolchain.py` at build time (not committed to this repository).
+- HashLink: Copyright (c) Haxe Foundation (MIT License)
+- Heaps: Copyright (c) Nicolas Cannasse & Heaps contributors (MIT License)
+
+---
+
+## stb_image_write.h (Public Domain / MIT)
+
+`native/third_party/stb_image_write.h` by Sean Barrett — dual-licensed Public Domain (Unlicense) / MIT License.

@@ -1,0 +1,42 @@
+# DopamineBH: NEVER commit decompiled game code, Ubisoft/BMG assets, or downloaded toolchains.
+.tools/
+build/
+work/
+versions/
+dist/
+storage/
+logs/
+*.log
+
+# Game & binary artifacts (must always stay local on user's machine)
+*.swf
+*.swz
+*.anm
+*.bnk
+*.wem
+*.abc
+*.as
+*.asasm
+*.hl
+*.hdll
+*.dll
+*.dylib
+*.so
+*.a
+*.o
+*.obj
+*.lib
+*.pdb
+*.exe
+*.app/
+*.dmg
+
+# Rust / Cargo
+app/target/
+
+# Python / OS
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store
+Thumbs.db

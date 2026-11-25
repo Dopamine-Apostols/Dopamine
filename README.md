@@ -1,1 +1,83 @@
 # DopamineBH
+
+High-performance, cross-platform native client and desktop launcher for Brawlhalla, built to eliminate Adobe AIR / Rosetta 2 overhead, frame-pacing jitter, GC stop-the-world hitches, and network packet-drain stalls.
+
+Inspired by and built on top of the MIT-licensed tooling from [Saorax/bifrost](https://github.com/Saorax/bifrost), [Saorax/bh-client](https://github.com/Saorax/bh-client), and [Saorax/bifrost-app](https://github.com/Saorax/bifrost-app), extended with:
+
+- **Native AOT Compilation (`HL/C` + `clang -O2/-O3`)**: Compiles the user's own local `BrawlhallaAir.swf` through AS3 -> Haxe -> Heaps 2.1.0 -> HashLink/C into a standalone native binary (Apple Silicon `arm64`, x86_64) instead of running Adobe AIR 33 under Rosetta 2 or HashLink bytecode JIT.
+- **Cross-Platform Structural ABC Symbol Bridge (`pipeline/symbol_bridge.py`)**: Automatically bridges reference Windows symbol/alias/version-name/recovered-edit tables onto macOS/other-OS SWF builds of the same patch (e.g. Windows `11.01.36` -> macOS `11.01.17529`) via deterministic ABC class/method/trait structure + monotone DP alignment for OS-specific fields (`7,940/7,943` aliases bridged, `20/20` recovered methods rebuilt).
+- **Sub-10us Precision Monotonic Frame Pacer (`native/dopamine_perf.c`, `DopaminePacer.hx`)**: Replaces HashLink's busy-yield `Sys.sleep(0)` loop with `mach_wait_until` + adaptive timer-coalescing overshoot EMA + `yield` spin tail on macOS (`WaitableTimerEx(HIGH_RESOLUTION)` on Windows, `clock_nanosleep(TIMER_ABSTIME)` on Linux).
+- **Apple Silicon P-Core Real-Time QoS**: Pins the main simulation/render loop with `QOS_CLASS_USER_INTERACTIVE` + `THREAD_TIME_CONSTRAINT_POLICY` so macOS never migrates active match frames onto Efficiency cores.
+- **Patched HashLink 1.15 Parallel GC (`pipeline/hashlink_patch.py`)**: Cross-platform parallel mark worker pool (up to 8 threads, P-core QoS), configurable heap floor (`HL_GC_MIN_BASE`, default 128 MiB), mid-match manual `System.gc()` deferral, and cross-platform `hl_gc_mark_stats` instrumentation.
+- **Direct-Present Fast Path & Zero-Alloc Frame Loop**: Skips redundant fullscreen render-target blit passes when screenshots/flicker checks are inactive, eliminates per-frame `FrameLoop` event/array churn, and reuses `DisplayRenderer` root transform matrices.
+- **Dedicated Non-Blocking UDP Receive Ringbuffer (`native/dopamine_perf.c`, `UdpEndpoint.hx`)**: Drains match UDP sockets immediately on a high-priority background thread into a lock-free SPSC ringbuffer with 512 KB kernel buffers, DSCP EF (`IP_TOS=0xB8`), and macOS `NET_SERVICE_TYPE_RV`.
+- **Zero-Rosetta Apple Silicon Audio & Native SteamAir**: Loads Brawlhalla's native `arm64` `SteamAir.framework` in-process via a universal (`arm64` + `x86_64`) `Adobe AIR_64` FRE ABI shim (`native/dopamine_fre.c`), while bridging the `x86_64`-only Wwise `SoundEngineExtension.framework` through an isolated out-of-process helper (`native/dopamine_audio_helper.c`) with fire-and-forget async hot-path IPC.
+- **DopamineBH Studio (`app/`)**: Native Rust + `eframe`/`egui` cross-platform desktop launcher (4.7 MB stripped ARM64 binary) with Steam install discovery, one-click native build with live step progress, engine/GC/network/pacer tuning, non-destructive symlink mod overrides, live frame-time telemetry sparklines, and diagnostics.
+
+## Measured Performance (Apple M1 Max, macOS ARM64 Native)
+
+Measured locally against Brawlhalla `11.01.17529` (offline live Main Menu, OpenGL 4.1 Metal-backed driver, 120 Hz target cap, vsync off):
+
+| Metric | Measured Result |
+| --- | --- |
+| Architecture | Native `arm64` Mach-O (22.6 MB, zero Rosetta in game process) |
+| 120 Hz Frame Pacer Micro-Benchmark (`test_native`) | `p50 = 0.4 us`, `p95 = 1.1 us`, `max = 1.5 us` |
+| Steady-State Live Menu FPS (7,980 frames) | `120.1 FPS` (`avg 8.33 ms`, `p50 8.33 ms`, `p95 9.90 ms`, `p99 11.04 ms`, `max 15.25 ms`) |
+| Per-Frame CPU Game + GPU Render Cost (120 frames) | `~0.23 ms` game + `~0.28 ms` render (`~95%` idle headroom at 120 FPS) |
+| Asset Ingestion | `678 SWFs` (`86,676` symbol classes) parsed in `2.54 s` (`0 ms` main-thread inflate, `935 ms` across 2 workers) |
+| Wwise Audio Banks Loaded via Out-of-Process Helper | `Init.bnk`, `PC_Movement.bnk`, `VOX_Announcer.bnk`, `UI.bnk`, `WEP_Explosion.bnk` |
+| Uncaught Exceptions Across 7,980 Frames | `0` |
+
+## Repository Layout
+
+```text
+DopamineBH/
+  dopamine.py            # Unified cross-platform CLI (doctor, setup, build, run, bench, test, clean)
+  native/                # Cross-platform C runtime: FRE ABI shim, precision pacer, fast UDP, Wwise helper, HL bindings
+    tests/test_native.c  # C unit + 120Hz pacer jitter + live ANE integration tests
+  pipeline/              # Toolchain bootstrap, Steam install discovery, HashLink GC patcher, structural symbol bridge, AOT builder
+    tests/test_pipeline.py
+  engine/                # MIT-licensed Heaps 2.1.0 Flash layer, runtime services, optimization overlays, name-only symbol maps
+  app/                   # DopamineBH Studio native desktop app (Rust + eframe/egui)
+  THIRD_PARTY_LICENSES.md
+```
+
+**Copyright / Hygiene Policy**: This repository contains zero decompiled Ubisoft/Blue Mammoth Games source code, game assets, `.swf`, `.swz`, `.bnk`, `.hl`, or compiled binaries. All conversion runs strictly locally on your machine from your own legal Steam installation of Brawlhalla into gitignored `build/`.
+
+## Prerequisites
+
+- A legal Steam installation of Brawlhalla (tested with macOS `11.01.17529`).
+- Python 3.11+, Clang/LLVM C & C++ toolchain, and (on macOS) Homebrew libraries: `sdl2-compat` (or `sdl2`), `libpng`, `jpeg-turbo`, `libuv`, `zlib`.
+- Rust (`cargo`) to build the `DopamineBH Studio` desktop app.
+
+## Quickstart
+
+```bash
+# 1. Bootstrap portable Haxe 4.3.7, HashLink 1.15 source, Heaps 2.1.0, JRE 21, and FFDec into .tools/
+python3 dopamine.py setup
+python3 dopamine.py doctor
+
+# 2. Convert your local BrawlhallaAir.swf and compile the native AOT binary into build/client/DopamineBH
+python3 dopamine.py build
+
+# 3. Run an isolated offline smoke/benchmark run (writes telemetry to build/bench/storage/dopamine-telemetry.json)
+python3 dopamine.py bench --seconds 35 --fps 120
+
+# 4. Launch the client normally (or pass --offline for isolated saves & blocked network)
+python3 dopamine.py run
+
+# 5. Build and run DopamineBH Studio desktop app
+cd app && cargo build --release && ./target/release/dopamine-studio
+
+# 6. Run C, Python, and Rust test suites
+python3 dopamine.py test
+```
+
+## Disclaimer & Risk Notice
+
+- **Official Server / Anti-Cheat Policy**: DopamineBH replaces the Adobe AIR runtime with a locally built native client. Using any modified or unofficial client on official Ubisoft/Blue Mammoth Games matchmaking servers may violate the Brawlhalla Code of Conduct / Terms of Service and carries account ban risk. Offline training, local benchmarks, and custom/private servers are isolated with `--offline`.
+- **Platform Testing Status**: End-to-end native compilation, Wwise helper bridging, and live 120 FPS hardware-GPU execution have been verified on Apple Silicon macOS (`arm64`). Windows (`dx11`/`dx12`) and Linux (`opengl`) code paths are implemented across `native/`, `pipeline/`, and `app/`, but have not yet been compiled or run on native Windows/Linux hosts.
+
+## Credits & Licenses
+
+Licensed under the MIT License (`LICENSE`). See `THIRD_PARTY_LICENSES.md` for full attributions to Saorax (`bifrost`, `bh-client`, `bifrost-app`), HashLink, Heaps, OpenFL/Lime, and `stb_image_write.h`.

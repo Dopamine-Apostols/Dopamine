@@ -1,0 +1,301 @@
+#!/usr/bin/env python3
+"""DopamineBH unified CLI: setup, doctor, build, run, bench, test, clean."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from pipeline import build_client, paths, toolchain
+
+DEFAULT_CONFIG = {
+    "renderer": "opengl" if platform.system() != "Windows" else "dx11",
+    "displayMode": "game",
+    "vsync": False,
+    "fpsCap": 120,
+    "precisionPacer": True,
+    "directPresent": True,
+    "pcoreQos": True,
+    "gcMinBaseMb": 128,
+    "gcDeferInMatch": True,
+    "fastNet": True,
+    "audioMode": "async-helper" if (platform.system() == "Darwin" and platform.machine().lower() in ("arm64", "aarch64")) else "native",
+    "offlineMode": False,
+    "extraArgs": [],
+}
+
+
+def config_path() -> Path:
+    return ROOT / "build" / "dopamine-config.json"
+
+
+def load_config() -> dict:
+    cfg = dict(DEFAULT_CONFIG)
+    p = config_path()
+    if p.exists():
+        try:
+            cfg.update(json.loads(p.read_text(encoding="utf-8")))
+        except Exception:
+            pass
+    return cfg
+
+
+def save_config(cfg: dict) -> None:
+    p = config_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+
+
+def write_engine_json(storage: Path, cfg: dict) -> None:
+    storage.mkdir(parents=True, exist_ok=True)
+    engine_cfg = {
+        "renderer": cfg.get("renderer", "opengl"),
+        "displayMode": cfg.get("displayMode", "game"),
+        "vsync": bool(cfg.get("vsync", False)),
+        "fpsCap": cfg.get("fpsCap", 120),
+        "fullscreenMode": "borderless",
+    }
+    (storage / "engine.json").write_text(json.dumps(engine_cfg, indent=2) + "\n", encoding="utf-8")
+
+
+def build_launch_env(info: paths.InstallInfo, storage: Path, client_dir: Path, cfg: dict,
+                     *, offline: bool, seconds: float | None, shots: list[str] | None, log_file: Path) -> dict[str, str]:
+    env = dict(os.environ)
+    env["BH_PORT_APP_DIR"] = str(info.resources_dir)
+    env["BH_PORT_STORAGE_DIR"] = str(storage)
+    env["BH_PORT_LOG"] = str(log_file)
+    env["BH_PORT_FPS_CAP"] = str(cfg.get("fpsCap", 120))
+    env["DOPAMINE_PACER"] = "1" if cfg.get("precisionPacer", True) else "0"
+    env["DOPAMINE_DIRECT_PRESENT"] = "1" if cfg.get("directPresent", True) else "0"
+    env["DOPAMINE_QOS"] = "1" if cfg.get("pcoreQos", True) else "0"
+    env["DOPAMINE_GC_DEFER"] = "1" if cfg.get("gcDeferInMatch", True) else "0"
+    env["DOPAMINE_FAST_NET"] = "1" if cfg.get("fastNet", True) else "0"
+    env["HL_GC_MIN_BASE"] = str(int(cfg.get("gcMinBaseMb", 128)) * 1024 * 1024)
+    env["HL_GC_THREADS"] = str(min(8, max(2, (os.cpu_count() or 4) // 2)))
+
+    if offline or cfg.get("offlineMode", False):
+        env["BH_PORT_OFFLINE"] = "1"
+    if cfg.get("audioMode") == "muted":
+        env["DOPAMINE_MUTE_AUDIO"] = "1"
+    helper = client_dir / "dopamine-audio-helper"
+    if helper.exists() and cfg.get("audioMode") != "muted":
+        env["DOPAMINE_AUDIO_HELPER"] = str(helper)
+    if seconds is not None and seconds > 0:
+        env["BH_PORT_SECONDS"] = str(seconds)
+    if shots:
+        abs_shots = []
+        for s in shots:
+            if "@" in s:
+                p_part, f_part = s.rsplit("@", 1)
+                abs_shots.append(f"{Path(p_part).resolve()}@{f_part}")
+            else:
+                abs_shots.append(str(Path(s).resolve()))
+        env["BH_PORT_SHOTS"] = ",".join(abs_shots)
+
+    # Active mods override folder (non-destructive overlay read by runtime if configured)
+    mods_dir = ROOT / "build" / "mods-active"
+    if mods_dir.is_dir():
+        env["DOPAMINE_MODS_DIR"] = str(mods_dir)
+
+    if platform.system() == "Darwin":
+        # Allow SteamAir.framework to locate libsteam_api.dylib if present
+        steam_fw = info.resources_dir / "META-INF" / "AIR" / "extensions" / "SteamAir" / "META-INF" / "ANE" / "MacOS-x86-64"
+        extra_paths = [str(client_dir)]
+        if steam_fw.is_dir():
+            extra_paths.append(str(steam_fw))
+        cur = env.get("DYLD_FALLBACK_LIBRARY_PATH", "")
+        env["DYLD_FALLBACK_LIBRARY_PATH"] = ":".join(extra_paths + ([cur] if cur else []))
+    return env
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    doc = toolchain.doctor()
+    installs = paths.find_installs(args.game)
+    client_bin = ROOT / "build" / "client" / ("DopamineBH.exe" if platform.system() == "Windows" else "DopamineBH")
+    report = {
+        "toolchain": doc,
+        "installs": [
+            {
+                "version": i.game_version,
+                "platform": i.platform_kind,
+                "resources": str(i.resources_dir),
+                "swf_sha256": i.swf_sha256,
+                "steam_air": i.has_steam_air,
+                "sound_engine": i.has_sound_engine,
+            }
+            for i in installs
+        ],
+        "client_binary": str(client_bin) if client_bin.exists() else None,
+        "client_size_mb": round(client_bin.stat().st_size / (1024 * 1024), 2) if client_bin.exists() else None,
+    }
+    print(json.dumps(report, indent=2))
+    return 0
+
+
+def cmd_setup(_args: argparse.Namespace) -> int:
+    res = toolchain.ensure_toolchain()
+    toolchain.ensure_haxelib_shim()
+    print("Toolchain ready:", {k: str(v) for k, v in res.items()})
+    return 0
+
+
+def cmd_build(args: argparse.Namespace) -> int:
+    try:
+        build_client.build_all(game_dir=args.game, work_dir=args.work, out_dir=args.out, force=args.force)
+        return 0
+    except build_client.BuildError as e:
+        print(f"BUILD FAILED: {e}", file=sys.stderr)
+        return 1
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    client_dir = (args.out or (ROOT / "build" / "client")).resolve()
+    bin_path = client_dir / ("DopamineBH.exe" if platform.system() == "Windows" else "DopamineBH")
+    if not bin_path.exists():
+        print(f"Client binary not built yet ({bin_path}). Run: python3 dopamine.py build", file=sys.stderr)
+        return 1
+    installs = paths.find_installs(args.game)
+    if not installs:
+        print("No Brawlhalla installation found. Pass --game <path>.", file=sys.stderr)
+        return 1
+    info = installs[0]
+    cfg = load_config()
+    if args.fps is not None:
+        cfg["fpsCap"] = args.fps
+    if args.vsync is not None:
+        cfg["vsync"] = args.vsync
+    storage = (args.storage or (ROOT / "build" / "storage")).resolve()
+    write_engine_json(storage, cfg)
+    log_file = storage / "boot.txt"
+    if log_file.exists():
+        log_file.unlink()
+
+    env = build_launch_env(
+        info, storage, client_dir, cfg,
+        offline=args.offline, seconds=args.seconds, shots=args.shots, log_file=log_file,
+    )
+    cmd = [str(bin_path)] + list(cfg.get("extraArgs", [])) + (args.extra or [])
+    print(f"Launching {bin_path.name} ({platform.machine()}) against {info.resources_dir}", flush=True)
+    t0 = time.monotonic()
+    try:
+        rc = subprocess.call(cmd, cwd=client_dir, env=env, timeout=(args.seconds + 45) if args.seconds else None)
+    except subprocess.TimeoutExpired:
+        print(f"Timed out after {args.seconds + 45}s", file=sys.stderr)
+        rc = 124
+    print(f"Exited with code {rc} in {time.monotonic() - t0:.1f}s (log: {log_file})", flush=True)
+    telem = storage / "dopamine-telemetry.json"
+    if telem.exists():
+        print("Telemetry:", telem.read_text(encoding="utf-8").strip(), flush=True)
+    return rc
+
+
+def cmd_bench(args: argparse.Namespace) -> int:
+    bench_dir = ROOT / "build" / "bench"
+    bench_dir.mkdir(parents=True, exist_ok=True)
+    shot = str((bench_dir / "main-menu.png").resolve()) + "@2400"
+    ns = argparse.Namespace(
+        game=args.game,
+        out=args.out,
+        storage=bench_dir / "storage",
+        offline=True,
+        seconds=args.seconds,
+        shots=[shot],
+        fps=args.fps,
+        vsync=False,
+        extra=[],
+    )
+    return cmd_run(ns)
+
+
+def cmd_test(_args: argparse.Namespace) -> int:
+    rc = 0
+    # 1. Native C unit tests
+    test_bin = ROOT / "build" / "native-test" / "test_native"
+    if test_bin.exists():
+        print("=== Running native C test suite ===", flush=True)
+        rc |= subprocess.call([str(test_bin)], cwd=ROOT)
+    # 2. Python pipeline tests
+    py_test = ROOT / "pipeline" / "tests" / "test_pipeline.py"
+    if py_test.exists():
+        print("=== Running Python pipeline test suite ===", flush=True)
+        rc |= subprocess.call([sys.executable, "-m", "unittest", str(py_test)], cwd=ROOT)
+    # 3. Rust desktop app tests
+    if (ROOT / "app" / "Cargo.toml").exists() and shutil.which("cargo"):
+        print("=== Running Rust desktop app tests ===", flush=True)
+        rc |= subprocess.call(["cargo", "test"], cwd=ROOT / "app")
+    return 0 if rc == 0 else 1
+
+
+def cmd_clean(args: argparse.Namespace) -> int:
+    targets = [ROOT / "build" / "work", ROOT / "build" / "client"]
+    if args.all:
+        targets.append(ROOT / "build")
+    for t in targets:
+        if t.exists():
+            shutil.rmtree(t)
+            print(f"Removed {t}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="dopamine", description="DopamineBH high-performance native Brawlhalla client")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_doc = sub.add_parser("doctor", help="Inspect toolchain, game install, and build status")
+    p_doc.add_argument("--game", type=Path, default=None)
+
+    sub.add_parser("setup", help="Download portable toolchain into .tools/")
+
+    p_bld = sub.add_parser("build", help="Convert local BrawlhallaAir.swf and compile native AOT binary")
+    p_bld.add_argument("--game", type=Path, default=None)
+    p_bld.add_argument("--work", type=Path, default=None)
+    p_bld.add_argument("--out", type=Path, default=None)
+    p_bld.add_argument("--force", action="store_true")
+
+    p_run = sub.add_parser("run", help="Launch built DopamineBH native client")
+    p_run.add_argument("--game", type=Path, default=None)
+    p_run.add_argument("--out", type=Path, default=None)
+    p_run.add_argument("--storage", type=Path, default=None)
+    p_run.add_argument("--offline", action="store_true")
+    p_run.add_argument("--seconds", type=float, default=None)
+    p_run.add_argument("--shots", nargs="*", default=None)
+    p_run.add_argument("--fps", type=int, default=None)
+    p_run.add_argument("--vsync", action="store_true", default=None)
+    p_run.add_argument("extra", nargs="*")
+
+    p_bench = sub.add_parser("bench", help="Run offline frame-time & screenshot benchmark")
+    p_bench.add_argument("--game", type=Path, default=None)
+    p_bench.add_argument("--out", type=Path, default=None)
+    p_bench.add_argument("--seconds", type=float, default=35.0)
+    p_bench.add_argument("--fps", type=int, default=120)
+
+    sub.add_parser("test", help="Run C, Python, and Rust test suites")
+
+    p_cln = sub.add_parser("clean", help="Remove local build work artifacts")
+    p_cln.add_argument("--all", action="store_true")
+
+    args = ap.parse_args(argv)
+    dispatch = {
+        "doctor": cmd_doctor,
+        "setup": cmd_setup,
+        "build": cmd_build,
+        "run": cmd_run,
+        "bench": cmd_bench,
+        "test": cmd_test,
+        "clean": cmd_clean,
+    }
+    return dispatch[args.cmd](args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
