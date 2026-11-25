@@ -147,6 +147,7 @@ pub fn discover_game_dir() -> Option<PathBuf> {
         );
         candidates.push(h.join(".steam/steam/steamapps/common/Brawlhalla"));
         candidates.push(h.join(".local/share/Steam/steamapps/common/Brawlhalla"));
+        candidates.push(h.join(".var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/Brawlhalla"));
     }
     if let Ok(pf) = std::env::var("ProgramFiles(x86)") {
         candidates.push(PathBuf::from(pf).join("Steam/steamapps/common/Brawlhalla"));

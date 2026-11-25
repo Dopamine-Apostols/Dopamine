@@ -14,7 +14,23 @@ Inspired by and built on top of the MIT-licensed tooling from [Saorax/bifrost](h
 - **Zero-Rosetta Apple Silicon Audio & Native SteamAir**: Loads Brawlhalla's native `arm64` `SteamAir.framework` in-process via a universal (`arm64` + `x86_64`) `Adobe AIR_64` FRE ABI shim (`native/dopamine_fre.c`), while bridging the `x86_64`-only Wwise `SoundEngineExtension.framework` through an isolated out-of-process helper (`native/dopamine_audio_helper.c`) with fire-and-forget async hot-path IPC.
 - **DopamineBH Studio (`app/`)**: Native Rust + `eframe`/`egui` cross-platform desktop launcher (4.7 MB stripped ARM64 binary) with Steam install discovery, one-click native build with live step progress, engine/GC/network/pacer tuning, non-destructive symlink mod overrides, live frame-time telemetry sparklines, and diagnostics.
 
-## Measured Performance (Apple M1 Max, macOS ARM64 Native)
+## Measured Performance
+
+### Linux `x86_64` Native (CachyOS / Arch, AMD Radeon RX 6800 XT, Mesa 26.3.1, Wayland)
+
+Measured locally against Steam Brawlhalla `11.01.17529` (offline live Main Menu, OpenGL 4.6 Core Profile on native Wayland, 120 Hz target cap, vsync off):
+
+| Metric | Measured Result |
+| --- | --- |
+| Architecture | Native `x86_64` ELF PIE (`32.3 MB` client, `11 MB` stripped Studio launcher) |
+| 120 Hz Frame Pacer Micro-Benchmark (`test_native`) | `p50 = 0.1 us`, `p95 = 0.1 us`, `max = 0.1-0.3 us` |
+| Steady-State Live Menu FPS (`8,970` frames / `2,400`-frame snapshot) | `120.0 FPS` (`avg 8.33 ms`, `p50 8.33 ms`, `p95 8.40-8.50 ms`, `p99 8.50-8.82 ms`, `max 8.83-8.98 ms`) |
+| Per-Frame CPU Game + GPU Render Cost (120 frames) | `~0.04 ms` game + `~0.05 ms` render (`~99%` idle headroom at 120 FPS) |
+| Asset Ingestion | `678 SWFs` (`86,676` symbol classes) parsed in `0.73 s` (`0 ms` main-thread inflate, `824-861 ms` across 2 workers) |
+| Audio / ANE Handling | Safe no-op Wwise `SoundEngineExtension` & offline `SteamAir` stubs when Steam depot ships Windows `.dll` PE binaries |
+| Uncaught Exceptions | `0` |
+
+### Apple M1 Max, macOS ARM64 Native
 
 Measured locally against Brawlhalla `11.01.17529` (offline live Main Menu, OpenGL 4.1 Metal-backed driver, 120 Hz target cap, vsync off):
 
@@ -46,9 +62,14 @@ DopamineBH/
 
 ## Prerequisites
 
-- A legal Steam installation of Brawlhalla (tested with macOS `11.01.17529`).
-- Python 3.11+, Clang/LLVM C & C++ toolchain, and (on macOS) Homebrew libraries: `sdl2-compat` (or `sdl2`), `libpng`, `jpeg-turbo`, `libuv`, `zlib`.
-- Rust (`cargo`) to build the `DopamineBH Studio` desktop app.
+- A legal Steam installation of Brawlhalla (tested with `11.01.17529` on Linux Steam and macOS Steam).
+- Python 3.11+, Clang/LLVM (or GCC) C & C++ toolchain, `pkg-config`, and Rust (`cargo`) to build `DopamineBH Studio`.
+- **Linux system packages**:
+  - **Arch / CachyOS**: `clang gcc pkgconf python git rust sdl2 libglvnd libpng libjpeg-turbo libuv zlib libxkbcommon openssl fontconfig libxcb ttf-dejavu`
+  - **Debian / Ubuntu**: `clang gcc g++ pkg-config python3 git cargo libsdl2-dev libgl-dev libpng-dev libturbojpeg0-dev libuv1-dev zlib1g-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libfontconfig1-dev fonts-dejavu-core`
+  - **Fedora**: `clang gcc gcc-c++ pkgconf-pkg-config python3 git cargo SDL2-devel mesa-libGL-devel libpng-devel turbojpeg-devel libuv-devel zlib-devel libxcb-devel libxkbcommon-devel openssl-devel fontconfig-devel dejavu-sans-fonts`
+  - Note: Native Wayland OpenGL works out of the box; if a compositor has SDL2/Wayland context issues, run with `SDL_VIDEODRIVER=x11`.
+- **macOS (Homebrew)**: `sdl2-compat` (or `sdl2`), `libpng`, `jpeg-turbo`, `libuv`, `zlib`.
 
 ## Quickstart
 
@@ -76,7 +97,7 @@ python3 dopamine.py test
 ## Disclaimer & Risk Notice
 
 - **Official Server / Anti-Cheat Policy**: DopamineBH replaces the Adobe AIR runtime with a locally built native client. Using any modified or unofficial client on official Ubisoft/Blue Mammoth Games matchmaking servers may violate the Brawlhalla Code of Conduct / Terms of Service and carries account ban risk. Offline training, local benchmarks, and custom/private servers are isolated with `--offline`.
-- **Platform Testing Status**: End-to-end native compilation, Wwise helper bridging, and live 120 FPS hardware-GPU execution have been verified on Apple Silicon macOS (`arm64`). Windows (`dx11`/`dx12`) and Linux (`opengl`) code paths are implemented across `native/`, `pipeline/`, and `app/`, but have not yet been compiled or run on native Windows/Linux hosts.
+- **Platform Testing Status**: End-to-end native compilation, C/Python/Rust test suites, and live 120 FPS hardware-GPU execution have been verified on **Linux (`x86_64`, OpenGL 4.6 on Wayland)** and **Apple Silicon macOS (`arm64`, OpenGL 4.1 + out-of-process Wwise helper)**. Windows (`dx11`/`dx12`) code paths are implemented across `native/`, `pipeline/`, and `app/`, and are pending native host verification.
 
 ## Credits & Licenses
 

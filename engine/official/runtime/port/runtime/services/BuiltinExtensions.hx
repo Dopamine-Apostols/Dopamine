@@ -12,8 +12,11 @@ class BuiltinExtensions {
             var real = NativeAne.load(Launch.applicationDirectory(), "SteamAir", "ExtInitializer", "ExtFinalizer");
             real != null ? (real : ExtensionImpl) : steamAir();
         });
-        Extensions.register("SoundEngineExtension", (_) -> (NativeAne.load(Launch.applicationDirectory(), "SoundEngineExtension",
-            "SoundEngineExtInitializer", "SoundEngineExtFinalizer", false) : ExtensionImpl));
+        Extensions.register("SoundEngineExtension", (_) -> {
+            var real = NativeAne.load(Launch.applicationDirectory(), "SoundEngineExtension",
+                "SoundEngineExtInitializer", "SoundEngineExtFinalizer", false);
+            real != null ? (real : ExtensionImpl) : soundEngineStub();
+        });
         Extensions.register("DnaManager", (_) -> (NativeAne.load(Launch.applicationDirectory(), "DnaManager",
             "DnaInitializer", "DnaFinalizer") : ExtensionImpl));
         Extensions.register("MultiKeyboard", (_) -> (NativeAne.load(Launch.applicationDirectory(), "MultiKeyboard",
@@ -25,11 +28,18 @@ class BuiltinExtensions {
             .define("as_setOpMode", (_) -> null));
     }
 
+    public static function soundEngineStub():ExtensionImpl {
+        return new NoopSoundEngine();
+    }
+
     public static function steamAir():ExtensionImpl {
         var none = (_:Array<Dynamic>) -> (null:Dynamic);
         var no = (_:Array<Dynamic>) -> (false:Dynamic);
         var yes = (_:Array<Dynamic>) -> (true:Dynamic);
         var user = #if sys Sys.getEnv("USERNAME") #else null #end;
+        #if sys
+        if (user == null || user == "") user = Sys.getEnv("USER");
+        #end
         var impl = new ExtensionImpl();
         var ticketReady = (_:Array<Dynamic>) -> {
             Pump.add(() -> {
@@ -76,5 +86,25 @@ class BuiltinExtensions {
         #end
         for (arg in Launch.arguments()) parts.push(arg);
         return parts.join(" ");
+    }
+}
+
+private class NoopSoundEngine extends ExtensionImpl {
+    public function new() {
+        super();
+    }
+
+    override public function call(name:String, args:Array<Dynamic>):Dynamic {
+        return switch (name) {
+            case "Init", "SetBasePath", "LoadBank", "UnloadBank",
+                 "RegisterGameObj", "UnregisterGameObj",
+                 "SetDefaultListeners", "SetDefaultListener",
+                 "SetRtpcValue", "SetRtpcValueByPlayingID",
+                 "SetPosition", "SetListenerPosition",
+                 "StopPlaying", "TickSoundEngineExtension": (1 : Dynamic);
+            case "PostEvent": (0 : Dynamic);
+            case "Dispose", "RenderAudio": null;
+            default: (0 : Dynamic);
+        };
     }
 }

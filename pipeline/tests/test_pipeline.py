@@ -156,6 +156,14 @@ class TestToolchainDoctor(unittest.TestCase):
         for key in ("os", "arch", "haxe", "java", "ffdec", "clang"):
             self.assertIn(key, doc)
 
+    def test_ffdec_version_pinned(self) -> None:
+        self.assertEqual(toolchain.FFDEC_VERSION, "26.2.1")
+
+    def test_hashlink_native_builder_symbol_and_sdl2_flags(self) -> None:
+        self.assertTrue(callable(hashlink_patch.build_native_hl_static))
+        flags = hashlink_patch._sdl2_cflags()
+        self.assertTrue(any(f.startswith("-I") for f in flags))
+
 
 if __name__ == "__main__":
     unittest.main()

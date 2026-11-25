@@ -7,6 +7,10 @@
  *   3. Dedicated non-blocking UDP ringbuffer I/O thread + socket QoS tuning
  *   4. Optional live load of user's ARM64 SteamAir.framework and x86_64 SoundEngineExtension via helper
  */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 #include <assert.h>
 #include <errno.h>
 #include <math.h>

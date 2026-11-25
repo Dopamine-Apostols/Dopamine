@@ -8,6 +8,10 @@
  *                 window/OS/DPI/documents queries, SteamNetworkingMessages bridge, video hooks,
  *                 closure string-arg introspection (arg_is_string)
  */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 #include <hl.h>
 #include <math.h>
 #include <stdarg.h>
@@ -263,6 +267,13 @@ static int try_spawn_audio_helper(const char *fw_path, const char *initializer, 
 #ifdef __APPLE__
         uint32_t sz = sizeof(helper_path);
         if (_NSGetExecutablePath(helper_path, &sz) == 0) {
+            char *slash = strrchr(helper_path, '/');
+            if (slash) snprintf(slash + 1, sizeof(helper_path) - (size_t)(slash + 1 - helper_path), "dopamine-audio-helper");
+        }
+#elif defined(__linux__)
+        ssize_t n = readlink("/proc/self/exe", helper_path, sizeof(helper_path) - 1);
+        if (n > 0) {
+            helper_path[n] = '\0';
             char *slash = strrchr(helper_path, '/');
             if (slash) snprintf(slash + 1, sizeof(helper_path) - (size_t)(slash + 1 - helper_path), "dopamine-audio-helper");
         }

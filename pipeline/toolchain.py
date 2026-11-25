@@ -21,6 +21,7 @@ DOWNLOADS = TOOLS / "downloads"
 
 HAXE_VERSION = "4.3.7"
 HL_VERSION = "1.15"
+FFDEC_VERSION = "26.2.1"
 FORMAT_COMMIT = "775a06f0a7aa64cbd060b5c3ba62f65d7fed684a"
 
 
@@ -190,16 +191,10 @@ def ensure_toolchain() -> dict[str, Path]:
         else:
             subprocess.run(["tar", "-xzf", str(arc), "-C", str(jre_dir), "--strip-components=1"], check=True)
 
-    # 5. FFDec
+    # 5. FFDec (pinned to 26.2.1 so recovered_edits.py line offsets match deterministically)
     if not ffdec_jar().exists():
-        req = urllib.request.Request(
-            "https://api.github.com/repos/jindrapetrik/jpexs-decompiler/releases/latest",
-            headers={"User-Agent": "DopamineBH-Toolchain/1.0"},
-        )
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            assets = json.load(resp)["assets"]
-        url = next(a["browser_download_url"] for a in assets if a["name"].endswith(".zip") and "ffdec_" in a["name"] and "mac" not in a["name"].lower())
-        arc = _download(url, DOWNLOADS / "ffdec.zip")
+        url = f"https://github.com/jindrapetrik/jpexs-decompiler/releases/download/version{FFDEC_VERSION}/ffdec_{FFDEC_VERSION}.zip"
+        arc = _download(url, DOWNLOADS / f"ffdec_{FFDEC_VERSION}.zip")
         ffdec_dir = TOOLS / "ffdec"
         ffdec_dir.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(arc) as zf:

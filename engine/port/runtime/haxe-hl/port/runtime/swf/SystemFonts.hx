@@ -18,6 +18,36 @@ class SystemFonts {
         "_typewriter" => "Courier New", "_typewriter Bold" => "Courier New Bold", "_typewriter Italic" => "Courier New Italic",
         "_typewriter Bold Italic" => "Courier New Bold Italic",
     ];
+    static final LINUX_FILES:Map<String, Array<String>> = [
+        "_sans" => ["DejaVuSans.ttf", "LiberationSans-Regular.ttf", "NotoSans-Regular.ttf", "AdwaitaSans-Regular.ttf"],
+        "_sans Bold" => ["DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf", "NotoSans-Bold.ttf"],
+        "_sans Italic" => ["DejaVuSans-Oblique.ttf", "LiberationSans-Italic.ttf", "NotoSans-Italic.ttf", "AdwaitaSans-Italic.ttf"],
+        "_sans Bold Italic" => ["DejaVuSans-BoldOblique.ttf", "LiberationSans-BoldItalic.ttf", "NotoSans-BoldItalic.ttf"],
+        "_serif" => ["DejaVuSerif.ttf", "LiberationSerif-Regular.ttf", "NotoSerif-Regular.ttf"],
+        "_serif Bold" => ["DejaVuSerif-Bold.ttf", "LiberationSerif-Bold.ttf", "NotoSerif-Bold.ttf"],
+        "_serif Italic" => ["DejaVuSerif-Italic.ttf", "LiberationSerif-Italic.ttf", "NotoSerif-Italic.ttf"],
+        "_serif Bold Italic" => ["DejaVuSerif-BoldItalic.ttf", "LiberationSerif-BoldItalic.ttf", "NotoSerif-BoldItalic.ttf"],
+        "_typewriter" => ["DejaVuSansMono.ttf", "LiberationMono-Regular.ttf", "NotoSansMono-Regular.ttf", "AdwaitaMono-Regular.ttf"],
+        "_typewriter Bold" => ["DejaVuSansMono-Bold.ttf", "LiberationMono-Bold.ttf", "NotoSansMono-Bold.ttf", "AdwaitaMono-Bold.ttf"],
+        "_typewriter Italic" => ["DejaVuSansMono-Oblique.ttf", "LiberationMono-Italic.ttf", "AdwaitaMono-Italic.ttf"],
+        "_typewriter Bold Italic" => ["DejaVuSansMono-BoldOblique.ttf", "LiberationMono-BoldItalic.ttf", "AdwaitaMono-BoldItalic.ttf"],
+    ];
+    static final LINUX_DIRS:Array<String> = [
+        "/usr/share/fonts/TTF/",
+        "/usr/share/fonts/truetype/dejavu/",
+        "/usr/share/fonts/truetype/liberation/",
+        "/usr/share/fonts/truetype/noto/",
+        "/usr/share/fonts/liberation/",
+        "/usr/share/fonts/noto/",
+        "/usr/share/fonts/dejavu-sans-fonts/",
+        "/usr/share/fonts/dejavu-serif-fonts/",
+        "/usr/share/fonts/dejavu-sans-mono-fonts/",
+        "/usr/share/fonts/liberation-sans/",
+        "/usr/share/fonts/liberation-serif/",
+        "/usr/share/fonts/liberation-mono/",
+        "/usr/share/fonts/google-noto/",
+        "/usr/share/fonts/Adwaita/",
+    ];
     static inline var LAST_CODE = 0x2200;
 
     static var tried = new Map<String, Bool>();
@@ -40,8 +70,20 @@ class SystemFonts {
             }
             return null;
         }
-        for (cand in ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf"]) {
-            if (sys.FileSystem.exists(cand)) return cand;
+        var names = LINUX_FILES.get(name);
+        if (names != null) {
+            for (file in names) {
+                for (dir in LINUX_DIRS) {
+                    var cand = dir + file;
+                    if (sys.FileSystem.exists(cand)) return cand;
+                }
+            }
+        }
+        for (file in ["DejaVuSans.ttf", "LiberationSans-Regular.ttf", "NotoSans-Regular.ttf", "AdwaitaSans-Regular.ttf"]) {
+            for (dir in LINUX_DIRS) {
+                var cand = dir + file;
+                if (sys.FileSystem.exists(cand)) return cand;
+            }
         }
         return null;
     }

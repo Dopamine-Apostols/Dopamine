@@ -17,6 +17,10 @@
  *         with monotonic kernel-close timestamps, preventing GC/frame stalls from turning into
  *         delayed packet bursts and false rollbacks.
  */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -117,7 +121,7 @@ uint64_t dopamine_now_ns(void) {
 
 /* ---- Thread Priority & Apple Silicon P-Core Pinning ---- */
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 static void dopamine_crash_handler(int sig) {
     void *frames[32];
     int n = backtrace(frames, 32);
@@ -128,7 +132,7 @@ static void dopamine_crash_handler(int sig) {
 #endif
 
 int dopamine_boost_thread(int realtime_hint) {
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
     static int installed_sig = 0;
     if (!installed_sig) {
         installed_sig = 1;
@@ -137,6 +141,8 @@ int dopamine_boost_thread(int realtime_hint) {
         signal(SIGILL, dopamine_crash_handler);
         signal(SIGABRT, dopamine_crash_handler);
     }
+#endif
+#if defined(__APPLE__)
     int rc = pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     if (realtime_hint) {
         /* Hint macOS scheduler for low-latency 60-240Hz frame deadlines on P-cores */

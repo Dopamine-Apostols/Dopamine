@@ -94,12 +94,19 @@ def _brew_prefix(pkg: str) -> Path | None:
     return None
 
 
+def _c_compiler() -> str:
+    if platform.system() == "Darwin":
+        return "clang"
+    return os.environ.get("CC") or ("clang" if shutil.which("clang") else "cc")
+
+
 def build_native_helpers(out_dir: Path) -> dict[str, Path]:
     """Compile cross-platform FRE shim and (on macOS ARM64) out-of-process x86_64 Wwise audio helper."""
     out_dir.mkdir(parents=True, exist_ok=True)
     native_dir = ROOT / "native"
     results: dict[str, Path] = {}
     sys_name = platform.system()
+    cc = _c_compiler()
 
     if sys_name == "Darwin":
         fw_bin = out_dir / "Adobe AIR.framework" / "Versions" / "1.0" / "Adobe AIR_64"
@@ -134,7 +141,13 @@ def build_native_helpers(out_dir: Path) -> dict[str, Path]:
     elif sys_name == "Linux":
         fre_so = out_dir / "libAdobeAIR.so"
         run_cmd(
-            ["clang", "-O3", "-shared", "-fPIC", f"-I{native_dir}", str(native_dir / "dopamine_fre.c"), "-o", str(fre_so)],
+            [
+                cc, "-O3", "-shared", "-fPIC",
+                "-Wl,-soname,libAdobeAIR.so",
+                f"-I{native_dir}",
+                str(native_dir / "dopamine_fre.c"),
+                "-o", str(fre_so),
+            ],
             cwd=ROOT,
         )
         results["fre_shim"] = fre_so
@@ -150,7 +163,7 @@ def ensure_hashlink_libs() -> tuple[Path, Path, Path]:
     libhl_libs = out / "libhl_libs.a"
     patched = out / "hl-src-patched"
     if not (libhl.exists() and libhl_libs.exists() and (patched / "src" / "hl.h").exists()):
-        hashlink_patch.build_hashlink_arm64(ROOT / ".tools" / "hashlink-src", out)
+        hashlink_patch.build_native_hl_static(ROOT / ".tools" / "hashlink-src", out)
     return patched, libhl, libhl_libs
 
 
@@ -540,6 +553,7 @@ def compile_hlc_and_link(
     arch = platform.machine().lower()
     sys_name = platform.system()
 
+    cc = _c_compiler()
     # Compile DopamineBH native modules separately for clean warning hygiene & fast relink
     obj_dir = out_dir / "obj"
     obj_dir.mkdir(parents=True, exist_ok=True)
@@ -551,14 +565,15 @@ def compile_hlc_and_link(
     native_objs: list[Path] = []
     for src_name in ("dopamine_perf.c", "dopamine_ane.c"):
         obj = obj_dir / (Path(src_name).stem + ".o")
-        run_cmd(["clang", *common_flags, "-c", str(native_dir / src_name), "-o", str(obj)], cwd=ROOT, log=log)
+        run_cmd([cc, *common_flags, "-c", str(native_dir / src_name), "-o", str(obj)], cwd=ROOT, log=log)
         native_objs.append(obj)
 
     # Compile HL/C main.c (includes all generated hlc translation units)
     hlc_obj = obj_dir / "hlc_main.o"
+    warn_suppress = "-Wno-everything" if "clang" in Path(cc).name.lower() else "-w"
     hlc_flags = [
         "-O2",  # O2 on mega-translation-unit gives near-O3 perf with 3x faster compile & lower RAM
-        "-Wno-everything",
+        warn_suppress,
         "-DHL_THREADS",
         f"-I{hlc_dir}",
         f"-I{hl_src_patched / 'src'}",
@@ -566,10 +581,10 @@ def compile_hlc_and_link(
     if sys_name == "Darwin":
         hlc_flags = ["-arch", "arm64" if arch in ("arm64", "aarch64") else "x86_64"] + hlc_flags
 
-    run_cmd(["clang", *hlc_flags, "-c", str(hlc_dir / "main.c"), "-o", str(hlc_obj)], cwd=ROOT, log=log)
+    run_cmd([cc, *hlc_flags, "-c", str(hlc_dir / "main.c"), "-o", str(hlc_obj)], cwd=ROOT, log=log)
 
     # Link final native binary
-    link_cmd = ["clang"]
+    link_cmd = [cc]
     if sys_name == "Darwin":
         link_cmd += ["-arch", "arm64" if arch in ("arm64", "aarch64") else "x86_64"]
     link_cmd += [
@@ -603,7 +618,10 @@ def compile_hlc_and_link(
         fre_so = out_dir / "libAdobeAIR.so"
         if fre_so.exists():
             link_cmd += [str(fre_so), "-Wl,-rpath,$ORIGIN"]
-        link_cmd += ["-lSDL2", "-lGL", "-lpng", "-ljpeg", "-lturbojpeg", "-luv", "-lz", "-lm", "-lpthread", "-ldl", "-lstdc++"]
+        link_cmd += [
+            "-Wl,--export-dynamic",
+            "-lSDL2", "-lGL", "-lpng", "-ljpeg", "-lturbojpeg", "-luv", "-lz", "-lm", "-lpthread", "-ldl", "-lstdc++",
+        ]
 
     run_cmd(link_cmd, cwd=ROOT, log=log)
     print(f"  | Native binary built in {time.monotonic() - t1:.1f}s -> {bin_path} ({bin_path.stat().st_size / (1024*1024):.1f} MB)", flush=True)

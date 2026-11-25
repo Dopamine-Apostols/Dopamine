@@ -450,10 +450,10 @@ class HeapsMain extends hxd.App {
 		}
 		port.runtime.services.BuiltinExtensions.refreshRate = function():Int {
 			var pinned = Std.parseInt(Sys.getEnv("BH_PORT_REFRESH_RATE") ?? "");
-			var rate = pinned != null && pinned > 0 ? pinned : try {
+			var rate = pinned != null && pinned > 0 ? pinned : (displayHz > 0 ? displayHz : try {
 				var mode = hxd.Window.getInstance().getCurrentDisplaySetting();
 				mode != null && mode.framerate > 0 ? mode.framerate : 60;
-			} catch (_:Dynamic) 60;
+			} catch (_:Dynamic) 60);
 			log("display refresh rate for the game: " + rate + " Hz" + (pinned != null && pinned > 0 ? " (BH_PORT_REFRESH_RATE)" : ""));
 			return rate;
 		};
@@ -591,6 +591,15 @@ class HeapsMain extends hxd.App {
 		} catch (_:Dynamic) 60;
 		return displayHz;
 	}
+
+	static var maxRunSeconds:Float = {
+		var raw = Sys.getEnv("BH_PORT_SECONDS");
+		if (raw == null || raw == "") 0.0
+		else {
+			var n = Std.parseFloat(raw);
+			Math.isNaN(n) || n <= 0.0 ? 0.0 : n;
+		}
+	};
 
 	static var dopamineFpsCap:Float = {
 		var raw = Sys.getEnv("BH_PORT_FPS_CAP");
@@ -764,6 +773,13 @@ class HeapsMain extends hxd.App {
 			ticksFrames = frames;
 			var by = port.engine.art.VectorRaster.readBackReport();
 			if (by != "") log("read-back draws' targets got CPU words from: " + by);
+		}
+		if (maxRunSeconds > 0.0 && frames > 1 && now - firstFrameAt >= maxRunSeconds) {
+			port.runtime.DopaminePerf.flushTelemetry(port.runtime.DopaminePerf.nowSeconds());
+			log(port.runtime.DopaminePerf.summaryLine());
+			log("boot: completed BH_PORT_SECONDS=" + maxRunSeconds + " at frame " + frames);
+			BootLog.flush();
+			flash.desktop.NativeApplication.nativeApplication.exit(0);
 		}
 	}
 }

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 import platform
+import shlex
 import shutil
 import subprocess
 import sys
@@ -268,6 +269,17 @@ def _compile_one(cmd: list[str]) -> tuple[int, str]:
     return res.returncode, res.stdout
 
 
+def _sdl2_cflags() -> list[str]:
+    if shutil.which("pkg-config"):
+        try:
+            out = subprocess.check_output(["pkg-config", "--cflags", "sdl2"], text=True).strip()
+            if out:
+                return shlex.split(out)
+        except Exception:
+            pass
+    return ["-I/usr/include/SDL2"]
+
+
 def build_native_hl_static(src_orig: Path, out_dir: Path, arch: str | None = None) -> dict[str, Path]:
     """Patch HashLink 1.15 and compile static libhl.a + libhl_libs.a for HL/C native AOT linking."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -284,13 +296,19 @@ def build_native_hl_static(src_orig: Path, out_dir: Path, arch: str | None = Non
 
     sys_name = platform.system()
     arch = arch or platform.machine()
-    cc = "clang" if sys_name == "Darwin" else "cc"
-    cxx = "clang++" if sys_name == "Darwin" else "c++"
+    if sys_name == "Darwin":
+        cc = "clang"
+        cxx = "clang++"
+    else:
+        cc = os.environ.get("CC") or ("clang" if shutil.which("clang") else "cc")
+        cxx = os.environ.get("CXX") or ("clang++" if shutil.which("clang++") else "c++")
     brew = "/opt/homebrew" if Path("/opt/homebrew").exists() else "/usr/local"
 
     base_flags = ["-O3", "-std=c11", "-fPIC", "-DLIBHL_EXPORTS", "-DHL_STATIC", f"-I{staged / 'src'}", f"-I{staged / 'include'}"]
     if sys_name == "Darwin":
         base_flags += ["-arch", arch, f"-I{brew}/include", "-DGL_SILENCE_DEPRECATION"]
+    elif sys_name == "Linux":
+        base_flags += ["-D_GNU_SOURCE"]
 
     # 1. Core libhl sources (exact PCRE2 list from HashLink Makefile + GC + std)
     pcre_names = [
@@ -380,14 +398,11 @@ def build_native_hl_static(src_orig: Path, out_dir: Path, arch: str | None = Non
         add_job("libhl", s, ["-DPCRE2_CODE_UNIT_WIDTH=16", "-w"])
 
     # Note: In HL/C static linking, hdll libs compile directly with LIBHL_STATIC so HL_PRIM symbols link directly
-    sdl_extra = [f"-I{brew}/include/SDL2", "-w"] if sys_name == "Darwin" else ["-I/usr/include/SDL2", "-w"]
+    sdl_extra = [f"-I{brew}/include/SDL2", "-w"] if sys_name == "Darwin" else (_sdl2_cflags() + ["-w"])
     for s in sdl_sources:
         add_job("libs", s, sdl_extra)
 
-    has_vorbis = Path(f"{brew}/include/vorbis/vorbisfile.h").exists()
-    fmt_extra = [f"-I{staged / 'include' / 'mikktspace'}", f"-I{staged / 'include' / 'minimp3'}", "-w"]
-    if not has_vorbis:
-        fmt_extra.append("-DDOPAMINE_NO_VORBIS")
+    fmt_extra = [f"-I{staged / 'include' / 'mikktspace'}", f"-I{staged / 'include' / 'minimp3'}", "-DDOPAMINE_NO_VORBIS", "-w"]
     for s in fmt_sources:
         add_job("libs", s, fmt_extra)
 
@@ -437,4 +452,6 @@ def build_native_hl_static(src_orig: Path, out_dir: Path, arch: str | None = Non
 
 if __name__ == "__main__":
     root = Path(__file__).resolve().parents[1]
-    build_native_hl_static(root / ".tools" / "hashlink-src", root / "build" / "hashlink-arm64")
+    mach = platform.machine().lower()
+    tag = "arm64" if mach in ("arm64", "aarch64") else mach
+    build_native_hl_static(root / ".tools" / "hashlink-src", root / "build" / f"hashlink-{tag}")

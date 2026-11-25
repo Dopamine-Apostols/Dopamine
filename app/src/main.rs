@@ -596,7 +596,7 @@ fn draw_sparkline(ui: &mut egui::Ui, title: &str, data: &VecDeque<f64>, color: C
     let (rect, _) = ui.allocate_exact_size(desired, egui::Sense::hover());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 4.0, Color32::from_gray(24));
-    painter.rect_stroke(rect, 4.0, Stroke::new(1.0, Color32::from_gray(55)), egui::StrokeKind::Inside);
+    painter.rect_stroke(rect, 4.0, Stroke::new(1.0_f32, Color32::from_gray(55)), egui::StrokeKind::Inside);
 
     if data.len() < 2 {
         return;
@@ -618,7 +618,7 @@ fn draw_sparkline(ui: &mut egui::Ui, title: &str, data: &VecDeque<f64>, color: C
         let y = inner.bottom() - norm * inner.height();
         let pt = Pos2::new(x, y);
         if let Some(p0) = prev {
-            painter.line_segment([p0, pt], Stroke::new(1.8, color));
+            painter.line_segment([p0, pt], Stroke::new(1.8_f32, color));
         }
         prev = Some(pt);
     }
