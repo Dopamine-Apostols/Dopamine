@@ -131,6 +131,28 @@ fn symlink_force(link: &Path, target: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn copy_hx_overlay(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| e.to_string())?;
+    let mut stack = vec![src.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().and_then(|s| s.to_str()) == Some("hx") {
+                let rel = p.strip_prefix(src).unwrap();
+                let out = dst.join(rel);
+                if let Some(parent) = out.parent() {
+                    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                fs::copy(&p, &out).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn sync_tree(src: &Path, dst: &Path) -> Result<(), String> {
     fs::create_dir_all(dst).map_err(|e| e.to_string())?;
     let mut want = HashSet::new();
@@ -429,7 +451,7 @@ fn convert_to_haxe_and_heaps(
     let stamp_file = raw_game.join(".dopamine-aliases.sha256");
     let cache_ok = !force
         && raw_game.join("bh-raw-game.txt").exists()
-        && openfl_engine.join("runtime").is_dir()
+        && openfl_engine.join("runtime/flash/display/Sprite.hx").is_file()
         && fs::read_to_string(&stamp_file).map(|s| s.trim() == aliases_key).unwrap_or(false);
 
     if !cache_ok {
@@ -479,7 +501,7 @@ fn convert_to_haxe_and_heaps(
         for sub in ["haxe", "haxe-hl"] {
             let rt_sub = staged_rt_root.join(sub);
             if rt_sub.is_dir() {
-                sync_tree(&rt_sub, &openfl_engine.join("runtime"))?;
+                copy_hx_overlay(&rt_sub, &openfl_engine.join("runtime"))?;
             }
         }
     }
