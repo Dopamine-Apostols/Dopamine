@@ -345,6 +345,10 @@ class TestSpriteAndRenderFixes(unittest.TestCase):
         stage3d = (heaps_src / "flash" / "display" / "Stage3D.hx").read_text(encoding="utf-8")
         self.assertNotIn("BASELINE_EXTENDED: 2048", stage3d)
 
+        overlay = (ROOT / "engine" / "official" / "runtime" / "port" / "runtime" / "NcOverlay.hx").read_text(encoding="utf-8")
+        self.assertIn("if (forShot) drawnThisTick = true;", overlay)
+        self.assertIn("draw(e, false);", overlay)
+
     def test_agal_hxsl_flip_y_and_graphics_read_data_via_haxe(self) -> None:
         haxe = toolchain.haxe_bin()
         heaps_lib = toolchain.haxelib_dir("heaps")

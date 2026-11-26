@@ -197,7 +197,7 @@ class NcOverlay {
     }
 
     /** Draw the overlay onto the currently active render target (screen or screenshot FBO). */
-    public static function draw(e:h3d.Engine):Void {
+    public static function draw(e:h3d.Engine, forShot:Bool = false):Void {
         initConfig();
         if (mode == MODE_OFF || e == null) return;
         if (!ensureScene()) return;
@@ -215,7 +215,7 @@ class NcOverlay {
             }
             e.setRenderZone();
             scene.render(e);
-            drawnThisTick = true;
+            if (forShot) drawnThisTick = true;
         } catch (_:Dynamic) {}
     }
 
@@ -230,6 +230,6 @@ class NcOverlay {
             drawnThisTick = false;
             return;
         }
-        draw(e);
+        draw(e, false);
     }
 }
