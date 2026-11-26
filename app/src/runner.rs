@@ -39,19 +39,30 @@ impl TaskRunner {
         let label_owned = label.to_string();
 
         thread::spawn(move || {
-            let py = platform::python_command();
-            let mut cmd = Command::new(py);
-            cmd.arg("-u")
-                .arg(root.join("dopamine.py"))
-                .args(&args)
-                .current_dir(&root)
+            let exe_suffix = if cfg!(windows) { ".exe" } else { "" };
+            let rust_cli_candidates = [
+                root.join(format!("target/release/dopamine{exe_suffix}")),
+                root.join(format!("target/debug/dopamine{exe_suffix}")),
+            ];
+            let rust_cli = rust_cli_candidates.into_iter().find(|p| p.is_file());
+
+            let (mut cmd, display_cmd) = if let Some(cli_bin) = rust_cli {
+                let mut c = Command::new(&cli_bin);
+                c.args(&args);
+                let disp = format!("$ {} {}", cli_bin.display(), args.join(" "));
+                (c, disp)
+            } else {
+                let py = platform::python_command();
+                let mut c = Command::new(py);
+                c.arg("-u").arg(root.join("dopamine.py")).args(&args);
+                let disp = format!("$ {py} dopamine.py {}", args.join(" "));
+                (c, disp)
+            };
+            cmd.current_dir(&root)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
 
-            let _ = tx.send(TaskEvent::Line(format!(
-                "$ {py} dopamine.py {}",
-                args.join(" ")
-            )));
+            let _ = tx.send(TaskEvent::Line(display_cmd));
 
             match cmd.spawn() {
                 Err(e) => {

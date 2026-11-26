@@ -1,0 +1,18 @@
+[package]
+name = "dopamine-native"
+version = "0.1.0"
+edition = "2021"
+description = "DopamineBH native runtime: precision frame pacer, P-core QoS, lock-free UDP ringbuffer, ANE bridge"
+license = "MIT"
+
+[lib]
+name = "dopamine_native"
+crate-type = ["rlib", "staticlib"]
+
+[features]
+default = []
+hl-native = []
+
+[dependencies]
+dopamine-fre = { path = "../dopamine-fre" }
+libc = "0.2"

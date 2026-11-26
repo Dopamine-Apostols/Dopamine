@@ -1,0 +1,15 @@
+[package]
+name = "dopamine-cli"
+version = "0.1.0"
+edition = "2021"
+description = "DopamineBH unified Rust CLI (doctor, setup, build, run, bench, test, clean)"
+license = "MIT"
+
+[[bin]]
+name = "dopamine"
+path = "src/main.rs"
+
+[dependencies]
+dopamine-pipeline = { path = "../dopamine-pipeline" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

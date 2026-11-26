@@ -32,6 +32,7 @@ logs/
 *.dmg
 
 # Rust / Cargo
+/target/
 app/target/
 
 # Python / OS

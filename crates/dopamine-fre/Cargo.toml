@@ -1,0 +1,13 @@
+[package]
+name = "dopamine-fre"
+version = "0.1.0"
+edition = "2021"
+description = "Cross-platform Adobe AIR FlashRuntimeExtensions (FRE) C ABI shim in Rust"
+license = "MIT"
+
+[lib]
+name = "dopamine_fre"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+libc = "0.2"

@@ -1,0 +1,11 @@
+[package]
+name = "dopamine-audio-helper"
+version = "0.1.0"
+edition = "2021"
+description = "DopamineBH out-of-process Wwise SoundEngineExtension audio helper in Rust"
+license = "MIT"
+
+[dependencies]
+dopamine-fre = { path = "../dopamine-fre" }
+dopamine-native = { path = "../dopamine-native" }
+libc = "0.2"

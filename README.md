@@ -90,28 +90,33 @@ To prevent changes on one OS from breaking another:
   - Note: Native Wayland OpenGL works out of the box; if a compositor has SDL2/Wayland context issues, run with `SDL_VIDEODRIVER=x11`.
 - **macOS (Homebrew)**: `sdl2-compat` (or `sdl2`), `libpng`, `jpeg-turbo`, `libuv`, `zlib`.
 
-## Quickstart
+## Quickstart (Rust CLI & Studio)
 
 ```bash
+# 0. Build the native Rust CLI and Studio launcher
+cargo build --release --workspace
+
 # 1. Bootstrap portable Haxe 4.3.7, HashLink 1.15 source, Heaps 2.1.0, JRE 21, and FFDec into .tools/
-python3 dopamine.py setup
-python3 dopamine.py doctor
+./target/release/dopamine setup
+./target/release/dopamine doctor
 
 # 2. Convert your local BrawlhallaAir.swf and compile the native AOT binary into build/client/DopamineBH
-python3 dopamine.py build
+./target/release/dopamine build
 
 # 3. Run an isolated offline smoke/benchmark run (writes telemetry to build/bench/storage/dopamine-telemetry.json)
-python3 dopamine.py bench --seconds 35 --fps 120
+./target/release/dopamine bench --seconds 35 --fps 120
 
 # 4. Launch the client normally (or pass --offline for isolated saves & blocked network)
-python3 dopamine.py run
+./target/release/dopamine run
 
-# 5. Build and run DopamineBH Studio desktop app
-cd app && cargo build --release && ./target/release/dopamine-studio
+# 5. Run DopamineBH Studio desktop app
+./target/release/dopamine-studio
 
-# 6. Run C, Python, and Rust test suites
-python3 dopamine.py test
+# 6. Run the Rust workspace test suite
+./target/release/dopamine test
 ```
+
+See [RUST_REWRITE_LOG.md](RUST_REWRITE_LOG.md) for the Rust workspace architecture, measured results, and rewrite scope.
 
 ## Disclaimer & Risk Notice
 
