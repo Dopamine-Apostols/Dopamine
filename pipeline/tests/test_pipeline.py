@@ -137,7 +137,15 @@ class TestLaunchEnv(unittest.TestCase):
                 has_steam_air=True,
                 has_sound_engine=True,
             )
-            cfg = dict(dopamine.DEFAULT_CONFIG, fpsCap=240, gcMinBaseMb=256, fastNet=True, directPresent=True)
+            cfg = dict(
+                dopamine.DEFAULT_CONFIG,
+                fpsCap=240,
+                gcMinBaseMb=256,
+                fastNet=True,
+                directPresent=True,
+                perfOverlay="full",
+                perfOverlayPos="top-right",
+            )
             env = dopamine.build_launch_env(
                 info, d / "storage", d / "client", cfg,
                 offline=True, seconds=10.0, shots=["a.png@60"], log_file=d / "boot.txt",
@@ -147,6 +155,8 @@ class TestLaunchEnv(unittest.TestCase):
             self.assertEqual(env["DOPAMINE_PACER"], "1")
             self.assertEqual(env["DOPAMINE_FAST_NET"], "1")
             self.assertEqual(env["DOPAMINE_DIRECT_PRESENT"], "1")
+            self.assertEqual(env["DOPAMINE_OVERLAY"], "full")
+            self.assertEqual(env["DOPAMINE_OVERLAY_POS"], "top-right")
             self.assertEqual(env["BH_PORT_OFFLINE"], "1")
 
     def test_launch_env_audio_helper_and_mute(self) -> None:

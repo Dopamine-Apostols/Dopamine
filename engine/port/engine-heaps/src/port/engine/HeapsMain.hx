@@ -724,10 +724,11 @@ class HeapsMain extends hxd.App {
 		keepPresented(flash.display3D.Context3D.presents != presentsBefore);
 		var gameDone = haxe.Timer.stamp();
 		if (display != null) display.render(stage);
+		var renderDone = haxe.Timer.stamp();
 		InputTiming.rendered();
-		port.runtime.DopaminePerf.recordFrame();
-		gapFrameOwn = haxe.Timer.stamp() - now;
-		bootTimeline(now, gameDone - now, haxe.Timer.stamp() - gameDone);
+		port.runtime.DopaminePerf.recordFrame((gameDone - now) * 1000.0, (renderDone - gameDone) * 1000.0);
+		gapFrameOwn = renderDone - now;
+		bootTimeline(now, gameDone - now, renderDone - gameDone);
 		if (longFrameMs > 0) {
 			ThreadProbe.frameEnd();
 			var end = haxe.Timer.stamp();

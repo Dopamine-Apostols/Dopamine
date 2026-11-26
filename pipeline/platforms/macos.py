@@ -154,6 +154,8 @@ class MacOSPlatform(PlatformBackend):
             f"-I{native_dir / 'common'}",
             "-Wl,-rpath,@executable_path/../client",
             "-lm", "-lpthread", "-ldl",
+            "-framework", "IOKit",
+            "-framework", "CoreFoundation",
         ]
 
     def launch_env_extras(

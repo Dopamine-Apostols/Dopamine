@@ -219,6 +219,7 @@ impl eframe::App for StudioApp {
                 ui.label(format!("P-Core QoS: {}", if self.cfg.pcore_qos { "ON" } else { "OFF" }));
                 ui.label(format!("Fast UDP Net: {}", if self.cfg.fast_net { "ON" } else { "OFF" }));
                 ui.label(format!("GC Floor: {} MiB", self.cfg.gc_min_base_mb));
+                ui.label(format!("Overlay: {}", self.cfg.perf_overlay.to_uppercase()));
             });
 
         egui::CentralPanel::default().show(ctx, |ui| match self.tab {
@@ -334,6 +335,18 @@ impl StudioApp {
                     ui.separator();
                     ui.label(format!("Hitches: {}", t.hitches));
                     ui.separator();
+                    if t.cpu_percent >= 0.0 {
+                        ui.label(format!("CPU: {:.0}%", t.cpu_percent));
+                        ui.separator();
+                    }
+                    if t.gpu_percent >= 0.0 {
+                        ui.label(format!("GPU: {:.0}%", t.gpu_percent));
+                        ui.separator();
+                    }
+                    if t.rss_mb > 0.0 {
+                        ui.label(format!("RAM: {:.0} MiB", t.rss_mb));
+                        ui.separator();
+                    }
                     ui.label(format!("GC Heap: {:.1} MiB", t.memory_mb));
                 });
             });
@@ -448,6 +461,35 @@ impl StudioApp {
                     });
                 ui.end_row();
 
+                ui.label("Performance Overlay (HUD)");
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("perf_overlay")
+                        .selected_text(&self.cfg.perf_overlay)
+                        .show_ui(ui, |ui| {
+                            for (val, desc) in [
+                                ("off", "off (disabled)"),
+                                ("compact", "compact (FPS, frametime, CPU/GPU, RAM)"),
+                                ("full", "full (+ percentiles, sim/render, GC, graph)"),
+                            ] {
+                                ui.selectable_value(&mut self.cfg.perf_overlay, val.to_string(), desc);
+                            }
+                        });
+                    ui.label(RichText::new("F10 cycles live in-game").weak().size(11.5));
+                });
+                ui.end_row();
+
+                ui.label("Overlay Corner");
+                ui.add_enabled_ui(self.cfg.perf_overlay != "off", |ui| {
+                    egui::ComboBox::from_id_salt("perf_overlay_pos")
+                        .selected_text(&self.cfg.perf_overlay_pos)
+                        .show_ui(ui, |ui| {
+                            for p in ["top-left", "top-right", "bottom-left", "bottom-right"] {
+                                ui.selectable_value(&mut self.cfg.perf_overlay_pos, p.to_string(), p);
+                            }
+                        });
+                });
+                ui.end_row();
+
                 ui.label("Offline Mode");
                 ui.checkbox(&mut self.cfg.offline_mode, "Launch isolated from Ubisoft servers");
                 ui.end_row();
@@ -550,6 +592,23 @@ impl StudioApp {
                 ui.label(format!("Max: {:.2} ms", t.max_ms));
                 ui.label(format!("Hitches (>25ms): {}", t.hitches));
                 ui.label(format!("GC Heap: {:.1} MiB (deferred: {})", t.memory_mb, t.suppressed_gc_calls));
+                ui.end_row();
+                ui.label(if t.cpu_percent >= 0.0 {
+                    format!("CPU: {:.1}%", t.cpu_percent)
+                } else {
+                    "CPU: --".to_string()
+                });
+                ui.label(if t.gpu_percent >= 0.0 {
+                    format!("GPU: {:.1}%", t.gpu_percent)
+                } else {
+                    "GPU: --".to_string()
+                });
+                ui.label(if t.rss_mb > 0.0 {
+                    format!("Process RAM: {:.1} MiB", t.rss_mb)
+                } else {
+                    "Process RAM: --".to_string()
+                });
+                ui.label(format!("Renderer: {}", t.renderer));
                 ui.end_row();
             });
             ui.add_space(10.0);

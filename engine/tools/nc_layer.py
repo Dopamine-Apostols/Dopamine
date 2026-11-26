@@ -36,6 +36,9 @@ ENGINE_PATCHES = [
     ("port/engine/HeapsMain.hx",
      "\t\trenderTick(e);\n",
      "\t\trenderTick(e);\n\t\tport.runtime.NcOverlay.frame(e);\n"),
+    ("port/engine/HeapsMain.hx",
+     "\t\trunGameFrame();\n\t\te.popTarget();\n",
+     "\t\trunGameFrame();\n\t\tif (shot != null) port.runtime.NcOverlay.draw(e);\n\t\te.popTarget();\n"),
     ("port/runtime/As3.hx",
      "        return {\n            width: 0,\n            height: 0,\n"
      "            addEventListener: function(type:Dynamic, listener:Dynamic):Void {},\n"

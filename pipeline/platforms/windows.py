@@ -96,4 +96,4 @@ class WindowsPlatform(PlatformBackend):
         return flags
 
     def test_native_flags(self, native_dir: Path) -> list[str]:
-        return ["-O2", "-std=c11", f"-I{native_dir / 'common'}", "-lws2_32", "-lwinmm"]
+        return ["-O2", "-std=c11", f"-I{native_dir / 'common'}", "-lws2_32", "-lwinmm", "-lpsapi"]

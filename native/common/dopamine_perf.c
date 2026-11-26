@@ -58,6 +58,18 @@ int dopamine_boost_thread(int realtime_hint) {
     return dopamine_platform_boost_thread(realtime_hint);
 }
 
+double dopamine_cpu_percent(void) {
+    return dopamine_platform_cpu_percent();
+}
+
+double dopamine_gpu_percent(void) {
+    return dopamine_platform_gpu_percent();
+}
+
+double dopamine_memory_mb(void) {
+    return dopamine_platform_memory_mb();
+}
+
 /* ---- Hybrid Adaptive Precision Sleep + Spin-Tail Frame Pacer ---- */
 
 static double g_overshoot_ema_ns = -1.0;
@@ -363,6 +375,9 @@ DEFINE_PRIM(_VOID, sleep_until, _F64);
 DEFINE_PRIM(_VOID, sleep_seconds, _F64);
 DEFINE_PRIM(_I32, boost_thread, _I32);
 DEFINE_PRIM(_I32, arch_tag, _NO_ARG);
+DEFINE_PRIM(_F64, cpu_percent, _NO_ARG);
+DEFINE_PRIM(_F64, gpu_percent, _NO_ARG);
+DEFINE_PRIM(_F64, memory_mb, _NO_ARG);
 DEFINE_PRIM(_I32, net_udp_open, _BYTES _I32 _REF(_I32));
 DEFINE_PRIM(_I32, net_udp_send, _I32 _I32 _I32 _BYTES _I32 _I32);
 DEFINE_PRIM(_I32, net_udp_pop, _I32 _BYTES _I32 _REF(_I32) _REF(_I32));

@@ -3,6 +3,14 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+fn default_perf_overlay() -> String {
+    "off".to_string()
+}
+
+fn default_perf_overlay_pos() -> String {
+    "top-left".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DopamineConfig {
@@ -17,6 +25,10 @@ pub struct DopamineConfig {
     pub gc_defer_in_match: bool,
     pub fast_net: bool,
     pub audio_mode: String,
+    #[serde(default = "default_perf_overlay")]
+    pub perf_overlay: String,
+    #[serde(default = "default_perf_overlay_pos")]
+    pub perf_overlay_pos: String,
     pub offline_mode: bool,
     pub extra_args: Vec<String>,
 }
@@ -35,6 +47,8 @@ impl Default for DopamineConfig {
             gc_defer_in_match: true,
             fast_net: true,
             audio_mode: platform::default_audio_mode().to_string(),
+            perf_overlay: default_perf_overlay(),
+            perf_overlay_pos: default_perf_overlay_pos(),
             offline_mode: false,
             extra_args: Vec::new(),
         }
@@ -62,6 +76,12 @@ pub struct TelemetrySnapshot {
     pub p99_ms: f64,
     #[serde(default)]
     pub max_ms: f64,
+    #[serde(default = "default_neg_one")]
+    pub cpu_percent: f64,
+    #[serde(default = "default_neg_one")]
+    pub gpu_percent: f64,
+    #[serde(default)]
+    pub rss_mb: f64,
     #[serde(default)]
     pub hitches: u64,
     #[serde(default)]
@@ -72,6 +92,10 @@ pub struct TelemetrySnapshot {
     pub uptime_sec: f64,
     #[serde(default)]
     pub frame_history_ms: Vec<f64>,
+}
+
+fn default_neg_one() -> f64 {
+    -1.0
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -251,6 +275,8 @@ mod tests {
         let cfg = DopamineConfig {
             fps_cap: 240,
             gc_min_base_mb: 256,
+            perf_overlay: "full".to_string(),
+            perf_overlay_pos: "top-right".to_string(),
             extra_args: vec!["-unlockfps".to_string()],
             ..DopamineConfig::default()
         };
@@ -260,11 +286,22 @@ mod tests {
     }
 
     #[test]
+    fn legacy_config_without_overlay_uses_defaults() {
+        let legacy = r#"{"renderer":"opengl","displayMode":"game","vsync":false,"fpsCap":120,"precisionPacer":true,"directPresent":true,"pcoreQos":true,"gcMinBaseMb":128,"gcDeferInMatch":true,"fastNet":true,"audioMode":"async-helper","offlineMode":false,"extraArgs":[]}"#;
+        let parsed: DopamineConfig = serde_json::from_str(legacy).expect("parse legacy");
+        assert_eq!(parsed.perf_overlay, "off");
+        assert_eq!(parsed.perf_overlay_pos, "top-left");
+    }
+
+    #[test]
     fn telemetry_parses_engine_json() {
-        let raw = r#"{"arch":"macOS-ARM64 (Apple Silicon Native)","renderer":"opengl","totalFrames":600,"fps":120.1,"avgMs":8.32,"p50Ms":8.33,"p95Ms":8.41,"p99Ms":8.55,"maxMs":9.1,"hitches":0,"memoryMb":142.5,"suppressedGcCalls":2,"uptimeSec":5.0,"frameHistoryMs":[8.32,8.33]}"#;
+        let raw = r#"{"arch":"macOS-ARM64 (Apple Silicon Native)","renderer":"opengl","totalFrames":600,"fps":120.1,"avgMs":8.32,"p50Ms":8.33,"p95Ms":8.41,"p99Ms":8.55,"maxMs":9.1,"cpuPercent":16.5,"gpuPercent":28.0,"rssMb":384.2,"hitches":0,"memoryMb":142.5,"suppressedGcCalls":2,"uptimeSec":5.0,"frameHistoryMs":[8.32,8.33]}"#;
         let snap: TelemetrySnapshot = serde_json::from_str(raw).expect("parse telemetry");
         assert!(snap.arch.contains("ARM64"));
         assert!(snap.fps > 119.0);
+        assert_eq!(snap.cpu_percent, 16.5);
+        assert_eq!(snap.gpu_percent, 28.0);
+        assert_eq!(snap.rss_mb, 384.2);
         assert_eq!(snap.hitches, 0);
         assert_eq!(snap.suppressed_gc_calls, 2);
         assert_eq!(snap.frame_history_ms.len(), 2);

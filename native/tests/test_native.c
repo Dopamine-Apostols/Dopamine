@@ -282,9 +282,22 @@ static void test_live_anes(const char *steam_fw, const char *helper_bin, const c
     }
 }
 
+static void test_system_metrics(void) {
+    double mem = dopamine_memory_mb();
+    assert(mem > 0.1 && mem < 65536.0);
+    (void)dopamine_cpu_percent(); /* prime baseline */
+    usleep(20000);
+    double cpu = dopamine_cpu_percent();
+    assert(cpu >= 0.0 && cpu <= 100.0);
+    double gpu = dopamine_gpu_percent();
+    assert(gpu == -1.0 || (gpu >= 0.0 && gpu <= 100.0));
+    printf("[PASS] Native system metrics (CPU=%.1f%%, GPU=%.1f%%, RAM=%.1f MiB)\n", cpu, gpu, mem);
+}
+
 int main(int argc, char **argv) {
     test_fre_shim();
     test_ipc_codec();
+    test_system_metrics();
     test_frame_pacer_120hz();
     test_udp_ringbuffer();
     test_live_anes(argc > 1 ? argv[1] : NULL, argc > 2 ? argv[2] : NULL, argc > 3 ? argv[3] : NULL);

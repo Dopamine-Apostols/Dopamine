@@ -64,3 +64,60 @@ int dopamine_platform_arch_tag(void) {
     return 5; /* Linux x86_64 */
 #endif
 }
+
+double dopamine_platform_cpu_percent(void) {
+    static unsigned long long prev_busy = 0;
+    static unsigned long long prev_total = 0;
+    static int has_prev = 0;
+
+    FILE *f = fopen("/proc/stat", "r");
+    if (!f) return -1.0;
+    unsigned long long user = 0, nice = 0, sys = 0, idle = 0, iowait = 0, irq = 0, softirq = 0, steal = 0;
+    int got = fscanf(f, "cpu %llu %llu %llu %llu %llu %llu %llu %llu",
+                     &user, &nice, &sys, &idle, &iowait, &irq, &softirq, &steal);
+    fclose(f);
+    if (got < 4) return -1.0;
+
+    unsigned long long busy = user + nice + sys + irq + softirq + steal;
+    unsigned long long total = busy + idle + iowait;
+    if (!has_prev) {
+        prev_busy = busy;
+        prev_total = total;
+        has_prev = 1;
+        return 0.0;
+    }
+    unsigned long long d_busy = busy >= prev_busy ? (busy - prev_busy) : 0;
+    unsigned long long d_total = total >= prev_total ? (total - prev_total) : 0;
+    prev_busy = busy;
+    prev_total = total;
+    if (d_total == 0) return 0.0;
+    double pct = (double)d_busy * 100.0 / (double)d_total;
+    return pct > 100.0 ? 100.0 : pct;
+}
+
+double dopamine_platform_gpu_percent(void) {
+    /* Standard DRM sysfs counter on AMD (amdgpu) and supported Intel GPUs */
+    char path[128];
+    for (int card = 0; card < 4; card++) {
+        snprintf(path, sizeof(path), "/sys/class/drm/card%d/device/gpu_busy_percent", card);
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        int pct = -1;
+        int ok = fscanf(f, "%d", &pct);
+        fclose(f);
+        if (ok == 1 && pct >= 0 && pct <= 100) return (double)pct;
+    }
+    return -1.0;
+}
+
+double dopamine_platform_memory_mb(void) {
+    FILE *f = fopen("/proc/self/statm", "r");
+    if (!f) return -1.0;
+    unsigned long size_pages = 0, rss_pages = 0;
+    int got = fscanf(f, "%lu %lu", &size_pages, &rss_pages);
+    fclose(f);
+    if (got < 2) return -1.0;
+    long ps = sysconf(_SC_PAGESIZE);
+    if (ps <= 0) ps = 4096;
+    return ((double)rss_pages * (double)ps) / (1024.0 * 1024.0);
+}

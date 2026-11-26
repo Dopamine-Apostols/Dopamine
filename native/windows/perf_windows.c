@@ -4,6 +4,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <timeapi.h>
+#include <psapi.h>
 #include <stdint.h>
 #include "../common/dopamine_perf.h"
 
@@ -50,4 +51,46 @@ int dopamine_platform_tune_socket_extra(int fd) {
 
 int dopamine_platform_arch_tag(void) {
     return 3; /* Windows x64 */
+}
+
+static uint64_t ft_to_u64(FILETIME ft) {
+    ULARGE_INTEGER u;
+    u.LowPart = ft.dwLowDateTime;
+    u.HighPart = ft.dwHighDateTime;
+    return u.QuadPart;
+}
+
+double dopamine_platform_cpu_percent(void) {
+    static uint64_t prev_idle = 0, prev_total = 0;
+    static int has_prev = 0;
+
+    FILETIME idle_ft, kern_ft, user_ft;
+    if (!GetSystemTimes(&idle_ft, &kern_ft, &user_ft)) return -1.0;
+    uint64_t idle = ft_to_u64(idle_ft);
+    uint64_t total = ft_to_u64(kern_ft) + ft_to_u64(user_ft);
+    if (!has_prev) {
+        prev_idle = idle;
+        prev_total = total;
+        has_prev = 1;
+        return 0.0;
+    }
+    uint64_t d_idle = idle >= prev_idle ? (idle - prev_idle) : 0;
+    uint64_t d_total = total >= prev_total ? (total - prev_total) : 0;
+    prev_idle = idle;
+    prev_total = total;
+    if (d_total == 0) return 0.0;
+    uint64_t d_busy = d_total > d_idle ? (d_total - d_idle) : 0;
+    double pct = (double)d_busy * 100.0 / (double)d_total;
+    return pct > 100.0 ? 100.0 : pct;
+}
+
+double dopamine_platform_gpu_percent(void) {
+    /* shortcut: Windows GPU % needs PDH/D3DKMT query, add when tested on a Windows host */
+    return -1.0;
+}
+
+double dopamine_platform_memory_mb(void) {
+    PROCESS_MEMORY_COUNTERS pmc;
+    if (!K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) return -1.0;
+    return (double)pmc.WorkingSetSize / (1024.0 * 1024.0);
 }

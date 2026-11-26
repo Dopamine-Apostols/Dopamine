@@ -11,6 +11,8 @@
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <mach/thread_policy.h>
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/IOKitLib.h>
 #include "../common/dopamine_perf.h"
 
 static mach_timebase_info_data_t g_timebase = {0, 0};
@@ -87,4 +89,77 @@ int dopamine_platform_arch_tag(void) {
 #else
     return 2; /* macOS x86_64 */
 #endif
+}
+
+double dopamine_platform_cpu_percent(void) {
+    static uint64_t prev_busy = 0;
+    static uint64_t prev_total = 0;
+    static int has_prev = 0;
+
+    host_cpu_load_info_data_t info;
+    mach_msg_type_number_t count = HOST_CPU_LOAD_INFO_COUNT;
+    if (host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, (host_info_t)&info, &count) != KERN_SUCCESS) {
+        return -1.0;
+    }
+    uint64_t busy = (uint64_t)info.cpu_ticks[CPU_STATE_USER]
+                  + (uint64_t)info.cpu_ticks[CPU_STATE_SYSTEM]
+                  + (uint64_t)info.cpu_ticks[CPU_STATE_NICE];
+    uint64_t total = busy + (uint64_t)info.cpu_ticks[CPU_STATE_IDLE];
+    if (!has_prev) {
+        prev_busy = busy;
+        prev_total = total;
+        has_prev = 1;
+        return 0.0;
+    }
+    uint64_t d_busy = busy >= prev_busy ? (busy - prev_busy) : 0;
+    uint64_t d_total = total >= prev_total ? (total - prev_total) : 0;
+    prev_busy = busy;
+    prev_total = total;
+    if (d_total == 0) return 0.0;
+    double pct = (double)d_busy * 100.0 / (double)d_total;
+    return pct > 100.0 ? 100.0 : pct;
+}
+
+double dopamine_platform_gpu_percent(void) {
+    CFMutableDictionaryRef matching = IOServiceMatching("IOAccelerator");
+    if (!matching) return -1.0;
+    io_iterator_t iter = 0;
+    if (IOServiceGetMatchingServices(0, matching, &iter) != KERN_SUCCESS) {
+        return -1.0;
+    }
+    double result = -1.0;
+    io_service_t svc;
+    while ((svc = IOIteratorNext(iter)) != 0) {
+        CFTypeRef stats = IORegistryEntryCreateCFProperty(svc, CFSTR("PerformanceStatistics"), kCFAllocatorDefault, 0);
+        if (stats && CFGetTypeID(stats) == CFDictionaryGetTypeID()) {
+            CFDictionaryRef dict = (CFDictionaryRef)stats;
+            CFTypeRef val = CFDictionaryGetValue(dict, CFSTR("Device Utilization %"));
+            if (!val) val = CFDictionaryGetValue(dict, CFSTR("Renderer Utilization %"));
+            if (val && CFGetTypeID(val) == CFNumberGetTypeID()) {
+                double pct = -1.0;
+                if (CFNumberGetValue((CFNumberRef)val, kCFNumberDoubleType, &pct) && pct >= 0.0) {
+                    result = pct > 100.0 ? 100.0 : pct;
+                }
+            }
+        }
+        if (stats) CFRelease(stats);
+        IOObjectRelease(svc);
+        if (result >= 0.0) break;
+    }
+    IOObjectRelease(iter);
+    return result;
+}
+
+double dopamine_platform_memory_mb(void) {
+    task_vm_info_data_t vm_info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm_info, &count) == KERN_SUCCESS && vm_info.phys_footprint > 0) {
+        return (double)vm_info.phys_footprint / (1024.0 * 1024.0);
+    }
+    mach_task_basic_info_data_t basic;
+    count = MACH_TASK_BASIC_INFO_COUNT;
+    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&basic, &count) == KERN_SUCCESS) {
+        return (double)basic.resident_size / (1024.0 * 1024.0);
+    }
+    return -1.0;
 }

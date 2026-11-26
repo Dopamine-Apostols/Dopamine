@@ -32,6 +32,8 @@ DEFAULT_CONFIG = {
     "gcDeferInMatch": True,
     "fastNet": True,
     "audioMode": _PLAT.default_audio_mode,
+    "perfOverlay": "off",
+    "perfOverlayPos": "top-left",
     "offlineMode": False,
     "extraArgs": [],
 }
@@ -84,6 +86,8 @@ def build_launch_env(info: paths.InstallInfo, storage: Path, client_dir: Path, c
     env["DOPAMINE_QOS"] = "1" if cfg.get("pcoreQos", True) else "0"
     env["DOPAMINE_GC_DEFER"] = "1" if cfg.get("gcDeferInMatch", True) else "0"
     env["DOPAMINE_FAST_NET"] = "1" if cfg.get("fastNet", True) else "0"
+    env["DOPAMINE_OVERLAY"] = str(cfg.get("perfOverlay", "off"))
+    env["DOPAMINE_OVERLAY_POS"] = str(cfg.get("perfOverlayPos", "top-left"))
     env["HL_GC_MIN_BASE"] = str(int(cfg.get("gcMinBaseMb", 128)) * 1024 * 1024)
     env["HL_GC_THREADS"] = str(min(8, max(2, (os.cpu_count() or 4) // 2)))
 
@@ -172,6 +176,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         cfg["fpsCap"] = args.fps
     if args.vsync is not None:
         cfg["vsync"] = args.vsync
+    if getattr(args, "overlay", None) is not None:
+        cfg["perfOverlay"] = args.overlay
+    if getattr(args, "overlay_pos", None) is not None:
+        cfg["perfOverlayPos"] = args.overlay_pos
     storage = (args.storage or (ROOT / "build" / "storage")).resolve()
     write_engine_json(storage, cfg)
     log_file = storage / "boot.txt"
@@ -210,6 +218,8 @@ def cmd_bench(args: argparse.Namespace) -> int:
         shots=[shot],
         fps=args.fps,
         vsync=False,
+        overlay=args.overlay,
+        overlay_pos=args.overlay_pos,
         extra=[],
     )
     return cmd_run(ns)
@@ -292,6 +302,8 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--shots", nargs="*", default=None)
     p_run.add_argument("--fps", type=int, default=None)
     p_run.add_argument("--vsync", action="store_true", default=None)
+    p_run.add_argument("--overlay", choices=("off", "compact", "full"), default=None)
+    p_run.add_argument("--overlay-pos", choices=("top-left", "top-right", "bottom-left", "bottom-right"), default=None)
     p_run.add_argument("extra", nargs="*")
 
     p_bench = sub.add_parser("bench", help="Run offline frame-time & screenshot benchmark")
@@ -299,6 +311,8 @@ def main(argv: list[str] | None = None) -> int:
     p_bench.add_argument("--out", type=Path, default=None)
     p_bench.add_argument("--seconds", type=float, default=35.0)
     p_bench.add_argument("--fps", type=int, default=120)
+    p_bench.add_argument("--overlay", choices=("off", "compact", "full"), default=None)
+    p_bench.add_argument("--overlay-pos", choices=("top-left", "top-right", "bottom-left", "bottom-right"), default=None)
 
     sub.add_parser("test", help="Run C, Python, and Rust test suites")
 

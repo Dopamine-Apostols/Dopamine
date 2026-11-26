@@ -3,12 +3,13 @@ package port.runtime;
 /**
  * DopamineBH Runtime Performance, Telemetry & GC Controller.
  *
- * Bridges directly to native C primitives (`native/dopamine_perf.c`) for:
+ * Bridges directly to native C primitives (`native/common/dopamine_perf.c`) for:
  *  - Apple Silicon P-core QoS pinning (QOS_CLASS_USER_INTERACTIVE + time-constraint hints)
  *  - Sub-100us monotonic deadline sleep (`mach_wait_until` / `WaitableTimerEx` / `clock_nanosleep`)
+ *  - Native system/process metrics (CPU %, GPU %, process RAM RSS/phys_footprint)
  *  - Zero-allocation ringbuffer tracking p50 / p95 / p99 / max frame times & GC mark pauses
  *  - Mid-match GC suppression & transition coalescing
- *  - Live JSON telemetry export for DopamineBH Studio
+ *  - Live JSON telemetry export for DopamineBH Studio & in-game NcOverlay HUD
  */
 class DopaminePerf {
     static inline var RING_SIZE = 600;
@@ -19,11 +20,18 @@ class DopaminePerf {
     static var sampleCount:Int = 0;
 
     public static var fps(default, null):Float = 0.0;
+    public static var lastFrameMs(default, null):Float = 0.0;
     public static var avgMs(default, null):Float = 0.0;
     public static var p50Ms(default, null):Float = 0.0;
     public static var p95Ms(default, null):Float = 0.0;
     public static var p99Ms(default, null):Float = 0.0;
     public static var maxMs(default, null):Float = 0.0;
+    public static var gameMs(default, null):Float = 0.0;
+    public static var renderMs(default, null):Float = 0.0;
+    public static var cpuPercent(default, null):Float = -1.0;
+    public static var gpuPercent(default, null):Float = -1.0;
+    public static var rssMb(default, null):Float = 0.0;
+    public static var gcMb(default, null):Float = 0.0;
     public static var hitches(default, null):Int = 0;
     public static var totalFrames(default, null):Int = 0;
     public static var suppressedGcCalls(default, null):Int = 0;
@@ -31,14 +39,20 @@ class DopaminePerf {
 
     static var lastFrameNs:Float = -1.0;
     static var lastFlushAt:Float = 0.0;
+    static var lastSysSampleAt:Float = -10.0;
     static var telemetryPath:Null<String> = null;
     static var startedAt:Float = 0.0;
 
     public static function init(storageDir:String):Void {
         startedAt = nowSeconds();
         lastFlushAt = startedAt;
+        lastSysSampleAt = startedAt - 1.0;
         var rt = Sys.getEnv("DOPAMINE_REALTIME_QOS") != "0" ? 1 : 0;
         var ok = boostThread(rt);
+        // Prime CPU delta baseline on startup
+        #if hl
+        Native.cpu_percent();
+        #end
         if (storageDir != null && storageDir != "") {
             telemetryPath = haxe.io.Path.join([storageDir, "dopamine-telemetry.json"]);
         }
@@ -104,12 +118,41 @@ class DopaminePerf {
         return true;
     }
 
-    public static function recordFrame():Void {
+    /** Refresh low-frequency native CPU/GPU/RAM counters (at most every 0.5s). */
+    public static function sampleSystemMetrics(now:Float):Void {
+        if (now - lastSysSampleAt < 0.5) return;
+        lastSysSampleAt = now;
+        #if hl
+        cpuPercent = Native.cpu_percent();
+        gpuPercent = Native.gpu_percent();
+        var mem = Native.memory_mb();
+        if (mem > 0.0) rssMb = mem;
+        var st = hl.Gc.stats();
+        gcMb = st.currentMemory / 1048576.0;
+        #end
+    }
+
+    /** Copy up to maxCount most recent frame times (ms) oldest->newest into preallocated out array. */
+    public static function copyRecentFrames(out:Array<Float>, maxCount:Int):Int {
+        var n = sampleCount < maxCount ? sampleCount : maxCount;
+        if (n <= 0) return 0;
+        var start = (sampleIndex - n + RING_SIZE) % RING_SIZE;
+        for (i in 0...n) {
+            out[i] = samples[(start + i) % RING_SIZE];
+        }
+        return n;
+    }
+
+    public static function recordFrame(simMs:Float = 0.0, drawMs:Float = 0.0):Void {
         var now = nowSeconds();
         totalFrames++;
+        if (simMs >= 0.0 && simMs < 5000.0) gameMs = gameMs == 0.0 ? simMs : (gameMs * 0.85 + simMs * 0.15);
+        if (drawMs >= 0.0 && drawMs < 5000.0) renderMs = renderMs == 0.0 ? drawMs : (renderMs * 0.85 + drawMs * 0.15);
+
         if (lastFrameNs >= 0.0) {
             var dtMs = (now - lastFrameNs) * 1000.0;
             if (dtMs > 0.0 && dtMs < 5000.0) {
+                lastFrameMs = dtMs;
                 samples[sampleIndex] = dtMs;
                 sampleIndex = (sampleIndex + 1) % RING_SIZE;
                 if (sampleCount < RING_SIZE) sampleCount++;
@@ -118,8 +161,11 @@ class DopaminePerf {
         }
         lastFrameNs = now;
 
-        if (totalFrames % 30 == 0 && sampleCount > 0) {
+        if (totalFrames % 15 == 0 && sampleCount > 0) {
             recomputeStats();
+            if (now - lastSysSampleAt >= 0.5) {
+                sampleSystemMetrics(now);
+            }
             if (telemetryPath != null && now - lastFlushAt >= 1.0) {
                 lastFlushAt = now;
                 flushTelemetry(now);
@@ -137,7 +183,6 @@ class DopaminePerf {
             sum += v;
             if (v > mx) mx = v;
         }
-        // Partial insertion/shell sort on active slice without allocating new arrays
         var slice = n == RING_SIZE ? scratch : scratch.slice(0, n);
         slice.sort((a, b) -> a < b ? -1 : (a > b ? 1 : 0));
         avgMs = sum / n;
@@ -150,7 +195,9 @@ class DopaminePerf {
 
     public static function flushTelemetry(now:Float):Void {
         if (telemetryPath == null) return;
-        var memMb = 0.0;
+        sampleSystemMetrics(now);
+        var memMb = Math.round(gcMb * 10.0) / 10.0;
+        var procRssMb = Math.round(rssMb * 10.0) / 10.0;
         var gcAllocMb = 0.0;
         #if hl
         var st = hl.Gc.stats();
@@ -168,6 +215,9 @@ class DopaminePerf {
             p95Ms: Math.round(p95Ms * 100.0) / 100.0,
             p99Ms: Math.round(p99Ms * 100.0) / 100.0,
             maxMs: Math.round(maxMs * 100.0) / 100.0,
+            cpuPercent: cpuPercent >= 0.0 ? Math.round(cpuPercent * 10.0) / 10.0 : -1.0,
+            gpuPercent: gpuPercent >= 0.0 ? Math.round(gpuPercent * 10.0) / 10.0 : -1.0,
+            rssMb: procRssMb,
             hitches: hitches,
             memoryMb: memMb,
             totalAllocatedMb: gcAllocMb,
@@ -197,5 +247,8 @@ private extern class Native {
     static function sleep_seconds(seconds:Float):Void;
     static function boost_thread(realtimeHint:Int):Int;
     static function arch_tag():Int;
+    static function cpu_percent():Float;
+    static function gpu_percent():Float;
+    static function memory_mb():Float;
 }
 #end
