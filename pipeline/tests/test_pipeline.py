@@ -255,10 +255,17 @@ class TestPlatformIsolation(unittest.TestCase):
 
     def test_macos_backend_steam_and_flags(self) -> None:
         mac = platforms.get_platform("Darwin", "arm64")
-        self.assertEqual(mac.default_renderer, "opengl")
+        self.assertEqual(mac.default_renderer, "metal")
         self.assertEqual(mac.default_audio_mode, "async-helper")
+        self.assertIn("dopamine_metal", mac.hxml_extra_defines())
+        self.assertTrue(any(p.name == "metal_driver.m" for p in mac.native_c_sources(ROOT / "native")))
         self.assertIn("-arch", mac.link_prefix_flags())
+        self.assertIn("Metal", mac.link_flags(Path("/tmp/out")))
+        self.assertIn("QuartzCore", mac.link_flags(Path("/tmp/out")))
         self.assertIn("OpenGL", mac.link_flags(Path("/tmp/out")))
+
+        mac_intel = platforms.get_platform("Darwin", "x86_64")
+        self.assertEqual(mac_intel.default_renderer, "opengl")
 
         with tempfile.TemporaryDirectory() as td:
             d = Path(td)
@@ -268,11 +275,12 @@ class TestPlatformIsolation(unittest.TestCase):
                 platform_kind="macos-app", has_steam_air=True, has_sound_engine=True,
             )
             env_online = dopamine.build_launch_env(
-                info, d / "storage", d / "client", dict(dopamine.DEFAULT_CONFIG, offlineMode=False),
+                info, d / "storage", d / "client", dict(dopamine.DEFAULT_CONFIG, offlineMode=False, renderer="metal"),
                 offline=False, seconds=None, shots=None, log_file=d / "boot.txt", plat=mac,
             )
             self.assertEqual(env_online.get("SteamAppId"), "291550")
             self.assertEqual(env_online.get("SteamGameId"), "291550")
+            self.assertEqual(env_online.get("DOPAMINE_RENDERER"), "metal")
             self.assertIn(str(d / "client"), env_online.get("DYLD_FALLBACK_LIBRARY_PATH", ""))
 
             env_offline = dopamine.build_launch_env(
@@ -289,6 +297,8 @@ class TestPlatformIsolation(unittest.TestCase):
         lin = platforms.get_platform("Linux", "x86_64")
         self.assertEqual(lin.default_renderer, "opengl")
         self.assertEqual(lin.default_audio_mode, "async-helper")
+        self.assertNotIn("dopamine_metal", lin.hxml_extra_defines())
+        self.assertFalse(any(p.name == "metal_driver.m" for p in lin.native_c_sources(ROOT / "native")))
         self.assertIn("-Wl,--export-dynamic", lin.link_flags(Path("/tmp/out")))
         self.assertIn("-lGL", lin.link_flags(Path("/tmp/out")))
         self.assertTrue(any("com.valvesoftware.Steam" in str(p) for p in lin.steam_roots()))
@@ -296,6 +306,7 @@ class TestPlatformIsolation(unittest.TestCase):
         win = platforms.get_platform("Windows", "AMD64")
         self.assertEqual(win.default_renderer, "dx11")
         self.assertEqual(win.default_audio_mode, "native")
+        self.assertNotIn("dopamine_metal", win.hxml_extra_defines())
         self.assertEqual(win.client_binary_name, "DopamineBH.exe")
         self.assertEqual(win.heaps_driver, "dx")
 
@@ -392,18 +403,70 @@ class AgalFlipYTest {
         var hlsl = new hxsl.HlslOut().run(split[0]);
         if (glsl.indexOf("flipY") < 0) throw "GLSL missing flipY: " + glsl;
         if (hlsl.indexOf("flipY") < 0) throw "HLSL missing flipY: " + hlsl;
+
+        var vflat = new hxsl.Flatten().flatten(split[0], Vertex);
+        var fflat = new hxsl.Flatten().flatten(split[1], Fragment);
+        var varyings = new Map<String, Int>();
+        var mslV = new hxsl.MslOut(varyings).run(vflat);
+        var mslF = new hxsl.MslOut(varyings).run(fflat);
+        if (mslV.indexOf("vertex s_out vertex_main(") < 0) throw "MSL vertex missing entry: " + mslV;
+        if (mslV.indexOf("[[attribute(0)]]") < 0) throw "MSL vertex missing attribute(0): " + mslV;
+        if (mslV.indexOf("[[buffer(9)]]") < 0) throw "MSL vertex missing buffer(9): " + mslV;
+        if (mslV.indexOf("struct _Locals {") < 0 || mslV.indexOf("float4 _position;") < 0) throw "MSL vertex missing _Locals _position: " + mslV;
+        if (mslF.indexOf("fragment s_out fragment_main(") < 0) throw "MSL fragment missing entry: " + mslF;
+        if (mslF.indexOf("[[texture(0)]]") < 0 || mslF.indexOf(".sample(") < 0) throw "MSL fragment missing texture sample: " + mslF;
+        if (mslF.indexOf("struct _Locals {") < 0 || (mslF.indexOf("float4 color2;") < 0 && mslF.indexOf("float4 _color;") < 0)) throw "MSL fragment missing _Locals: " + mslF;
+
+        // Regression test: hoisted TBlock-in-value helper (_val0) must share locals via thread _Locals &_l
+        var locA : hxsl.Ast.TVar = { id: 9001, name: "acc", type: TFloat, kind: Local };
+        var locB : hxsl.Ast.TVar = { id: 9002, name: "tmp", type: TFloat, kind: Local };
+        var outC : hxsl.Ast.TVar = { id: 9003, name: "OUTPUT0", type: TVec(4, VFloat), kind: Output };
+        var p : hxsl.Ast.Position = null;
+        var valBlock : hxsl.Ast.TExpr = {
+            e: TBlock([
+                { e: TVarDecl(locB, { e: TBinop(OpAdd, { e: TVar(locA), t: TFloat, p: p }, { e: TConst(CFloat(1.0)), t: TFloat, p: p }), t: TFloat, p: p }), t: TVoid, p: p },
+                { e: TVar(locB), t: TFloat, p: p }
+            ]),
+            t: TFloat,
+            p: p
+        };
+        var helperShader : hxsl.Ast.ShaderData = {
+            name: "HelperTest",
+            vars: [outC, locA],
+            funs: [{
+                kind: Fragment,
+                ref: { id: 9004, name: "fragment", type: TFun([]), kind: Function },
+                args: [],
+                ret: TVoid,
+                expr: {
+                    e: TBlock([
+                        { e: TBinop(OpAssign, { e: TVar(locA), t: TFloat, p: p }, { e: TConst(CFloat(2.0)), t: TFloat, p: p }), t: TFloat, p: p },
+                        { e: TBinop(OpAssign, { e: TVar(outC), t: TVec(4, VFloat), p: p }, { e: TCall({ e: TGlobal(Vec4), t: TFun([]), p: p }, [valBlock, { e: TConst(CFloat(0.0)), t: TFloat, p: p }, { e: TConst(CFloat(0.0)), t: TFloat, p: p }, { e: TConst(CFloat(1.0)), t: TFloat, p: p }]), t: TVec(4, VFloat), p: p }), t: TVec(4, VFloat), p: p }
+                    ]),
+                    t: TVoid,
+                    p: p
+                }
+            }]
+        };
+        var mslH = new hxsl.MslOut().run(helperShader);
+        if (mslH.indexOf("struct _Locals {") < 0) throw "MSL helper shader missing struct _Locals: " + mslH;
+        if (mslH.indexOf("thread _Locals &_l") < 0) throw "MSL helper missing thread _Locals &_l param: " + mslH;
+        if (mslH.indexOf("_l.tmp = _l.acc + 1.0f;") < 0) throw "MSL helper not referencing _l locals: " + mslH;
+        if (mslH.indexOf("_val0(_in, _out, _l)") < 0) throw "MSL helper call missing _l arg: " + mslH;
     }
 }
 """,
                 encoding="utf-8",
             )
             format_lib = toolchain.haxelib_dir("format")
+            off_rt = ROOT / "engine" / "official" / "runtime"
             py_out = d / "agal_test.py"
             r1 = subprocess.run(
                 [
                     str(haxe),
                     "-cp", str(d),
                     "-cp", str(heaps_src),
+                    "-cp", str(off_rt),
                     "-cp", str(heaps_lib),
                     "-cp", str(format_lib),
                     "-main", "AgalFlipYTest",

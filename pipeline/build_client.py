@@ -411,20 +411,127 @@ def assemble_official_overlay(
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(changed, encoding="utf-8")
 
+    if "dopamine_metal" in platforms.current().hxml_extra_defines():
+        _apply_metal_lib_overlays(overlay)
+
     if game_patches:
         print(f"  | note: skipped non-matching optional game patches: {sorted(game_patches)}", flush=True)
     print(f"  | overlay ready at {overlay} ({logged} checksum log hooks)", flush=True)
     return overlay
 
 
-def prepare_clean_heaps_lib(work: Path, heaps_patched: Path) -> Path:
-    """Copy Heaps 2.1.0 and remove any *.hl.hx shadowed by heaps-patched (Haxe platform-suffix rule)."""
+def _apply_metal_lib_overlays(overlay: Path) -> None:
+    """Patch Heaps Engine/Window and hlsdl Window in overlay_dir for runtime Metal selection on macOS."""
+    heaps_dir = toolchain.haxelib_dir("heaps")
+    hlsdl_dir = toolchain.haxelib_dir("hlsdl")
+
+    # 1. h3d/Engine.hx: instantiate h3d.impl.MetalDriver when hxd.Window.USE_METAL is true
+    eng_src = (heaps_dir / "h3d" / "Engine.hx").read_text(encoding="utf-8").replace("\r\n", "\n")
+    eng_patched = _patch_text(
+        eng_src,
+        "\t\t#if js\n\t\tdriver = js.Browser.supported ? new h3d.impl.GlDriver(antiAlias) : new h3d.impl.NullDriver();\n"
+        "\t\t#else\n\t\tdriver = new h3d.impl.GlDriver(antiAlias);\n\t\t#end\n",
+        "\t\t#if (hlsdl && dopamine_metal)\n\t\tif( hxd.Window.USE_METAL )\n\t\t\tdriver = new h3d.impl.MetalDriver(antiAlias);\n\t\telse\n\t\t#end\n"
+        "\t\t#if js\n\t\tdriver = js.Browser.supported ? new h3d.impl.GlDriver(antiAlias) : new h3d.impl.NullDriver();\n"
+        "\t\t#else\n\t\tdriver = new h3d.impl.GlDriver(antiAlias);\n\t\t#end\n",
+        "h3d/Engine.hx",
+    )
+    (overlay / "h3d").mkdir(parents=True, exist_ok=True)
+    (overlay / "h3d" / "Engine.hx").write_text(eng_patched, encoding="utf-8", newline="\n")
+
+    # 2. hxd/Window.hl.hx: add USE_METAL flag and pass SDL_WINDOW_METAL when enabled
+    win_src = (heaps_dir / "hxd" / "Window.hl.hx").read_text(encoding="utf-8").replace("\r\n", "\n")
+    win_patched = _patch_text(
+        win_src,
+        "\t#if heaps_vulkan\n\tpublic static var USE_VULKAN = false;\n\t#end\n",
+        "\t#if heaps_vulkan\n\tpublic static var USE_VULKAN = false;\n\t#end\n"
+        "\t#if dopamine_metal\n\tpublic static var USE_METAL = false;\n\t#end\n",
+        "hxd/Window.hl.hx",
+    )
+    win_patched = _patch_text(
+        win_patched,
+        "\t\t#if heaps_vulkan\n\t\tif( USE_VULKAN ) sdlFlags |= sdl.Window.SDL_WINDOW_VULKAN;\n\t\t#end\n",
+        "\t\t#if heaps_vulkan\n\t\tif( USE_VULKAN ) sdlFlags |= sdl.Window.SDL_WINDOW_VULKAN;\n\t\t#end\n"
+        "\t\t#if dopamine_metal\n\t\tif( USE_METAL ) sdlFlags |= sdl.Window.SDL_WINDOW_METAL;\n\t\t#end\n",
+        "hxd/Window.hl.hx",
+    )
+    (overlay / "hxd").mkdir(parents=True, exist_ok=True)
+    (overlay / "hxd" / "Window.hl.hx").write_text(win_patched, encoding="utf-8", newline="\n")
+
+    # 3. sdl/Window.hx: skip OpenGL context creation/swap/vsync when SDL_WINDOW_METAL is set
+    sdl_win_src = (hlsdl_dir / "sdl" / "Window.hx").read_text(encoding="utf-8").replace("\r\n", "\n")
+    sdl_patched = _patch_text(
+        sdl_win_src,
+        "\tvar win : WinPtr;\n\tvar glctx : GLContext;\n",
+        "\tvar win : WinPtr;\n\tvar glctx : GLContext;\n\tvar isMetal : Bool = false;\n",
+        "sdl/Window.hx",
+    )
+    sdl_patched = _patch_text(
+        sdl_patched,
+        "\t\twhile( true ) {\n"
+        "\t\t\twin = winCreateEx(x, y, width, height, sdlFlags);\n"
+        "\t\t\tif( win == null ) throw \"Failed to create window\";\n"
+        "\t\t\tglctx = winGetGLContext(win);\n"
+        "\t\t\tif( glctx == null || !GL.init() || !testGL() ) {\n"
+        "\t\t\t\tdestroy();\n"
+        "\t\t\t\tif( Sdl.onGlContextRetry() ) continue;\n"
+        "\t\t\t\tSdl.onGlContextError();\n"
+        "\t\t\t}\n"
+        "\t\t\tbreak;\n"
+        "\t\t}\n",
+        "\t\t#if dopamine_metal\n"
+        "\t\tisMetal = (sdlFlags & SDL_WINDOW_METAL) != 0;\n"
+        "\t\t#end\n"
+        "\t\twhile( true ) {\n"
+        "\t\t\twin = winCreateEx(x, y, width, height, sdlFlags);\n"
+        "\t\t\tif( win == null ) throw \"Failed to create window\";\n"
+        "\t\t\tif( !isMetal ) {\n"
+        "\t\t\t\tglctx = winGetGLContext(win);\n"
+        "\t\t\t\tif( glctx == null || !GL.init() || !testGL() ) {\n"
+        "\t\t\t\t\tdestroy();\n"
+        "\t\t\t\t\tif( Sdl.onGlContextRetry() ) continue;\n"
+        "\t\t\t\t\tSdl.onGlContextError();\n"
+        "\t\t\t\t}\n"
+        "\t\t\t}\n"
+        "\t\t\tbreak;\n"
+        "\t\t}\n",
+        "sdl/Window.hx",
+    )
+    sdl_patched = _patch_text(
+        sdl_patched,
+        "\tfunction set_vsync(v) {\n\t\tif( vsync == v ) return v;\n\t\tsetVsync(v);\n\t\treturn vsync = v;\n\t}\n",
+        "\tfunction set_vsync(v) {\n\t\tif( vsync == v ) return v;\n"
+        "\t\t#if dopamine_metal\n\t\tif( isMetal ) h3d.impl.MetalDriver.setVsyncNative(v); else\n\t\t#end\n"
+        "\t\tsetVsync(v);\n\t\treturn vsync = v;\n\t}\n",
+        "sdl/Window.hx",
+    )
+    sdl_patched = _patch_text(
+        sdl_patched,
+        "\tpublic function renderTo() {\n\t\twinRenderTo(win, glctx);\n\t}\n",
+        "\tpublic function renderTo() {\n\t\tif( !isMetal ) winRenderTo(win, glctx);\n\t}\n",
+        "sdl/Window.hx",
+    )
+    sdl_patched = _patch_text(
+        sdl_patched,
+        "\t\twinSwapWindow(win);\n",
+        "\t\tif( !isMetal ) winSwapWindow(win);\n",
+        "sdl/Window.hx",
+    )
+    (overlay / "sdl").mkdir(parents=True, exist_ok=True)
+    (overlay / "sdl" / "Window.hx").write_text(sdl_patched, encoding="utf-8", newline="\n")
+
+
+def prepare_clean_heaps_lib(work: Path, heaps_patched: Path, overlay_dir: Path | None = None) -> Path:
+    """Copy Heaps 2.1.0 and remove any *.hl.hx shadowed by heaps-patched or overlay_dir."""
     dst = work / "build" / "heaps-clean"
     if not dst.exists():
         shutil.copytree(toolchain.haxelib_dir("heaps"), dst)
-    for patched_hl in heaps_patched.rglob("*.hl.hx"):
-        rel = patched_hl.relative_to(heaps_patched)
-        (dst / rel).unlink(missing_ok=True)
+    for src_root in (heaps_patched, overlay_dir):
+        if src_root is None or not src_root.is_dir():
+            continue
+        for patched_hl in src_root.rglob("*.hl.hx"):
+            rel = patched_hl.relative_to(src_root)
+            (dst / rel).unlink(missing_ok=True)
     return dst
 
 
@@ -447,7 +554,8 @@ def compile_hlc_and_link(
     shutil.rmtree(hlc_dir, ignore_errors=True)
     hlc_dir.mkdir(parents=True, exist_ok=True)
 
-    heaps_clean = prepare_clean_heaps_lib(work, heaps_patched)
+    plat = platforms.current()
+    heaps_clean = prepare_clean_heaps_lib(work, heaps_patched, overlay_dir)
     format_dir = toolchain.haxelib_dir("format")
     hlsdl_dir = toolchain.haxelib_dir("hlsdl")
 
@@ -467,6 +575,7 @@ def compile_hlc_and_link(
         "-D format=3.7.1",
         "-D bh_port_gc_marks",
         "-D openfl_big_endian",
+        *[f"-D {d}" for d in plat.hxml_extra_defines()],
         f"--class-path {heaps_clean.as_posix()}",
         f"--class-path {format_dir.as_posix()}",
         f"--class-path {hlsdl_dir.as_posix()}",
@@ -483,7 +592,6 @@ def compile_hlc_and_link(
     print(f"  | Haxe -> HL/C finished in {time.monotonic() - t0:.1f}s ({len(c_files)} C units)", flush=True)
 
     # Step 8: Compile HL/C + DopamineBH native C + link with patched HashLink
-    plat = platforms.current()
     cc = plat.c_compiler()
     step(8, f"Compiling native optimized binary ({cc} -O3, {plat.name}) + linking patched HashLink")
     t1 = time.monotonic()
@@ -497,7 +605,8 @@ def compile_hlc_and_link(
     native_objs: list[Path] = []
     for src_path in plat.native_c_sources(native_dir):
         obj = obj_dir / (src_path.stem + ".o")
-        run_cmd([cc, *common_flags, "-c", str(src_path), "-o", str(obj)], cwd=ROOT, log=log)
+        extra_flags = ["-fobjc-arc"] if src_path.suffix == ".m" else []
+        run_cmd([cc, *common_flags, *extra_flags, "-c", str(src_path), "-o", str(obj)], cwd=ROOT, log=log)
         native_objs.append(obj)
 
     hlc_obj = obj_dir / "hlc_main.o"

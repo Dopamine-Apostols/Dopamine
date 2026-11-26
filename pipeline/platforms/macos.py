@@ -24,7 +24,6 @@ class MacOSPlatform(PlatformBackend):
     name = "macos"
     system = "Darwin"
     exe_suffix = ""
-    default_renderer = "opengl"
     heaps_driver = "sdl"
     adoptium_os = "mac"
 
@@ -33,8 +32,21 @@ class MacOSPlatform(PlatformBackend):
         return "arm64" if self.machine in ("arm64", "aarch64") else "x86_64"
 
     @property
+    def default_renderer(self) -> str:
+        return "metal" if self.clang_arch == "arm64" else "opengl"
+
+    @property
     def default_audio_mode(self) -> str:
         return "async-helper" if self.clang_arch == "arm64" else "native"
+
+    def hxml_extra_defines(self) -> list[str]:
+        return ["dopamine_metal"]
+
+    def native_c_sources(self, native_dir: Path) -> list[Path]:
+        return super().native_c_sources(native_dir) + [native_dir / "macos" / "metal_driver.m"]
+
+    def native_test_sources(self, native_dir: Path) -> list[Path]:
+        return super().native_test_sources(native_dir) + [native_dir / "macos" / "metal_driver.m"]
 
     def c_compiler(self) -> str:
         return "clang"
@@ -72,6 +84,7 @@ class MacOSPlatform(PlatformBackend):
             f"-I{hl_src_patched / 'src'}",
             f"-I{native_dir / 'common'}",
             f"-I{native_dir}",
+            f"-I{_brew_root()}/include",
             "-DDOPAMINE_HL_NATIVE",
         ]
 
@@ -138,6 +151,8 @@ class MacOSPlatform(PlatformBackend):
             "-Wl,-rpath,@executable_path",
             "-lSDL2", "-lpng", "-ljpeg", "-lturbojpeg", "-luv", "-lz", "-lm", "-lpthread", "-ldl", "-lc++",
             "-framework", "OpenGL",
+            "-framework", "Metal",
+            "-framework", "QuartzCore",
             "-framework", "Cocoa",
             "-framework", "IOKit",
             "-framework", "CoreFoundation",
@@ -150,10 +165,14 @@ class MacOSPlatform(PlatformBackend):
     def test_native_flags(self, native_dir: Path) -> list[str]:
         return [
             "-arch", self.clang_arch,
-            "-O2", "-std=c11",
+            "-O2", "-fobjc-arc",
             f"-I{native_dir / 'common'}",
+            f"-I{native_dir / 'macos'}",
             "-Wl,-rpath,@executable_path/../client",
             "-lm", "-lpthread", "-ldl",
+            "-framework", "Foundation",
+            "-framework", "Metal",
+            "-framework", "QuartzCore",
             "-framework", "IOKit",
             "-framework", "CoreFoundation",
         ]

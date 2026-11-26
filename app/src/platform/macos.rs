@@ -1,7 +1,11 @@
 use std::path::{Path, PathBuf};
 
 pub fn default_renderer() -> &'static str {
-    "opengl"
+    if cfg!(target_arch = "aarch64") {
+        "metal"
+    } else {
+        "opengl"
+    }
 }
 
 pub fn default_audio_mode() -> &'static str {

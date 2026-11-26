@@ -27,6 +27,9 @@
 #include "../common/bhfre.h"
 #include "../common/dopamine_perf.h"
 #include "../common/dopamine_ipc.h"
+#ifdef __APPLE__
+#include "../macos/metal_driver.h"
+#endif
 
 extern FREResult FRENewObjectFromUTF8(uint32_t length, const uint8_t *value, FREObject *object);
 extern FREResult FREGetObjectAsUTF8(FREObject object, uint32_t *length, const uint8_t **value);
@@ -294,12 +297,30 @@ static void test_system_metrics(void) {
     printf("[PASS] Native system metrics (CPU=%.1f%%, GPU=%.1f%%, RAM=%.1f MiB)\n", cpu, gpu, mem);
 }
 
+#ifdef __APPLE__
+static void test_metal_driver(void) {
+    int rc = dopamine_metal_self_test();
+    if (rc == 1) {
+        printf("[SKIP] Apple Metal self-test skipped (no Metal GPU accessible in current sandbox)\n");
+        return;
+    }
+    if (rc != 0) {
+        fprintf(stderr, "[FAIL] Apple Metal self-test failed with code %d\n", rc);
+        exit(1);
+    }
+    printf("[PASS] Native Apple Metal offscreen draw, dynamic buffer versioning & readback\n");
+}
+#endif
+
 int main(int argc, char **argv) {
     test_fre_shim();
     test_ipc_codec();
     test_system_metrics();
     test_frame_pacer_120hz();
     test_udp_ringbuffer();
+#ifdef __APPLE__
+    test_metal_driver();
+#endif
     test_live_anes(argc > 1 ? argv[1] : NULL, argc > 2 ? argv[2] : NULL, argc > 3 ? argv[3] : NULL);
     return 0;
 }

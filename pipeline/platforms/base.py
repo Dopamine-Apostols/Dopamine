@@ -31,6 +31,9 @@ class PlatformBackend(ABC):
     def default_audio_mode(self) -> str:
         return "native"
 
+    def hxml_extra_defines(self) -> list[str]:
+        return []
+
     @abstractmethod
     def c_compiler(self) -> str:
         ...

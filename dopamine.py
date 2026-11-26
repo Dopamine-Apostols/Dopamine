@@ -63,7 +63,7 @@ def save_config(cfg: dict) -> None:
 def write_engine_json(storage: Path, cfg: dict) -> None:
     storage.mkdir(parents=True, exist_ok=True)
     engine_cfg = {
-        "renderer": cfg.get("renderer", "opengl"),
+        "renderer": cfg.get("renderer", _PLAT.default_renderer),
         "displayMode": cfg.get("displayMode", "game"),
         "vsync": bool(cfg.get("vsync", False)),
         "fpsCap": cfg.get("fpsCap", 120),
@@ -81,6 +81,7 @@ def build_launch_env(info: paths.InstallInfo, storage: Path, client_dir: Path, c
     env["BH_PORT_STORAGE_DIR"] = str(storage)
     env["BH_PORT_LOG"] = str(log_file)
     env["BH_PORT_FPS_CAP"] = str(cfg.get("fpsCap", 120))
+    env["DOPAMINE_RENDERER"] = str(cfg.get("renderer", backend.default_renderer))
     env["DOPAMINE_PACER"] = "1" if cfg.get("precisionPacer", True) else "0"
     env["DOPAMINE_DIRECT_PRESENT"] = "1" if cfg.get("directPresent", True) else "0"
     env["DOPAMINE_QOS"] = "1" if cfg.get("pcoreQos", True) else "0"
@@ -172,6 +173,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 1
     info = installs[0]
     cfg = load_config()
+    if getattr(args, "renderer", None) is not None:
+        cfg["renderer"] = args.renderer
     if args.fps is not None:
         cfg["fpsCap"] = args.fps
     if args.vsync is not None:
@@ -218,6 +221,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
         shots=[shot],
         fps=args.fps,
         vsync=False,
+        renderer=args.renderer,
         overlay=args.overlay,
         overlay_pos=args.overlay_pos,
         extra=[],
@@ -234,7 +238,7 @@ def _ensure_native_test_binary() -> Path | None:
     test_dir = ROOT / "build" / "native-test"
     test_dir.mkdir(parents=True, exist_ok=True)
     test_bin = test_dir / f"test_native{plat.exe_suffix}"
-    headers = list((native_dir / "common").glob("*.h"))
+    headers = list((native_dir / "common").glob("*.h")) + list((native_dir / plat.name).glob("*.h"))
     newest_src = max(p.stat().st_mtime for p in sources + headers)
     if not test_bin.exists() or test_bin.stat().st_mtime < newest_src:
         cc = plat.c_compiler()
@@ -302,6 +306,7 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--shots", nargs="*", default=None)
     p_run.add_argument("--fps", type=int, default=None)
     p_run.add_argument("--vsync", action="store_true", default=None)
+    p_run.add_argument("--renderer", choices=("metal", "opengl", "dx11", "dx12", "vulkan"), default=None)
     p_run.add_argument("--overlay", choices=("off", "compact", "full"), default=None)
     p_run.add_argument("--overlay-pos", choices=("top-left", "top-right", "bottom-left", "bottom-right"), default=None)
     p_run.add_argument("extra", nargs="*")
@@ -311,6 +316,7 @@ def main(argv: list[str] | None = None) -> int:
     p_bench.add_argument("--out", type=Path, default=None)
     p_bench.add_argument("--seconds", type=float, default=35.0)
     p_bench.add_argument("--fps", type=int, default=120)
+    p_bench.add_argument("--renderer", choices=("metal", "opengl", "dx11", "dx12", "vulkan"), default=None)
     p_bench.add_argument("--overlay", choices=("off", "compact", "full"), default=None)
     p_bench.add_argument("--overlay-pos", choices=("top-left", "top-right", "bottom-left", "bottom-right"), default=None)
 

@@ -376,7 +376,7 @@ impl StudioApp {
                 egui::ComboBox::from_id_salt("renderer")
                     .selected_text(&self.cfg.renderer)
                     .show_ui(ui, |ui| {
-                        for r in ["opengl", "dx11", "dx12", "vulkan"] {
+                        for r in ["metal", "opengl", "dx11", "dx12", "vulkan"] {
                             ui.selectable_value(&mut self.cfg.renderer, r.to_string(), r);
                         }
                     });

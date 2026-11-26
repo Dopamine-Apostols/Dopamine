@@ -34,6 +34,47 @@ ENGINE_PATCHES = [
      "\t\t\tBootDocument.staticInit();\n",
      "\t\t\tport.runtime.NcLog.log = log;\n\t\t\tport.runtime.NcSaves.start();\n\t\t\tBootDocument.staticInit();\n"),
     ("port/engine/HeapsMain.hx",
+     "\t\ttry new HeapsMain() catch (e:Dynamic) {\n",
+     "\t\t#if dopamine_metal\n"
+     "\t\thxd.Window.USE_METAL = port.engine.Display.wantsMetal(settingsPath());\n"
+     "\t\t#end\n"
+     "\t\ttry new HeapsMain() catch (e:Dynamic) {\n"),
+    ("port/engine/Display.hx",
+     "\tpublic static var renderer(default, null):String = runningRenderer();\n",
+     "\tpublic static var renderer(get, never):String;\n\tstatic function get_renderer():String return runningRenderer();\n"),
+    ("port/engine/Display.hx",
+     "\t\t#elseif hlsdl\n\t\treturn \"opengl\";\n",
+     "\t\t#elseif hlsdl\n"
+     "\t\t#if dopamine_metal\n\t\tif (hxd.Window.USE_METAL) return \"metal\";\n\t\t#end\n"
+     "\t\treturn \"opengl\";\n"),
+    ("port/engine/Display.hx",
+     "\tpublic static var settings(default, null):EngineSettings = new EngineSettings();\n",
+     "\tpublic static function wantsMetal(settingsPath:Null<String>):Bool {\n"
+     "\t\t#if dopamine_metal\n"
+     "\t\tvar envR = Sys.getEnv(\"DOPAMINE_RENDERER\");\n"
+     "\t\tif (envR != null && envR != \"\") {\n"
+     "\t\t\tvar r = StringTools.trim(envR).toLowerCase();\n"
+     "\t\t\tif (r == \"metal\") return true;\n"
+     "\t\t\tif (r == \"opengl\" || r == \"gl\") return false;\n"
+     "\t\t}\n"
+     "\t\tif (settingsPath != null) {\n"
+     "\t\t\tvar cfg = EngineSettings.load(settingsPath);\n"
+     "\t\t\tif (cfg.renderer == \"opengl\") return false;\n"
+     "\t\t\tif (cfg.renderer == \"metal\") return true;\n"
+     "\t\t}\n"
+     "\t\treturn port.runtime.DopaminePerf.archTag() == 1;\n"
+     "\t\t#else\n"
+     "\t\treturn false;\n"
+     "\t\t#end\n"
+     "\t}\n\n"
+     "\tpublic static var settings(default, null):EngineSettings = new EngineSettings();\n"),
+    ("port/engine/EngineSettings.hx",
+     "\tpublic static final RENDERERS = [\"opengl\", \"dx11\", \"dx12\", \"vulkan\"];\n",
+     "\tpublic static final RENDERERS = [\"metal\", \"opengl\", \"dx11\", \"dx12\", \"vulkan\"];\n"),
+    ("port/engine/EngineSettings.hx",
+     "\tpublic var renderer:String = #if hlsdl \"opengl\" #else \"dx11\" #end;\n",
+     "\tpublic var renderer:String = #if (hlsdl && dopamine_metal) \"metal\" #elseif hlsdl \"opengl\" #else \"dx11\" #end;\n"),
+    ("port/engine/HeapsMain.hx",
      "\t\trenderTick(e);\n",
      "\t\trenderTick(e);\n\t\tport.runtime.NcOverlay.frame(e);\n"),
     ("port/engine/HeapsMain.hx",
