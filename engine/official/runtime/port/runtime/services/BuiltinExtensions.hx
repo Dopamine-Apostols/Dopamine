@@ -10,7 +10,11 @@ class BuiltinExtensions {
             .define("DesktopExtension_GetCommandLine", (_) -> commandLine()));
         Extensions.register("SteamAir", (_) -> {
             var real = NativeAne.load(Launch.applicationDirectory(), "SteamAir", "ExtInitializer", "ExtFinalizer");
-            real != null ? (real : ExtensionImpl) : steamAir();
+            if (real != null) {
+                real.fallback = steamAir();
+                return (real : ExtensionImpl);
+            }
+            return steamAir();
         });
         Extensions.register("SoundEngineExtension", (_) -> {
             var real = NativeAne.load(Launch.applicationDirectory(), "SoundEngineExtension",

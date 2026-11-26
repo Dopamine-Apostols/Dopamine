@@ -270,18 +270,14 @@ def _compile_one(cmd: list[str]) -> tuple[int, str]:
 
 
 def _sdl2_cflags() -> list[str]:
-    if shutil.which("pkg-config"):
-        try:
-            out = subprocess.check_output(["pkg-config", "--cflags", "sdl2"], text=True).strip()
-            if out:
-                return shlex.split(out)
-        except Exception:
-            pass
-    return ["-I/usr/include/SDL2"]
+    from pipeline import platforms
+    return platforms.current().sdl2_cflags()
 
 
 def build_native_hl_static(src_orig: Path, out_dir: Path, arch: str | None = None) -> dict[str, Path]:
     """Patch HashLink 1.15 and compile static libhl.a + libhl_libs.a for HL/C native AOT linking."""
+    from pipeline import platforms
+
     out_dir.mkdir(parents=True, exist_ok=True)
     staged = out_dir / "hl-src-patched"
     obj_dir = out_dir / "obj"
@@ -294,21 +290,11 @@ def build_native_hl_static(src_orig: Path, out_dir: Path, arch: str | None = Non
     patch_hashlink_tree(src_orig, staged)
     obj_dir.mkdir(parents=True, exist_ok=True)
 
-    sys_name = platform.system()
+    plat = platforms.current()
     arch = arch or platform.machine()
-    if sys_name == "Darwin":
-        cc = "clang"
-        cxx = "clang++"
-    else:
-        cc = os.environ.get("CC") or ("clang" if shutil.which("clang") else "cc")
-        cxx = os.environ.get("CXX") or ("clang++" if shutil.which("clang++") else "c++")
-    brew = "/opt/homebrew" if Path("/opt/homebrew").exists() else "/usr/local"
-
-    base_flags = ["-O3", "-std=c11", "-fPIC", "-DLIBHL_EXPORTS", "-DHL_STATIC", f"-I{staged / 'src'}", f"-I{staged / 'include'}"]
-    if sys_name == "Darwin":
-        base_flags += ["-arch", arch, f"-I{brew}/include", "-DGL_SILENCE_DEPRECATION"]
-    elif sys_name == "Linux":
-        base_flags += ["-D_GNU_SOURCE"]
+    cc = plat.c_compiler()
+    cxx = plat.cxx_compiler()
+    base_flags = plat.hashlink_base_flags(staged, arch)
 
     # 1. Core libhl sources (exact PCRE2 list from HashLink Makefile + GC + std)
     pcre_names = [
@@ -398,7 +384,7 @@ def build_native_hl_static(src_orig: Path, out_dir: Path, arch: str | None = Non
         add_job("libhl", s, ["-DPCRE2_CODE_UNIT_WIDTH=16", "-w"])
 
     # Note: In HL/C static linking, hdll libs compile directly with LIBHL_STATIC so HL_PRIM symbols link directly
-    sdl_extra = [f"-I{brew}/include/SDL2", "-w"] if sys_name == "Darwin" else (_sdl2_cflags() + ["-w"])
+    sdl_extra = plat.sdl2_cflags() + ["-w"]
     for s in sdl_sources:
         add_job("libs", s, sdl_extra)
 

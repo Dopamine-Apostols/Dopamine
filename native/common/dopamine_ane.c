@@ -1,17 +1,9 @@
 /*
- * DopamineBH Cross-Platform Native Engine Bridge (macOS ARM64/x64, Linux, Windows)
+ * DopamineBH Cross-Platform Native Engine Bridge (OS-agnostic HashLink bindings)
  *
- * Provides all HashLink native bindings expected by the converted Brawlhalla Heaps engine:
- *   - bhsound_* : SoundEngineExtension (in-process OR out-of-process x86_64 Wwise helper on ARM64 macOS),
- *                 AIR-compatible Math, JPEG encoding (stb_image_write), thread CPU/fault probes, shell_open
- *   - ncane_*   : Generic ANE loader (native ARM64 SteamAir.framework on macOS, SteamAir.dll on Windows),
- *                 window/OS/DPI/documents queries, SteamNetworkingMessages bridge, video hooks,
- *                 closure string-arg introspection (arg_is_string)
+ * Delegates all OS-specific dynamic loading, SteamAir validation, out-of-process audio helper IPC,
+ * thread profiling, display metrics, and shell helpers to native/{macos,linux,windows}/ane_<os>.c.
  */
-#if defined(__linux__) && !defined(_GNU_SOURCE)
-#define _GNU_SOURCE
-#endif
-
 #include <hl.h>
 #include <math.h>
 #include <stdarg.h>
@@ -21,103 +13,69 @@
 #include <stdlib.h>
 #include <string.h>
 #include "bhfre.h"
+#include "dopamine_ipc.h"
+#include "dopamine_ane.h"
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #define STBI_WRITE_NO_STDIO
 #define STBIW_ASSERT(x)
-#include "third_party/stb_image_write.h"
-
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#include <shellapi.h>
-#include <shlobj.h>
-#include <psapi.h>
-typedef HMODULE dynlib_t;
-#else
-#include <dlfcn.h>
-#include <unistd.h>
-#include <fcntl.h>
-#include <signal.h>
-#include <sys/stat.h>
-#include <sys/wait.h>
-#include <sys/resource.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <arpa/inet.h>
-#include <poll.h>
-#include <errno.h>
-#include <wchar.h>
-#ifdef __APPLE__
-#include <mach/mach.h>
-#include <mach/thread_info.h>
-#include <mach-o/dyld.h>
-#include <CoreGraphics/CoreGraphics.h>
-#include <spawn.h>
-extern char **environ;
-#endif
-typedef void *dynlib_t;
-#endif
+#include "../third_party/stb_image_write.h"
 
 /* ============================================================================
- * Shared Arena + FRE Wire Codec
+ * Shared FRE Wire Codec (BytesOutput/BytesInput <-> BhFreValue)
  * ============================================================================ */
 
-typedef struct { void **blocks; int count, capacity; } Arena;
-
-static void *arena_alloc(Arena *a, size_t size) {
-    void *p = calloc(1, size);
-    if (a->count == a->capacity) {
-        a->capacity = a->capacity ? a->capacity * 2 : 32;
-        a->blocks = (void **)realloc(a->blocks, sizeof(void *) * a->capacity);
-    }
-    a->blocks[a->count++] = p;
-    return p;
-}
-
-static void arena_free(Arena *a) {
-    for (int i = 0; i < a->count; i++) free(a->blocks[i]);
-    free(a->blocks);
-}
-
-static BhFreValue *decode_val(Arena *a, const unsigned char *buf, int len, int *pos) {
+static BhFreValue *decode_val(DopamineArena *a, const unsigned char *buf, int len, int *pos) {
     BhFreValue *v;
     if (*pos >= len) return NULL;
-    v = (BhFreValue *)arena_alloc(a, sizeof(BhFreValue));
+    v = (BhFreValue *)dopamine_arena_alloc(a, sizeof(BhFreValue));
+    if (!v) return NULL;
     v->type = buf[(*pos)++];
     switch (v->type) {
     case BHFRE_UINT:
     case NCFRE_INT:
+        if (*pos + 4 > len) { v->type = BHFRE_NULL; return v; }
         memcpy(&v->u, buf + *pos, 4);
         *pos += 4;
         break;
+    case NCFRE_BOOL:
+        if (*pos + 1 > len) { v->type = BHFRE_NULL; return v; }
+        v->u = buf[(*pos)++] ? 1u : 0u;
+        break;
     case BHFRE_DOUBLE:
+        if (*pos + 8 > len) { v->type = BHFRE_NULL; return v; }
         memcpy(&v->d, buf + *pos, 8);
         *pos += 8;
         break;
     case BHFRE_STRING: {
-        uint8_t *s;
+        if (*pos + 4 > len) { v->type = BHFRE_NULL; return v; }
         memcpy(&v->length, buf + *pos, 4);
         *pos += 4;
-        s = (uint8_t *)arena_alloc(a, v->length + 1);
-        memcpy(s, buf + *pos, v->length);
+        if (*pos + (int)v->length > len) { v->type = BHFRE_NULL; return v; }
+        uint8_t *s = (uint8_t *)dopamine_arena_alloc(a, (size_t)v->length + 1);
+        if (!s) { v->type = BHFRE_NULL; return v; }
+        if (v->length > 0) memcpy(s, buf + *pos, v->length);
         *pos += (int)v->length;
         v->s = s;
         break;
     }
-    case BHFRE_ARRAY:
+    case BHFRE_ARRAY: {
+        if (*pos + 4 > len) { v->type = BHFRE_NULL; return v; }
         memcpy(&v->length, buf + *pos, 4);
         *pos += 4;
-        v->items = (BhFreValue **)arena_alloc(a, sizeof(BhFreValue *) * (v->length + 1));
+        v->items = (BhFreValue **)dopamine_arena_alloc(a, sizeof(BhFreValue *) * ((size_t)v->length + 1));
+        if (!v->items) { v->type = BHFRE_NULL; return v; }
         for (uint32_t i = 0; i < v->length; i++) v->items[i] = decode_val(a, buf, len, pos);
         break;
+    }
     case NCFRE_BYTES: {
         uint32_t capacity;
         uint8_t *data;
+        if (*pos + 8 > len) { v->type = BHFRE_NULL; return v; }
         memcpy(&v->length, buf + *pos, 4);
         memcpy(&v->u, buf + *pos + 4, 4);
         *pos += 8;
+        if (*pos + (int)v->length > len) { v->type = BHFRE_NULL; return v; }
         capacity = v->length < 64 ? 64 : v->length;
         data = (uint8_t *)calloc(1, capacity);
         if (data && v->length > 0) memcpy(data, buf + *pos, v->length);
@@ -199,7 +157,7 @@ static void encode_val(OutBuf *o, const BhFreValue *v, int depth) {
  * Part 1: bhsound_* primitives (Wwise audio, Math, JPEG, ThreadProbe, Shell)
  * ============================================================================ */
 
-static dynlib_t g_snd_mod = NULL;
+static void *g_snd_mod = NULL;
 static void *g_snd_data = NULL;
 static FREContextFinalizer g_snd_ctx_fin = NULL;
 static FREFinalizer g_snd_ext_fin = NULL;
@@ -207,318 +165,19 @@ static const FRENamedFunction *g_snd_funcs = NULL;
 static uint32_t g_snd_count = 0;
 static int g_snd_ctx = 1;
 
-#ifndef _WIN32
-static pid_t g_audio_pid = -1;
-static int g_audio_wfd = -1;
-static int g_audio_rfd = -1;
-static int g_audio_is_socket = 0;
-static int g_audio_ipc_count = 0;
-static int g_audio_atexit_registered = 0;
-
-static void audio_ipc_close_handles(void) {
-    if (g_audio_wfd >= 0) {
-        close(g_audio_wfd);
-    }
-    if (g_audio_rfd >= 0 && g_audio_rfd != g_audio_wfd) {
-        close(g_audio_rfd);
-    }
-    g_audio_wfd = -1;
-    g_audio_rfd = -1;
-    g_audio_is_socket = 0;
-}
-
-static int ipc_write_all(int fd, const void *buf, size_t n) {
-    const uint8_t *p = (const uint8_t *)buf;
-    size_t sent = 0;
-    while (sent < n) {
-        ssize_t w;
-#ifdef MSG_NOSIGNAL
-        if (g_audio_is_socket) {
-            w = send(fd, p + sent, n - sent, MSG_NOSIGNAL);
-        } else
-#endif
-        {
-            w = write(fd, p + sent, n - sent);
-        }
-        if (w <= 0) {
-            if (w < 0 && errno == EINTR) continue;
-            return 0;
-        }
-        sent += (size_t)w;
-    }
-    return 1;
-}
-
-static int ipc_read_all_timeout(int fd, void *buf, size_t n, int timeout_ms) {
-    uint8_t *p = (uint8_t *)buf;
-    size_t got = 0;
-    while (got < n) {
-        if (timeout_ms > 0) {
-            struct pollfd pfd;
-            pfd.fd = fd;
-            pfd.events = POLLIN;
-            pfd.revents = 0;
-            int pr = poll(&pfd, 1, timeout_ms);
-            if (pr < 0) {
-                if (errno == EINTR) continue;
-                return 0;
-            }
-            if (pr == 0) return 0; /* timed out */
-        }
-        ssize_t r = read(fd, p + got, n - got);
-        if (r <= 0) {
-            if (r < 0 && errno == EINTR) continue;
-            return 0;
-        }
-        got += (size_t)r;
-    }
-    return 1;
-}
-
-static int audio_ipc_send_timeout(uint8_t op, uint8_t sync, const char *name, const void *payload, uint32_t payload_len,
-                                  int timeout_ms, int32_t *out_status, double *out_res) {
-    if (g_audio_wfd < 0) return 0;
-    uint16_t name_len = name ? (uint16_t)strlen(name) : 0;
-    uint8_t hdr[8];
-    hdr[0] = op;
-    hdr[1] = sync;
-    memcpy(hdr + 2, &name_len, 2);
-    memcpy(hdr + 4, &payload_len, 4);
-    if (!ipc_write_all(g_audio_wfd, hdr, sizeof(hdr))) return 0;
-    if (name_len && !ipc_write_all(g_audio_wfd, name, name_len)) return 0;
-    if (payload_len && !ipc_write_all(g_audio_wfd, payload, payload_len)) return 0;
-    if (sync) {
-        uint8_t rep[12];
-        if (!ipc_read_all_timeout(g_audio_rfd, rep, sizeof(rep), timeout_ms)) return 0;
-        if (out_status) memcpy(out_status, rep, 4);
-        if (out_res) memcpy(out_res, rep + 4, 8);
-    }
-    return 1;
-}
-
-static int audio_ipc_send(uint8_t op, uint8_t sync, const char *name, const void *payload, uint32_t payload_len,
-                          int32_t *out_status, double *out_res) {
-    return audio_ipc_send_timeout(op, sync, name, payload, payload_len, 15000, out_status, out_res);
-}
-
-static uint8_t audio_ipc_fn_is_sync(const char *fn) {
-    return (strcmp(fn, "Init") == 0 ||
-            strcmp(fn, "SetBasePath") == 0 ||
-            strcmp(fn, "LoadBank") == 0 ||
-            strcmp(fn, "UnloadBank") == 0 ||
-            strcmp(fn, "RegisterGameObj") == 0 ||
-            strcmp(fn, "PostEvent") == 0) ? 1 : 0;
-}
-
-static void audio_ipc_shutdown(void) {
-    if (g_audio_wfd >= 0) {
-        int32_t st = 0;
-        double r = 0.0;
-        audio_ipc_send_timeout(4, 1, "", NULL, 0, 2000, &st, &r);
-        audio_ipc_close_handles();
-    }
-    if (g_audio_pid > 0) {
-        int waited = 0;
-        for (int i = 0; i < 100; i++) {
-            if (waitpid(g_audio_pid, NULL, WNOHANG) == g_audio_pid) {
-                waited = 1;
-                break;
-            }
-            usleep(20000);
-        }
-        if (!waited) {
-            kill(g_audio_pid, SIGTERM);
-            for (int i = 0; i < 25; i++) {
-                if (waitpid(g_audio_pid, NULL, WNOHANG) == g_audio_pid) {
-                    waited = 1;
-                    break;
-                }
-                usleep(20000);
-            }
-        }
-        if (!waited) {
-            kill(g_audio_pid, SIGKILL);
-            waitpid(g_audio_pid, NULL, 0);
-        }
-        g_audio_pid = -1;
-    }
-    g_audio_ipc_count = 0;
-}
-
-static void audio_ipc_atexit(void) {
-    audio_ipc_shutdown();
-}
-
-static int try_spawn_audio_helper(const char *fw_path, const char *initializer, const char *finalizer) {
-    char helper_path[1024] = {0};
-    const char *env_helper = getenv("DOPAMINE_AUDIO_HELPER");
-    if (env_helper && env_helper[0]) {
-        snprintf(helper_path, sizeof(helper_path), "%s", env_helper);
-    } else {
-#ifdef __APPLE__
-        uint32_t sz = sizeof(helper_path);
-        if (_NSGetExecutablePath(helper_path, &sz) == 0) {
-            char *slash = strrchr(helper_path, '/');
-            if (slash) snprintf(slash + 1, sizeof(helper_path) - (size_t)(slash + 1 - helper_path), "dopamine-audio-helper");
-        }
-#elif defined(__linux__)
-        ssize_t n = readlink("/proc/self/exe", helper_path, sizeof(helper_path) - 1);
-        if (n > 0) {
-            helper_path[n] = '\0';
-            char *slash = strrchr(helper_path, '/');
-            if (slash) snprintf(slash + 1, sizeof(helper_path) - (size_t)(slash + 1 - helper_path), "dopamine-audio-helper");
-        }
-#endif
-    }
-    if (helper_path[0] == 0 || access(helper_path, X_OK) != 0) return -10;
-
-#ifdef __linux__
-    /* On Linux, communicate with the Wine64 Wwise audio helper over loopback TCP so Wine
-     * stdout/stderr messages never corrupt the binary protocol and EOF triggers clean exit. */
-    int lfd = socket(AF_INET, SOCK_STREAM, 0);
-    if (lfd < 0) return -11;
-    int one = 1;
-    setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = 0;
-    if (bind(lfd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(lfd, 1) != 0) {
-        close(lfd);
-        return -11;
-    }
-    socklen_t alen = sizeof(addr);
-    if (getsockname(lfd, (struct sockaddr *)&addr, &alen) != 0) {
-        close(lfd);
-        return -11;
-    }
-    int port = (int)ntohs(addr.sin_port);
-    char port_str[16];
-    snprintf(port_str, sizeof(port_str), "%d", port);
-
-    pid_t pid = fork();
-    if (pid < 0) {
-        close(lfd);
-        return -12;
-    }
-    if (pid == 0) {
-        close(lfd);
-        int devnull = open("/dev/null", O_RDWR);
-        if (devnull >= 0) {
-            dup2(devnull, STDIN_FILENO);
-            dup2(devnull, STDOUT_FILENO);
-            if (devnull > STDERR_FILENO) close(devnull);
-        }
-        execl(helper_path, helper_path, "--tcp", port_str, (char *)NULL);
-        _exit(127);
-    }
-
-    int conn_fd = -1;
-    /* Allow up to 25s for first-time Wine prefix initialization, while failing immediately if child exits */
-    for (int elapsed_ms = 0; elapsed_ms < 25000; elapsed_ms += 100) {
-        struct pollfd pfd;
-        pfd.fd = lfd;
-        pfd.events = POLLIN;
-        pfd.revents = 0;
-        int pr = poll(&pfd, 1, 100);
-        if (pr > 0 && (pfd.revents & POLLIN)) {
-            conn_fd = accept(lfd, NULL, NULL);
-            break;
-        }
-        int wst = 0;
-        if (waitpid(pid, &wst, WNOHANG) == pid) {
-            pid = -1;
-            break;
-        }
-    }
-    close(lfd);
-    if (conn_fd < 0) {
-        if (pid > 0) {
-            kill(pid, SIGTERM);
-            waitpid(pid, NULL, 0);
-        }
-        return -13;
-    }
-    setsockopt(conn_fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-    g_audio_pid = pid;
-    g_audio_wfd = conn_fd;
-    g_audio_rfd = conn_fd;
-    g_audio_is_socket = 1;
-#else
-    int to_child[2], from_child[2];
-    if (pipe(to_child) != 0) return -11;
-    if (pipe(from_child) != 0) { close(to_child[0]); close(to_child[1]); return -11; }
-
-    pid_t pid = fork();
-    if (pid < 0) {
-        close(to_child[0]); close(to_child[1]); close(from_child[0]); close(from_child[1]);
-        return -12;
-    }
-    if (pid == 0) {
-        dup2(to_child[0], STDIN_FILENO);
-        dup2(from_child[1], STDOUT_FILENO);
-        close(to_child[0]); close(to_child[1]);
-        close(from_child[0]); close(from_child[1]);
-        execl(helper_path, helper_path, (char *)NULL);
-        _exit(127);
-    }
-    close(to_child[0]);
-    close(from_child[1]);
-    g_audio_pid = pid;
-    g_audio_wfd = to_child[1];
-    g_audio_rfd = from_child[0];
-    g_audio_is_socket = 0;
-#endif
-
-    if (!g_audio_atexit_registered) {
-        atexit(audio_ipc_atexit);
-        g_audio_atexit_registered = 1;
-    }
-
-    size_t l1 = strlen(initializer) + 1;
-    size_t l2 = strlen(finalizer) + 1;
-    char *pay = (char *)malloc(l1 + l2);
-    if (!pay) {
-        audio_ipc_shutdown();
-        return -13;
-    }
-    memcpy(pay, initializer, l1);
-    memcpy(pay + l1, finalizer, l2);
-    int32_t st = -1;
-    double cnt = 0.0;
-    int ok = audio_ipc_send_timeout(1, 1, fw_path, pay, (uint32_t)(l1 + l2), 15000, &st, &cnt);
-    free(pay);
-    if (!ok || st != 0) {
-        audio_ipc_shutdown();
-        return st ? st : -13;
-    }
-    g_audio_ipc_count = (int)cnt;
-    return 0;
-}
-#endif
-
 HL_PRIM int bhsound_load(vbyte *dll_path, vbyte *initializer, vbyte *finalizer) {
     const char *path = (const char *)dll_path;
     const char *init_s = (const char *)initializer;
     const char *fin_s = (const char *)finalizer;
     const char *muted = getenv("DOPAMINE_MUTE_AUDIO");
     if (muted && muted[0] == '1') return -5;
-#ifdef _WIN32
-    HMODULE m = LoadLibraryA(path);
-    if (!m) return -1;
-    FREInitializer init = (FREInitializer)GetProcAddress(m, init_s);
-    g_snd_ext_fin = (FREFinalizer)GetProcAddress(m, fin_s);
-#else
-    void *m = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+
+    void *m = dopamine_platform_dlopen(path, 0);
     if (!m) {
-        /* On Apple Silicon ARM64 & Linux, bridge Wwise SoundEngineExtension via out-of-process audio helper */
-        int ipc_rc = try_spawn_audio_helper(path, init_s, fin_s);
-        return ipc_rc;
+        return dopamine_platform_audio_helper_start(path, init_s, fin_s);
     }
-    FREInitializer init = (FREInitializer)dlsym(m, init_s);
-    g_snd_ext_fin = (FREFinalizer)dlsym(m, fin_s);
-#endif
+    FREInitializer init = (FREInitializer)dopamine_platform_dlsym(m, init_s);
+    g_snd_ext_fin = (FREFinalizer)dopamine_platform_dlsym(m, fin_s);
     if (!init) return -2;
     FREContextInitializer ctx_init = NULL;
     init(&g_snd_data, &ctx_init, &g_snd_ctx_fin);
@@ -530,29 +189,25 @@ HL_PRIM int bhsound_load(vbyte *dll_path, vbyte *initializer, vbyte *finalizer) 
 }
 
 HL_PRIM int bhsound_function_count(void) {
-#ifndef _WIN32
-    if (g_audio_wfd >= 0) return g_audio_ipc_count;
-#endif
+    if (dopamine_platform_audio_helper_active()) {
+        return dopamine_platform_audio_helper_function_count();
+    }
     return (int)g_snd_count;
 }
 
 HL_PRIM double bhsound_call(vbyte *name, vbyte *args, int length) {
     const char *fn = (const char *)name;
-#ifndef _WIN32
-    if (g_audio_wfd >= 0) {
-        /* Non-blocking fire-and-forget for hot per-frame audio events so Wwise never stalls rendering */
-        uint8_t sync = audio_ipc_fn_is_sync(fn);
+    if (dopamine_platform_audio_helper_active()) {
+        uint8_t sync = dopamine_audio_fn_is_sync(fn);
         int32_t st = 0;
         double res = sync ? NAN : 1.0;
-        if (!audio_ipc_send(2, sync, fn, args, (uint32_t)(length > 0 ? length : 0), &st, &res)) {
-            audio_ipc_close_handles();
+        if (!dopamine_platform_audio_helper_call(fn, sync, args, (uint32_t)(length > 0 ? length : 0), &st, &res)) {
             return NAN;
         }
         return res;
     }
-#endif
     if (!g_snd_funcs) return NAN;
-    Arena arena = {0};
+    DopamineArena arena = {0};
     BhFreValue *argv[32];
     uint32_t argc = 0;
     int pos = 0;
@@ -571,15 +226,13 @@ HL_PRIM double bhsound_call(vbyte *name, vbyte *args, int length) {
             break;
         }
     }
-    arena_free(&arena);
+    dopamine_arena_free(&arena);
     ncfre_reset();
     return out;
 }
 
 HL_PRIM void bhsound_dispose(void) {
-#ifndef _WIN32
-    audio_ipc_shutdown();
-#endif
+    dopamine_platform_audio_helper_shutdown();
     if (g_snd_ctx_fin) { g_snd_ctx_fin(&g_snd_ctx); g_snd_ctx_fin = NULL; }
     if (g_snd_ext_fin) { g_snd_ext_fin(g_snd_data); g_snd_ext_fin = NULL; }
     g_snd_funcs = NULL;
@@ -644,75 +297,15 @@ HL_PRIM int bhsound_jpeg_encode(vbyte *words, int stride, int x, int y, int widt
     return ok ? sink.size : -1;
 }
 
-/* ---- Shell Open ---- */
+/* ---- Shell Open & ThreadProbe ---- */
 HL_PRIM int bhsound_shell_open(vbyte *path) {
-#ifdef _WIN32
-    return (int)(INT_PTR)ShellExecuteW(NULL, L"open", (LPCWSTR)path, NULL, NULL, SW_SHOWNORMAL);
-#elif defined(__APPLE__)
-    pid_t pid = fork();
-    if (pid == 0) { execlp("open", "open", (const char *)path, (char *)NULL); _exit(127); }
-    return pid > 0 ? 33 : 0;
-#else
-    pid_t pid = fork();
-    if (pid == 0) { execlp("xdg-open", "xdg-open", (const char *)path, (char *)NULL); _exit(127); }
-    return pid > 0 ? 33 : 0;
-#endif
+    return dopamine_platform_shell_open((const char *)path);
 }
 
-/* ---- ThreadProbe (macOS mach thread_info + POSIX rusage) ---- */
-HL_PRIM double bhsound_thread_user_ms(void) {
-#ifdef __APPLE__
-    thread_basic_info_data_t info;
-    mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
-    if (thread_info(mach_thread_self(), THREAD_BASIC_INFO, (thread_info_t)&info, &count) == KERN_SUCCESS) {
-        return (double)info.user_time.seconds * 1000.0 + (double)info.user_time.microseconds * 0.001;
-    }
-    return 0.0;
-#elif defined(_WIN32)
-    FILETIME c, e, k, u;
-    if (!GetThreadTimes(GetCurrentThread(), &c, &e, &k, &u)) return 0.0;
-    ULARGE_INTEGER v; v.LowPart = u.dwLowDateTime; v.HighPart = u.dwHighDateTime;
-    return (double)v.QuadPart / 10000.0;
-#else
-    struct rusage ru;
-    if (getrusage(RUSAGE_SELF, &ru) == 0)
-        return (double)ru.ru_utime.tv_sec * 1000.0 + (double)ru.ru_utime.tv_usec * 0.001;
-    return 0.0;
-#endif
-}
-
-HL_PRIM double bhsound_thread_kernel_ms(void) {
-#ifdef __APPLE__
-    thread_basic_info_data_t info;
-    mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
-    if (thread_info(mach_thread_self(), THREAD_BASIC_INFO, (thread_info_t)&info, &count) == KERN_SUCCESS) {
-        return (double)info.system_time.seconds * 1000.0 + (double)info.system_time.microseconds * 0.001;
-    }
-    return 0.0;
-#elif defined(_WIN32)
-    FILETIME c, e, k, u;
-    if (!GetThreadTimes(GetCurrentThread(), &c, &e, &k, &u)) return 0.0;
-    ULARGE_INTEGER v; v.LowPart = k.dwLowDateTime; v.HighPart = k.dwHighDateTime;
-    return (double)v.QuadPart / 10000.0;
-#else
-    struct rusage ru;
-    if (getrusage(RUSAGE_SELF, &ru) == 0)
-        return (double)ru.ru_stime.tv_sec * 1000.0 + (double)ru.ru_stime.tv_usec * 0.001;
-    return 0.0;
-#endif
-}
-
+HL_PRIM double bhsound_thread_user_ms(void) { return dopamine_platform_thread_user_ms(); }
+HL_PRIM double bhsound_thread_kernel_ms(void) { return dopamine_platform_thread_kernel_ms(); }
 HL_PRIM double bhsound_thread_mcycles(void) { return 0.0; }
-
-HL_PRIM int bhsound_page_faults(void) {
-#ifdef _WIN32
-    PROCESS_MEMORY_COUNTERS pmc;
-    return K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc)) ? (int)pmc.PageFaultCount : 0;
-#else
-    struct rusage ru;
-    return getrusage(RUSAGE_SELF, &ru) == 0 ? (int)(ru.ru_minflt + ru.ru_majflt) : 0;
-#endif
-}
+HL_PRIM int bhsound_page_faults(void) { return dopamine_platform_page_faults(); }
 
 HL_PRIM int bhsound_stall_start(int threshold_ms) { (void)threshold_ms; return 1; }
 HL_PRIM void bhsound_stall_frame(int begin) { (void)begin; }
@@ -720,22 +313,18 @@ HL_PRIM vbyte *bhsound_stall_take(void) { static const char e[] = ""; return hl_
 
 HL_PRIM int bhsound_gpu_choose_adapter(void) { return 0; }
 HL_PRIM vbyte *bhsound_gpu_adapter_name(void) {
-#ifdef __APPLE__
-    static const char s[] = "Apple Silicon GPU (OpenGL/Metal)";
-#else
-    static const char s[] = "Native GPU";
-#endif
-    return hl_copy_bytes((const vbyte *)s, (int)sizeof(s));
+    const char *s = dopamine_platform_gpu_adapter_name();
+    return hl_copy_bytes((const vbyte *)s, (int)strlen(s) + 1);
 }
 
 /* ============================================================================
- * Part 2: ncane_* primitives (SteamAir native ARM64/x64, OS/Window, Video)
+ * Part 2: ncane_* primitives (SteamAir, SoundEngineExtension, OS/Window, Video)
  * ============================================================================ */
 
 enum { MAX_EXTS = 8 };
 
 typedef struct {
-    dynlib_t mod;
+    void *mod;
     void *data;
     FREContextFinalizer ctx_fin;
     FREFinalizer ext_fin;
@@ -754,7 +343,7 @@ HL_PRIM int ncane_load(vbyte *dll_path, vbyte *search_dir, vbyte *initializer, v
     const char *init_s = (const char *)initializer;
     const char *fin_s = (const char *)finalizer;
     if (g_ext_count >= MAX_EXTS) return -1;
-    /* In explicit offline mode, let BuiltinExtensions handle SteamAir cleanly */
+
     const char *offline = getenv("BH_PORT_OFFLINE");
     if (offline && offline[0] == '1' && strstr(path, "SteamAir")) {
         return -5;
@@ -763,31 +352,24 @@ HL_PRIM int ncane_load(vbyte *dll_path, vbyte *search_dir, vbyte *initializer, v
     if (muted && muted[0] == '1' && strstr(path, "SoundEngineExtension")) {
         return -5;
     }
+
     NcExt *e = &g_exts[g_ext_count];
     memset(e, 0, sizeof(*e));
-#ifdef _WIN32
-    e->mod = LoadLibraryA(path);
-    if (!e->mod) return -3;
-    FREInitializer init = (FREInitializer)GetProcAddress(e->mod, init_s);
-    e->ext_fin = (FREFinalizer)GetProcAddress(e->mod, fin_s);
-#else
-    e->mod = dlopen(path, RTLD_NOW | RTLD_GLOBAL);
+    e->mod = dopamine_platform_dlopen(path, 1);
     if (!e->mod) {
-        /* On Apple Silicon ARM64, bridge x86_64 SoundEngineExtension via out-of-process helper */
         if (strstr(path, "SoundEngineExtension")) {
-            if (try_spawn_audio_helper(path, init_s, fin_s) == 0) {
+            if (dopamine_platform_audio_helper_start(path, init_s, fin_s) == 0) {
                 e->is_audio_ipc = 1;
-                e->count = (uint32_t)g_audio_ipc_count;
+                e->count = (uint32_t)dopamine_platform_audio_helper_function_count();
                 e->token = g_ext_count + 1;
                 return g_ext_count++;
             }
         }
-        fprintf(stderr, "dopamine ncane_load(%s): %s\n", path, dlerror());
+        fprintf(stderr, "dopamine ncane_load(%s): %s\n", path, dopamine_platform_dlerror());
         return -3;
     }
-    FREInitializer init = (FREInitializer)dlsym(e->mod, init_s);
-    e->ext_fin = (FREFinalizer)dlsym(e->mod, fin_s);
-#endif
+    FREInitializer init = (FREInitializer)dopamine_platform_dlsym(e->mod, init_s);
+    e->ext_fin = (FREFinalizer)dopamine_platform_dlsym(e->mod, fin_s);
     if (!init) return -4;
     FREContextInitializer ctx_init = NULL;
     init(&e->data, &ctx_init, &e->ctx_fin);
@@ -795,21 +377,13 @@ HL_PRIM int ncane_load(vbyte *dll_path, vbyte *search_dir, vbyte *initializer, v
     e->token = g_ext_count + 1;
     ctx_init(e->data, (const uint8_t *)"", &e->token, &e->count, &e->funcs);
     ncfre_reset();
-#ifndef _WIN32
-    /* SteamAir.framework dereferences SteamApps() without a NULL check if Steam is not running */
-    if (strstr(path, "SteamAir")) {
-        typedef void *(*steam_iface_fn)(void);
-        steam_iface_fn steam_apps = (steam_iface_fn)dlsym(RTLD_DEFAULT, "SteamApps");
-        steam_iface_fn steam_user = (steam_iface_fn)dlsym(RTLD_DEFAULT, "SteamUser");
-        if ((steam_apps && !steam_apps()) || (steam_user && !steam_user())) {
-            fprintf(stderr, "dopamine: Steam client not running; falling back to offline Steam stub\n");
-            if (e->ctx_fin) { e->ctx_fin(&e->token); e->ctx_fin = NULL; }
-            if (e->ext_fin) { e->ext_fin(e->data); e->ext_fin = NULL; }
-            e->count = 0;
-            return -5;
-        }
+
+    if (!dopamine_platform_ane_post_init(e->mod, path)) {
+        if (e->ctx_fin) { e->ctx_fin(&e->token); e->ctx_fin = NULL; }
+        if (e->ext_fin) { e->ext_fin(e->data); e->ext_fin = NULL; }
+        e->count = 0;
+        return -5;
     }
-#endif
     return g_ext_count++;
 }
 
@@ -818,7 +392,7 @@ HL_PRIM int ncane_function_count(int handle) {
 }
 
 HL_PRIM vbyte *ncane_call(int handle, vbyte *name, vbyte *args, int length, int *out_length) {
-    Arena arena = {0};
+    DopamineArena arena = {0};
     BhFreValue *argv[64];
     uint32_t argc = 0;
     int pos = 0;
@@ -827,16 +401,14 @@ HL_PRIM vbyte *ncane_call(int handle, vbyte *name, vbyte *args, int length, int 
     *out_length = -1;
     if (handle < 0 || handle >= g_ext_count) return NULL;
     NcExt *e = &g_exts[handle];
-#ifndef _WIN32
+
     if (e->is_audio_ipc) {
         const char *fn = (const char *)name;
-        uint8_t sync = audio_ipc_fn_is_sync(fn);
+        uint8_t sync = dopamine_audio_fn_is_sync(fn);
         int32_t st = 0;
         double res = sync ? 0.0 : 1.0;
-        if (g_audio_wfd >= 0) {
-            if (!audio_ipc_send(2, sync, fn, args, (uint32_t)(length > 0 ? length : 0), &st, &res)) {
-                /* Do not crash gameplay if the out-of-process audio helper exits unexpectedly */
-                audio_ipc_close_handles();
+        if (dopamine_platform_audio_helper_active()) {
+            if (!dopamine_platform_audio_helper_call(fn, sync, args, (uint32_t)(length > 0 ? length : 0), &st, &res)) {
                 res = 0.0;
             }
         } else {
@@ -858,7 +430,7 @@ HL_PRIM vbyte *ncane_call(int handle, vbyte *name, vbyte *args, int length, int 
         free(out.data);
         return result;
     }
-#endif
+
     for (uint32_t i = 0; i < e->count; i++) {
         if (strcmp((const char *)e->funcs[i].name, (const char *)name) != 0) continue;
         while (pos < length && argc < 64) argv[argc++] = decode_val(&arena, args, length, &pos);
@@ -875,7 +447,7 @@ HL_PRIM vbyte *ncane_call(int handle, vbyte *name, vbyte *args, int length, int 
             argv[k]->s = NULL;
         }
     }
-    arena_free(&arena);
+    dopamine_arena_free(&arena);
     ncfre_reset();
     if (out.length > 0) {
         result = hl_alloc_bytes(out.length);
@@ -909,12 +481,10 @@ HL_PRIM vbyte *ncane_pop_event(int *out_handle, int *out_length) {
 HL_PRIM void ncane_dispose(int handle) {
     if (handle < 0 || handle >= g_ext_count) return;
     NcExt *e = &g_exts[handle];
-#ifndef _WIN32
     if (e->is_audio_ipc) {
-        audio_ipc_shutdown();
+        dopamine_platform_audio_helper_shutdown();
         e->is_audio_ipc = 0;
     }
-#endif
     if (e->ctx_fin) { e->ctx_fin(&e->token); e->ctx_fin = NULL; }
     if (e->ext_fin) { e->ext_fin(e->data); e->ext_fin = NULL; }
     e->count = 0;
@@ -926,7 +496,6 @@ HL_PRIM bool ncane_arg_is_string(vdynamic *fn, int index) {
     if (index < 0 || index >= c->t->fun->nargs) return false;
     hl_type *arg = c->t->fun->args[index];
     if (!arg || arg->kind != HOBJ || !arg->obj || !arg->obj->name) return false;
-    /* HashLink uchar is UTF-16 (uint16_t) on all platforms */
     static const uchar kString[] = { 'S', 't', 'r', 'i', 'n', 'g', 0 };
     const uchar *s = arg->obj->name;
     for (int i = 0; i < 7; i++) {
@@ -940,22 +509,8 @@ HL_PRIM void ncane_window_flash(void) {}
 HL_PRIM bool ncane_window_foreground(void) { return true; }
 HL_PRIM int ncane_os_version(void) { return (15 << 24); }
 HL_PRIM int ncane_screen_dpi(void) { return 144; }
-
-HL_PRIM int ncane_screen_width(void) {
-#ifdef __APPLE__
-    return (int)CGDisplayPixelsWide(CGMainDisplayID());
-#else
-    return 1920;
-#endif
-}
-
-HL_PRIM int ncane_screen_height(void) {
-#ifdef __APPLE__
-    return (int)CGDisplayPixelsHigh(CGMainDisplayID());
-#else
-    return 1080;
-#endif
-}
+HL_PRIM int ncane_screen_width(void) { return dopamine_platform_screen_width(); }
+HL_PRIM int ncane_screen_height(void) { return dopamine_platform_screen_height(); }
 
 HL_PRIM bool ncane_clipboard_bitmap(vbyte *pixels, int width, int height) {
     (void)pixels; (void)width; (void)height;
@@ -963,10 +518,9 @@ HL_PRIM bool ncane_clipboard_bitmap(vbyte *pixels, int width, int height) {
 }
 
 HL_PRIM vbyte *ncane_documents_directory(int *out_length) {
-    const char *home = getenv("HOME");
     char buf[1024];
-    if (!home) { *out_length = 0; return NULL; }
-    int n = snprintf(buf, sizeof(buf), "%s/Documents", home);
+    int n = dopamine_platform_documents_dir(buf, sizeof(buf));
+    if (n <= 0) { *out_length = 0; return NULL; }
     vbyte *res = hl_alloc_bytes(n + 1);
     memcpy(res, buf, (size_t)n + 1);
     *out_length = n;

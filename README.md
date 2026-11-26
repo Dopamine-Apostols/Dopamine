@@ -6,12 +6,12 @@ Inspired by and built on top of the MIT-licensed tooling from [Saorax/bifrost](h
 
 - **Native AOT Compilation (`HL/C` + `clang -O2/-O3`)**: Compiles the user's own local `BrawlhallaAir.swf` through AS3 -> Haxe -> Heaps 2.1.0 -> HashLink/C into a standalone native binary (Apple Silicon `arm64`, x86_64) instead of running Adobe AIR 33 under Rosetta 2 or HashLink bytecode JIT.
 - **Cross-Platform Structural ABC Symbol Bridge (`pipeline/symbol_bridge.py`)**: Automatically bridges reference Windows symbol/alias/version-name/recovered-edit tables onto macOS/other-OS SWF builds of the same patch (e.g. Windows `11.01.36` -> macOS `11.01.17529`) via deterministic ABC class/method/trait structure + monotone DP alignment for OS-specific fields (`7,940/7,943` aliases bridged, `20/20` recovered methods rebuilt).
-- **Sub-10us Precision Monotonic Frame Pacer (`native/dopamine_perf.c`, `DopaminePacer.hx`)**: Replaces HashLink's busy-yield `Sys.sleep(0)` loop with `mach_wait_until` + adaptive timer-coalescing overshoot EMA + `yield` spin tail on macOS (`WaitableTimerEx(HIGH_RESOLUTION)` on Windows, `clock_nanosleep(TIMER_ABSTIME)` on Linux).
+- **Sub-10us Precision Monotonic Frame Pacer (`native/common/dopamine_perf.c`, `native/<os>/perf_<os>.c`, `DopaminePacer.hx`)**: Replaces HashLink's busy-yield `Sys.sleep(0)` loop with `mach_wait_until` + adaptive timer-coalescing overshoot EMA + `yield` spin tail on macOS (`WaitableTimerEx(HIGH_RESOLUTION)` on Windows, `clock_nanosleep(TIMER_ABSTIME)` on Linux).
 - **Apple Silicon P-Core Real-Time QoS**: Pins the main simulation/render loop with `QOS_CLASS_USER_INTERACTIVE` + `THREAD_TIME_CONSTRAINT_POLICY` so macOS never migrates active match frames onto Efficiency cores.
 - **Patched HashLink 1.15 Parallel GC (`pipeline/hashlink_patch.py`)**: Cross-platform parallel mark worker pool (up to 8 threads, P-core QoS), configurable heap floor (`HL_GC_MIN_BASE`, default 128 MiB), mid-match manual `System.gc()` deferral, and cross-platform `hl_gc_mark_stats` instrumentation.
 - **Direct-Present Fast Path & Zero-Alloc Frame Loop**: Skips redundant fullscreen render-target blit passes when screenshots/flicker checks are inactive, eliminates per-frame `FrameLoop` event/array churn, and reuses `DisplayRenderer` root transform matrices.
-- **Dedicated Non-Blocking UDP Receive Ringbuffer (`native/dopamine_perf.c`, `UdpEndpoint.hx`)**: Drains match UDP sockets immediately on a high-priority background thread into a lock-free SPSC ringbuffer with 512 KB kernel buffers, DSCP EF (`IP_TOS=0xB8`), and macOS `NET_SERVICE_TYPE_RV`.
-- **Zero-Rosetta Apple Silicon & Linux Wine Audio Bridge**: Loads Brawlhalla's native `arm64` `SteamAir.framework` in-process via a universal (`arm64` + `x86_64`) `Adobe AIR_64` FRE ABI shim (`native/dopamine_fre.c`), while bridging the `x86_64`-only macOS `SoundEngineExtension.framework` (via Rosetta helper) and the Linux Steam depot's Windows `SoundEngineExtension.dll` (via headless Winelib Wine64 helper over loopback TCP -> PipeWire/PulseAudio) with non-blocking async hot-path IPC.
+- **Dedicated Non-Blocking UDP Receive Ringbuffer (`native/common/dopamine_perf.c`, `UdpEndpoint.hx`)**: Drains match UDP sockets immediately on a high-priority background thread into a lock-free SPSC ringbuffer with 512 KB kernel buffers, DSCP EF (`IP_TOS=0xB8`), and macOS `NET_SERVICE_TYPE_RV`.
+- **Zero-Rosetta Apple Silicon & Linux Wine Audio Bridge**: Loads Brawlhalla's native `arm64` `SteamAir.framework` in-process via a universal (`arm64` + `x86_64`) `Adobe AIR_64` FRE ABI shim (`native/common/dopamine_fre.c`), while bridging the `x86_64`-only macOS `SoundEngineExtension.framework` (`native/macos/audio_helper_macos.c`) and the Linux Steam depot's Windows `SoundEngineExtension.dll` (`native/linux/audio_helper_linux_wine.c` via headless Winelib Wine64 over loopback TCP -> PipeWire/PulseAudio) with isolated per-OS helpers.
 - **DopamineBH Studio (`app/`)**: Native Rust + `eframe`/`egui` cross-platform desktop launcher (4.7 MB stripped ARM64 binary) with Steam install discovery, one-click native build with live step progress, engine/GC/network/pacer tuning, non-destructive symlink mod overrides, live frame-time telemetry sparklines, and diagnostics.
 
 ## Measured Performance
@@ -48,15 +48,34 @@ Measured locally against Brawlhalla `11.01.17529` (offline live Main Menu, OpenG
 
 ```text
 DopamineBH/
-  dopamine.py            # Unified cross-platform CLI (doctor, setup, build, run, bench, test, clean)
-  native/                # Cross-platform C runtime: FRE ABI shim, precision pacer, fast UDP, Wwise helper, HL bindings
-    tests/test_native.c  # C unit + 120Hz pacer jitter + live ANE integration tests
-  pipeline/              # Toolchain bootstrap, Steam install discovery, HashLink GC patcher, structural symbol bridge, AOT builder
+  dopamine.py            # Unified OS-agnostic CLI (doctor, setup, build, run, bench, test, clean)
+  native/
+    common/              # OS-agnostic C core: bhfre.h, dopamine_ipc.h, FRE shim, pacer/UDP core, HL ANE glue
+    macos/               # macOS-only C backend: Mach clock/QoS, SteamAir probe, pipe x86_64 Wwise helper
+    linux/               # Linux-only C backend: clock_nanosleep, loopback TCP Winelib Wine64 Wwise helper + .spec
+    windows/             # Windows-only C backend: QPC/WaitableTimerEx, Win32 LoadLibrary/desktop hooks
+    tests/test_native.c  # C unit + IPC codec + 120Hz pacer jitter + live ANE integration tests
+  pipeline/
+    platforms/           # Per-OS build, link, helper, Steam discovery, and launch env backends (macos.py, linux.py, windows.py)
+    build_client.py      # OS-agnostic AOT build orchestrator
+    hashlink_patch.py    # Cross-platform HashLink 1.15 parallel GC patcher
+    paths.py             # Cross-platform install inspection
+    symbol_bridge.py     # Structural ABC symbol/alias/recovered-edit bridge
+    toolchain.py         # Portable Haxe/HashLink/Heaps/JRE/FFDec bootstrapper
     tests/test_pipeline.py
   engine/                # MIT-licensed Heaps 2.1.0 Flash layer, runtime services, optimization overlays, name-only symbol maps
-  app/                   # DopamineBH Studio native desktop app (Rust + eframe/egui)
+  app/
+    src/platform/        # Per-OS Rust Studio backends (macos.rs, linux.rs, windows.rs)
   THIRD_PARTY_LICENSES.md
 ```
+
+### Cross-Platform Isolation Rules
+
+To prevent changes on one OS from breaking another:
+- Put **all OS-specific C code** strictly in `native/macos/`, `native/linux/`, or `native/windows/`. Keep `native/common/` free of OS-specific branches and shared contracts (`dopamine_ane.h`, `dopamine_perf.h`, `dopamine_ipc.h`) stable.
+- Put **all OS-specific compiler/linker flags, helper builds, Steam paths, and launch env vars** strictly in `pipeline/platforms/{macos,linux,windows}.py`.
+- Put **all OS-specific Rust launcher paths and defaults** strictly in `app/src/platform/{macos,linux,windows}.rs`.
+- Always run `python3 dopamine.py test` after edits; `TestPlatformIsolation` verifies source presence and backend invariants for all three OSes on every host.
 
 **Copyright / Hygiene Policy**: This repository contains zero decompiled Ubisoft/Blue Mammoth Games source code, game assets, `.swf`, `.swz`, `.bnk`, `.hl`, or compiled binaries. All conversion runs strictly locally on your machine from your own legal Steam installation of Brawlhalla into gitignored `build/`.
 

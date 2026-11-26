@@ -1,4 +1,5 @@
 mod config;
+mod platform;
 mod runner;
 
 use config::{
@@ -121,12 +122,10 @@ impl StudioApp {
     }
 
     fn client_built(&self) -> bool {
-        let name = if cfg!(target_os = "windows") {
-            "DopamineBH.exe"
-        } else {
-            "DopamineBH"
-        };
-        self.root.join("build/client").join(name).is_file()
+        self.root
+            .join("build/client")
+            .join(platform::client_binary_name())
+            .is_file()
     }
 }
 

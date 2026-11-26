@@ -62,23 +62,9 @@ def _parse_libraryfolders_vdf(vdf_path: Path) -> list[Path]:
 
 
 def steam_libraries() -> list[Path]:
-    home = Path.home()
-    roots: list[Path] = []
-    sys_name = platform.system()
-    if sys_name == "Darwin":
-        roots.append(home / "Library" / "Application Support" / "Steam")
-    elif sys_name == "Windows":
-        roots += [
-            Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Steam",
-            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Steam",
-        ]
-    else:
-        roots += [
-            home / ".steam" / "steam",
-            home / ".local" / "share" / "Steam",
-            home / ".var" / "app" / "com.valvesoftware.Steam" / ".local" / "share" / "Steam",
-        ]
+    from pipeline import platforms
 
+    roots = platforms.current().steam_roots()
     libs: list[Path] = []
     seen: set[str] = set()
     for r in roots:
@@ -162,9 +148,5 @@ def find_installs(extra: Path | None = None) -> list[InstallInfo]:
 
 
 def default_data_dir() -> Path:
-    sys_name = platform.system()
-    if sys_name == "Darwin":
-        return Path.home() / "Library" / "Application Support" / "DopamineBH"
-    if sys_name == "Windows":
-        return Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "DopamineBH"
-    return Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")) / "DopamineBH"
+    from pipeline import platforms
+    return platforms.current().default_data_dir()

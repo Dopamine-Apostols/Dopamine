@@ -3,9 +3,10 @@
  *
  * Verifies:
  *   1. Cross-platform FRE ABI shim (types, ByteArray, async events, arena reset)
- *   2. Monotonic precision frame pacer accuracy @ 120Hz (target p99 jitter < 250us)
- *   3. Dedicated non-blocking UDP ringbuffer I/O thread + socket QoS tuning
- *   4. Optional live load of user's ARM64 SteamAir.framework and x86_64 SoundEngineExtension via helper
+ *   2. Shared audio helper IPC codec & sync classification (dopamine_ipc.h)
+ *   3. Monotonic precision frame pacer accuracy @ 120Hz (target p95 jitter < 100us)
+ *   4. Dedicated non-blocking UDP ringbuffer I/O thread + socket QoS tuning
+ *   5. Optional live load of user's SteamAir and SoundEngineExtension via helper
  */
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
@@ -23,16 +24,9 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <poll.h>
-#include "../bhfre.h"
-
-extern uint64_t dopamine_now_ns(void);
-extern int dopamine_boost_thread(int realtime_hint);
-extern void dopamine_sleep_until_ns(uint64_t deadline_ns, uint64_t spin_tail_ns);
-extern int dopamine_udp_open(const char *bind_ip, int bind_port, int *out_bound_port);
-extern int dopamine_udp_send(int handle, uint32_t ip_host_order, int port, const uint8_t *data, int len);
-extern int dopamine_udp_pop(int handle, uint8_t *out_buf, int max_len, uint32_t *out_ip, int *out_port, uint64_t *out_ns);
-extern void dopamine_udp_stats(int handle, double *jitter_ms, double *max_gap_ms, uint64_t *packets_in, uint64_t *dropped);
-extern void dopamine_udp_close(int handle);
+#include "../common/bhfre.h"
+#include "../common/dopamine_perf.h"
+#include "../common/dopamine_ipc.h"
 
 extern FREResult FRENewObjectFromUTF8(uint32_t length, const uint8_t *value, FREObject *object);
 extern FREResult FREGetObjectAsUTF8(FREObject object, uint32_t *length, const uint8_t **value);
@@ -95,6 +89,38 @@ static void test_fre_shim(void) {
     printf("[PASS] FRE ABI shim\n");
 }
 
+static void test_ipc_codec(void) {
+    assert(dopamine_audio_fn_is_sync("Init") == 1);
+    assert(dopamine_audio_fn_is_sync("LoadBank") == 1);
+    assert(dopamine_audio_fn_is_sync("PostEvent") == 1);
+    assert(dopamine_audio_fn_is_sync("RenderAudio") == 0);
+    assert(dopamine_audio_fn_is_sync("SetRtpcValue") == 0);
+
+    uint8_t wire[32];
+    int n = 0;
+    wire[n++] = BHFRE_UINT;
+    uint32_t id = 291550;
+    memcpy(wire + n, &id, 4); n += 4;
+    wire[n++] = BHFRE_STRING;
+    uint32_t slen = 8;
+    memcpy(wire + n, &slen, 4); n += 4;
+    memcpy(wire + n, "Init.bnk", 8); n += 8;
+    wire[n++] = NCFRE_BOOL;
+    wire[n++] = 1;
+
+    DopamineArena arena = {0};
+    int pos = 0;
+    BhFreValue *v0 = dopamine_decode_fre_arg(&arena, wire, n, &pos);
+    BhFreValue *v1 = dopamine_decode_fre_arg(&arena, wire, n, &pos);
+    BhFreValue *v2 = dopamine_decode_fre_arg(&arena, wire, n, &pos);
+    assert(pos == n);
+    assert(v0 && v0->type == BHFRE_UINT && v0->u == 291550);
+    assert(v1 && v1->type == BHFRE_STRING && v1->length == 8 && strcmp((const char *)v1->s, "Init.bnk") == 0);
+    assert(v2 && v2->type == NCFRE_BOOL && v2->u == 1);
+    dopamine_arena_free(&arena);
+    printf("[PASS] Audio IPC wire codec\n");
+}
+
 static void test_frame_pacer_120hz(void) {
     assert(dopamine_boost_thread(1) == 1);
     const int N = 60;
@@ -114,7 +140,7 @@ static void test_frame_pacer_120hz(void) {
     double p95 = errs_us[(int)(N * 0.95)];
     double p99 = errs_us[N - 1];
     printf("[PASS] 120Hz frame pacer precision: p50=%.1f us, p95=%.1f us, max=%.1f us\n", p50, p95, p99);
-    assert(p95 < 100.0); /* sub-100us p95 frame pacing precision! */
+    assert(p95 < 100.0);
 }
 
 static void test_udp_ringbuffer(void) {
@@ -163,7 +189,7 @@ static void test_udp_ringbuffer(void) {
            (unsigned long long)pkts, (unsigned long long)drop, jit);
 }
 
-static void test_live_macos_anes(const char *steam_fw, const char *helper_bin, const char *sound_fw) {
+static void test_live_anes(const char *steam_fw, const char *helper_bin, const char *sound_fw) {
     if (steam_fw && access(steam_fw, R_OK) == 0) {
         void *m = dlopen(steam_fw, RTLD_NOW | RTLD_LOCAL);
         if (!m) {
@@ -182,7 +208,7 @@ static void test_live_macos_anes(const char *steam_fw, const char *helper_bin, c
         const FRENamedFunction *fns = NULL;
         ctx_init(data, (const uint8_t *)"", &tok, &count, &fns);
         assert(count >= 15);
-        printf("[PASS] Native ARM64 SteamAir.framework loaded in-process (%u FRE functions)\n", count);
+        printf("[PASS] Native SteamAir loaded in-process (%u FRE functions)\n", count);
         if (ctx_fin) ctx_fin(&tok);
         ncfre_reset();
     }
@@ -234,7 +260,7 @@ static void test_live_macos_anes(const char *steam_fw, const char *helper_bin, c
         const char *fin_s = "SoundEngineExtFinalizer";
         uint16_t nlen = (uint16_t)strlen(sound_fw);
         uint32_t plen = (uint32_t)(strlen(init_s) + 1 + strlen(fin_s) + 1);
-        uint8_t hdr[8] = {1, 1, 0, 0, 0, 0, 0, 0};
+        uint8_t hdr[8] = {DOPAMINE_AUDIO_OP_LOAD, 1, 0, 0, 0, 0, 0, 0};
         memcpy(hdr + 2, &nlen, 2);
         memcpy(hdr + 4, &plen, 4);
         assert(write(wfd, hdr, 8) == 8);
@@ -246,8 +272,7 @@ static void test_live_macos_anes(const char *steam_fw, const char *helper_bin, c
         int32_t st = -1; double cnt = 0;
         memcpy(&st, rep, 4); memcpy(&cnt, rep + 4, 8);
         assert(st == 0 && cnt >= 5.0);
-        /* Send dispose */
-        uint8_t bye[8] = {4, 1, 0, 0, 0, 0, 0, 0};
+        uint8_t bye[8] = {DOPAMINE_AUDIO_OP_DISPOSE, 1, 0, 0, 0, 0, 0, 0};
         assert(write(wfd, bye, 8) == 8);
         assert(read(rfd, rep, 12) == 12);
         close(wfd);
@@ -259,8 +284,9 @@ static void test_live_macos_anes(const char *steam_fw, const char *helper_bin, c
 
 int main(int argc, char **argv) {
     test_fre_shim();
+    test_ipc_codec();
     test_frame_pacer_120hz();
     test_udp_ringbuffer();
-    test_live_macos_anes(argc > 1 ? argv[1] : NULL, argc > 2 ? argv[2] : NULL, argc > 3 ? argv[3] : NULL);
+    test_live_anes(argc > 1 ? argv[1] : NULL, argc > 2 ? argv[2] : NULL, argc > 3 ? argv[3] : NULL);
     return 0;
 }

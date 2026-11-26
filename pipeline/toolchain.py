@@ -39,25 +39,17 @@ def _download(url: str, dst: Path) -> Path:
 
 
 def haxe_bin() -> Path:
-    return TOOLS / "haxe" / ("haxe.exe" if platform.system() == "Windows" else "haxe")
+    from pipeline import platforms
+    return TOOLS / "haxe" / f"haxe{platforms.current().exe_suffix}"
 
 
 def java_bin() -> Path:
-    sys_name = platform.system()
-    if sys_name == "Darwin":
-        cand = TOOLS / "jre" / "Contents" / "Home" / "bin" / "java"
-        if cand.exists():
-            return cand
-    elif sys_name == "Windows":
-        cand = TOOLS / "jre" / "bin" / "java.exe"
-        if cand.exists():
-            return cand
-    else:
-        cand = TOOLS / "jre" / "bin" / "java"
-        if cand.exists():
-            return cand
+    from pipeline import platforms
+    cand = TOOLS / "jre" / platforms.current().jre_bin_rel()
+    if cand.exists():
+        return cand
     sys_java = shutil.which("java")
-    return Path(sys_java) if sys_java else TOOLS / "jre" / "bin" / "java"
+    return Path(sys_java) if sys_java else cand
 
 
 def ffdec_jar() -> Path:

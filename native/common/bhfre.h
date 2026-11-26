@@ -96,6 +96,11 @@ typedef struct BhFreValue {
     struct BhFreValue **items;
 } BhFreValue;
 
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(FREResult) == 4, "FREResult must match Adobe AIR 32-bit enum ABI");
+_Static_assert(sizeof(FREBitmapData2) == 24 + sizeof(uint32_t *), "FREBitmapData2 layout mismatch");
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif

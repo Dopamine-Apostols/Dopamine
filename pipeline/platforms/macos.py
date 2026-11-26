@@ -1,0 +1,177 @@
+"""macOS platform backend (Apple Silicon ARM64 & Intel x86_64)."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from .base import PlatformBackend, RunCmdFn
+
+STEAM_APP_ID = "291550"
+
+
+def _brew_root() -> str:
+    return "/opt/homebrew" if Path("/opt/homebrew").exists() else "/usr/local"
+
+
+def _brew_prefix(pkg: str) -> Path | None:
+    for base in (Path("/opt/homebrew/opt"), Path("/usr/local/opt")):
+        p = base / pkg
+        if p.exists():
+            return p
+    return None
+
+
+class MacOSPlatform(PlatformBackend):
+    name = "macos"
+    system = "Darwin"
+    exe_suffix = ""
+    default_renderer = "opengl"
+    heaps_driver = "sdl"
+    adoptium_os = "mac"
+
+    @property
+    def clang_arch(self) -> str:
+        return "arm64" if self.machine in ("arm64", "aarch64") else "x86_64"
+
+    @property
+    def default_audio_mode(self) -> str:
+        return "async-helper" if self.clang_arch == "arm64" else "native"
+
+    def c_compiler(self) -> str:
+        return "clang"
+
+    def cxx_compiler(self) -> str:
+        return "clang++"
+
+    def steam_roots(self) -> list[Path]:
+        return [Path.home() / "Library" / "Application Support" / "Steam"]
+
+    def default_data_dir(self) -> Path:
+        return Path.home() / "Library" / "Application Support" / "DopamineBH"
+
+    def haxe_archive_name(self, version: str) -> str:
+        return f"haxe-{version}-osx.tar.gz"
+
+    def jre_bin_rel(self) -> Path:
+        return Path("Contents") / "Home" / "bin" / "java"
+
+    def hashlink_base_flags(self, staged: Path, arch: str) -> list[str]:
+        brew = _brew_root()
+        return [
+            "-O3", "-std=c11", "-fPIC", "-DLIBHL_EXPORTS", "-DHL_STATIC",
+            f"-I{staged / 'src'}", f"-I{staged / 'include'}",
+            "-arch", arch, f"-I{brew}/include", "-DGL_SILENCE_DEPRECATION",
+        ]
+
+    def sdl2_cflags(self) -> list[str]:
+        return [f"-I{_brew_root()}/include/SDL2"]
+
+    def native_compile_flags(self, hl_src_patched: Path, native_dir: Path) -> list[str]:
+        return [
+            "-arch", self.clang_arch,
+            "-O3", "-fPIC",
+            f"-I{hl_src_patched / 'src'}",
+            f"-I{native_dir / 'common'}",
+            f"-I{native_dir}",
+            "-DDOPAMINE_HL_NATIVE",
+        ]
+
+    def hlc_compile_flags(self, hlc_dir: Path, hl_src_patched: Path, cc: str) -> list[str]:
+        return [
+            "-arch", self.clang_arch,
+            "-O2",
+            "-Wno-everything",
+            "-DHL_THREADS",
+            f"-I{hlc_dir}",
+            f"-I{hl_src_patched / 'src'}",
+        ]
+
+    def build_native_helpers(self, out_dir: Path, native_dir: Path, run_cmd: RunCmdFn, cwd: Path) -> dict[str, Path]:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        results: dict[str, Path] = {}
+        common_dir = native_dir / "common"
+        macos_dir = native_dir / "macos"
+
+        fw_bin = out_dir / "Adobe AIR.framework" / "Versions" / "1.0" / "Adobe AIR_64"
+        fw_bin.parent.mkdir(parents=True, exist_ok=True)
+        # Universal (arm64 + x86_64) FRE shim so both native arm64 SteamAir and x86_64 Wwise resolve @rpath
+        run_cmd(
+            [
+                "clang", "-O3", "-dynamiclib", "-arch", "arm64", "-arch", "x86_64",
+                "-install_name", "@rpath/Adobe AIR.framework/Versions/1.0/Adobe AIR_64",
+                f"-I{common_dir}",
+                str(common_dir / "dopamine_fre.c"),
+                "-o", str(fw_bin),
+            ],
+            cwd=cwd,
+        )
+        results["fre_shim"] = fw_bin
+
+        audio_helper = out_dir / "dopamine-audio-helper"
+        run_cmd(
+            [
+                "clang", "-O3", "-arch", "x86_64",
+                f"-I{common_dir}",
+                str(macos_dir / "audio_helper_macos.c"),
+                str(fw_bin),
+                "-Wl,-rpath,@executable_path",
+                "-o", str(audio_helper),
+                "-ldl", "-lpthread",
+            ],
+            cwd=cwd,
+        )
+        results["audio_helper"] = audio_helper
+        return results
+
+    def link_prefix_flags(self) -> list[str]:
+        return ["-arch", self.clang_arch]
+
+    def link_flags(self, out_dir: Path) -> list[str]:
+        flags: list[str] = []
+        fw_bin = out_dir / "Adobe AIR.framework" / "Versions" / "1.0" / "Adobe AIR_64"
+        if fw_bin.exists():
+            flags.append(str(fw_bin))
+        for pkg in ("sdl2-compat", "sdl2", "libpng", "jpeg-turbo", "libuv", "zlib"):
+            p = _brew_prefix(pkg)
+            if p and (p / "lib").is_dir():
+                flags += [f"-L{p / 'lib'}", f"-Wl,-rpath,{p / 'lib'}"]
+        flags += [
+            "-Wl,-rpath,@executable_path",
+            "-lSDL2", "-lpng", "-ljpeg", "-lturbojpeg", "-luv", "-lz", "-lm", "-lpthread", "-ldl", "-lc++",
+            "-framework", "OpenGL",
+            "-framework", "Cocoa",
+            "-framework", "IOKit",
+            "-framework", "CoreFoundation",
+            "-framework", "CoreVideo",
+            "-framework", "Security",
+            "-framework", "AppKit",
+        ]
+        return flags
+
+    def test_native_flags(self, native_dir: Path) -> list[str]:
+        return [
+            "-arch", self.clang_arch,
+            "-O2", "-std=c11",
+            f"-I{native_dir / 'common'}",
+            "-Wl,-rpath,@executable_path/../client",
+            "-lm", "-lpthread", "-ldl",
+        ]
+
+    def launch_env_extras(
+        self,
+        resources_dir: Path,
+        client_dir: Path,
+        env: dict[str, str],
+        *,
+        offline: bool,
+    ) -> None:
+        if not offline:
+            env.setdefault("SteamAppId", STEAM_APP_ID)
+            env.setdefault("SteamGameId", STEAM_APP_ID)
+        steam_ane = resources_dir / "META-INF" / "AIR" / "extensions" / "SteamAir" / "META-INF" / "ANE" / "MacOS-x86-64"
+        steam_fw = steam_ane / "SteamAir.framework"
+        extra_paths = [str(client_dir)]
+        for p in (steam_fw, steam_ane):
+            if p.is_dir():
+                extra_paths.append(str(p))
+        cur = env.get("DYLD_FALLBACK_LIBRARY_PATH", "")
+        env["DYLD_FALLBACK_LIBRARY_PATH"] = ":".join(extra_paths + ([cur] if cur else []))

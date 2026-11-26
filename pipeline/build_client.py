@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from pipeline import hashlink_patch, paths, symbol_bridge, toolchain
+from pipeline import hashlink_patch, paths, platforms, symbol_bridge, toolchain
 
 REF_VERSION = "11.01.36"
 TOTAL_STEPS = 8
@@ -86,197 +86,16 @@ def _symlink_force(link: Path, target: Path) -> None:
     link.symlink_to(target, target_is_directory=target.is_dir())
 
 
-def _brew_prefix(pkg: str) -> Path | None:
-    for base in (Path("/opt/homebrew/opt"), Path("/usr/local/opt")):
-        p = base / pkg
-        if p.exists():
-            return p
-    return None
-
-
-def _c_compiler() -> str:
-    if platform.system() == "Darwin":
-        return "clang"
-    return os.environ.get("CC") or ("clang" if shutil.which("clang") else "cc")
-
-
-def _build_linux_wine_audio_helper(out_dir: Path, native_dir: Path) -> Path | None:
-    """Build Linux Wine64 out-of-process Wwise audio helper using Winelib (winegcc + winebuild).
-
-    Brawlhalla's Steam depot on Linux ships Windows x86_64 SoundEngineExtension.dll (Wwise).
-    Compiling a lightweight Winelib Adobe AIR.dll FRE shim and DopamineBH-Audio.exe.so helper
-    lets the native Linux ELF client play full Wwise music & SFX through PipeWire/PulseAudio
-    without running the game engine under Wine/Proton.
-    """
-    winegcc = shutil.which("winegcc")
-    winebuild = shutil.which("winebuild")
-    if not winegcc or not winebuild:
-        print(
-            "  | note: winegcc/winebuild not found; skipping Linux Wwise audio helper "
-            "(install wine for game audio)",
-            flush=True,
-        )
-        return None
-
-    wine_dir = out_dir / "wine-audio"
-    unix_dir = wine_dir / "x86_64-unix"
-    wine_dir.mkdir(parents=True, exist_ok=True)
-    unix_dir.mkdir(parents=True, exist_ok=True)
-
-    spec_file = native_dir / "dopamine_air.spec"
-    air_dll_target = wine_dir / "dopamine_air.dll"
-    air_so = wine_dir / "dopamine_air.dll.so"
-    air_fake_pe = wine_dir / "Adobe AIR.dll"
-    helper_exe_target = wine_dir / "DopamineBH-Audio.exe"
-
-    # 1. Compile MS-ABI Winelib FRE shim (no spaces in output name to avoid winegcc nm quoting bug)
-    run_cmd(
-        [
-            winegcc, "-m64", "-O2", "-shared",
-            str(spec_file),
-            f"-I{native_dir}",
-            str(native_dir / "dopamine_fre.c"),
-            "-o", str(air_dll_target),
-        ],
-        cwd=ROOT,
-    )
-    shutil.copy2(air_so, unix_dir / "dopamine_air.dll.so")
-
-    # 2. Generate Wine fake PE module named "Adobe AIR.dll" pointing to builtin dopamine_air.dll.so
-    run_cmd(
-        [
-            winebuild, "--dll", "--fake-module", "-m64",
-            "-E", str(spec_file),
-            "-o", str(air_fake_pe),
-        ],
-        cwd=ROOT,
-    )
-
-    # 3. Compile Winelib audio helper binary (loopback TCP IPC + COM/WASAPI + POSIX->Wine path translation)
-    run_cmd(
-        [
-            winegcc, "-m64", "-O2",
-            f"-I{native_dir}",
-            str(native_dir / "dopamine_audio_helper.c"),
-            "-lole32", "-lws2_32",
-            "-o", str(helper_exe_target),
-        ],
-        cwd=ROOT,
-    )
-
-    # 4. Write headless launcher wrapper script invoked by native/dopamine_ane.c
-    helper_wrapper = out_dir / "dopamine-audio-helper"
-    helper_wrapper.write_text(
-        """#!/bin/sh
-set -eu
-SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-WINE_DIR="$SCRIPT_DIR/wine-audio"
-
-WINE_BIN="${DOPAMINE_WINE:-}"
-if [ -z "$WINE_BIN" ]; then
-    if command -v wine >/dev/null 2>&1; then
-        WINE_BIN="$(command -v wine)"
-    else
-        for cand in \
-            "$HOME/.local/share/Steam/compatibilitytools.d"/*/files/bin/wine \
-            "/usr/share/steam/compatibilitytools.d"/*/files/bin/wine \
-            "$HOME/.local/share/Steam/steamapps/common"/Proton*/files/bin/wine; do
-            if [ -x "$cand" ]; then
-                WINE_BIN="$cand"
-                break
-            fi
-        done
-    fi
-fi
-
-if [ -z "$WINE_BIN" ] || [ ! -x "$WINE_BIN" ]; then
-    echo "dopamine-audio-helper: wine binary not found" >&2
-    exit 127
-fi
-
-WINEPREFIX="${DOPAMINE_WINEPREFIX:-${XDG_CACHE_HOME:-$HOME/.cache}/dopaminebh/wineprefix}"
-mkdir -p "$(dirname "$WINEPREFIX")"
-
-export WINEPREFIX
-export WINEARCH="${WINEARCH:-win64}"
-export WINEDLLPATH="$WINE_DIR${WINEDLLPATH:+:$WINEDLLPATH}"
-export WINEDEBUG="${WINEDEBUG:--all}"
-export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-mscoree,mshtml=}"
-# Keep Wine 100% headless so no X11/Wayland dialogs or focus steals ever occur; PipeWire/PulseAudio uses XDG_RUNTIME_DIR.
-unset DISPLAY
-unset WAYLAND_DISPLAY
-
-exec "$WINE_BIN" "$WINE_DIR/DopamineBH-Audio.exe.so" "$@"
-""",
-        encoding="utf-8",
-    )
-    helper_wrapper.chmod(0o755)
-    return helper_wrapper
-
-
-def build_native_helpers(out_dir: Path) -> dict[str, Path]:
-    """Compile cross-platform FRE shim and out-of-process Wwise audio helper (macOS ARM64 & Linux)."""
-    out_dir.mkdir(parents=True, exist_ok=True)
-    native_dir = ROOT / "native"
-    results: dict[str, Path] = {}
-    sys_name = platform.system()
-    cc = _c_compiler()
-
-    if sys_name == "Darwin":
-        fw_bin = out_dir / "Adobe AIR.framework" / "Versions" / "1.0" / "Adobe AIR_64"
-        fw_bin.parent.mkdir(parents=True, exist_ok=True)
-        # Universal (arm64 + x86_64) FRE shim so both native arm64 SteamAir and x86_64 Wwise resolve @rpath
-        run_cmd(
-            [
-                "clang", "-O3", "-dynamiclib", "-arch", "arm64", "-arch", "x86_64",
-                "-install_name", "@rpath/Adobe AIR.framework/Versions/1.0/Adobe AIR_64",
-                f"-I{native_dir}",
-                str(native_dir / "dopamine_fre.c"),
-                "-o", str(fw_bin),
-            ],
-            cwd=ROOT,
-        )
-        results["fre_shim"] = fw_bin
-
-        audio_helper = out_dir / "dopamine-audio-helper"
-        run_cmd(
-            [
-                "clang", "-O3", "-arch", "x86_64",
-                f"-I{native_dir}",
-                str(native_dir / "dopamine_audio_helper.c"),
-                str(fw_bin),
-                "-Wl,-rpath,@executable_path",
-                "-o", str(audio_helper),
-                "-ldl", "-lpthread",
-            ],
-            cwd=ROOT,
-        )
-        results["audio_helper"] = audio_helper
-    elif sys_name == "Linux":
-        fre_so = out_dir / "libAdobeAIR.so"
-        run_cmd(
-            [
-                cc, "-O3", "-shared", "-fPIC",
-                "-Wl,-soname,libAdobeAIR.so",
-                f"-I{native_dir}",
-                str(native_dir / "dopamine_fre.c"),
-                "-o", str(fre_so),
-            ],
-            cwd=ROOT,
-        )
-        results["fre_shim"] = fre_so
-
-        audio_helper = _build_linux_wine_audio_helper(out_dir, native_dir)
-        if audio_helper is not None:
-            results["audio_helper"] = audio_helper
-    return results
+def build_native_helpers(out_dir: Path, plat: platforms.PlatformBackend | None = None) -> dict[str, Path]:
+    """Compile platform-specific FRE shim and out-of-process Wwise audio helper."""
+    backend = plat or platforms.current()
+    return backend.build_native_helpers(out_dir, ROOT / "native", run_cmd, ROOT)
 
 
 def ensure_hashlink_libs() -> tuple[Path, Path, Path]:
     """Return (hl_patched_src_dir, libhl.a, libhl_libs.a)."""
-    arch = platform.machine().lower()
-    tag = "arm64" if arch in ("arm64", "aarch64") else arch
-    out = ROOT / "build" / f"hashlink-{tag}"
+    plat = platforms.current()
+    out = ROOT / "build" / f"hashlink-{plat.arch_tag}"
     libhl = out / "libhl.a"
     libhl_libs = out / "libhl_libs.a"
     patched = out / "hl-src-patched"
@@ -417,7 +236,7 @@ def convert_to_haxe_and_heaps(work: Path, ver: str, log: Path, *, force: bool = 
     """Convert AS3 -> Haxe and generate Heaps 2.1.0 Flash stand-ins & patched Heaps libs."""
     raw_game = work / "build" / "official-game"
     openfl_engine = work / "build" / "official-openfl"
-    henv = toolchain.haxe_env({"PYTHONUTF8": "1", "BH_PORT_HEAPS_DRIVER": "sdl" if os.name != "nt" else "dx"})
+    henv = toolchain.haxe_env({"PYTHONUTF8": "1", "BH_PORT_HEAPS_DRIVER": platforms.current().heaps_driver})
 
     aliases_file = work / "client" / "symbols" / f"{ver}.aliases.json"
     aliases_key = paths.sha256_file(aliases_file) if aliases_file.exists() else "none"
@@ -664,82 +483,37 @@ def compile_hlc_and_link(
     print(f"  | Haxe -> HL/C finished in {time.monotonic() - t0:.1f}s ({len(c_files)} C units)", flush=True)
 
     # Step 8: Compile HL/C + DopamineBH native C + link with patched HashLink
-    step(8, "Compiling native optimized binary (clang -O3) + linking patched HashLink")
+    plat = platforms.current()
+    cc = plat.c_compiler()
+    step(8, f"Compiling native optimized binary ({cc} -O3, {plat.name}) + linking patched HashLink")
     t1 = time.monotonic()
-    bin_path = out_dir / ("DopamineBH.exe" if platform.system() == "Windows" else "DopamineBH")
+    bin_path = out_dir / plat.client_binary_name
     native_dir = ROOT / "native"
-    arch = platform.machine().lower()
-    sys_name = platform.system()
 
-    cc = _c_compiler()
-    # Compile DopamineBH native modules separately for clean warning hygiene & fast relink
     obj_dir = out_dir / "obj"
     obj_dir.mkdir(parents=True, exist_ok=True)
-    common_flags = ["-O3", "-fPIC", f"-I{hl_src_patched / 'src'}", f"-I{native_dir}", "-DDOPAMINE_HL_NATIVE"]
-    if sys_name == "Darwin":
-        arch_flag = "arm64" if arch in ("arm64", "aarch64") else "x86_64"
-        common_flags = ["-arch", arch_flag] + common_flags
+    common_flags = plat.native_compile_flags(hl_src_patched, native_dir)
 
     native_objs: list[Path] = []
-    for src_name in ("dopamine_perf.c", "dopamine_ane.c"):
-        obj = obj_dir / (Path(src_name).stem + ".o")
-        run_cmd([cc, *common_flags, "-c", str(native_dir / src_name), "-o", str(obj)], cwd=ROOT, log=log)
+    for src_path in plat.native_c_sources(native_dir):
+        obj = obj_dir / (src_path.stem + ".o")
+        run_cmd([cc, *common_flags, "-c", str(src_path), "-o", str(obj)], cwd=ROOT, log=log)
         native_objs.append(obj)
 
-    # Compile HL/C main.c (includes all generated hlc translation units)
     hlc_obj = obj_dir / "hlc_main.o"
-    warn_suppress = "-Wno-everything" if "clang" in Path(cc).name.lower() else "-w"
-    hlc_flags = [
-        "-O2",  # O2 on mega-translation-unit gives near-O3 perf with 3x faster compile & lower RAM
-        warn_suppress,
-        "-DHL_THREADS",
-        f"-I{hlc_dir}",
-        f"-I{hl_src_patched / 'src'}",
-    ]
-    if sys_name == "Darwin":
-        hlc_flags = ["-arch", "arm64" if arch in ("arm64", "aarch64") else "x86_64"] + hlc_flags
-
+    hlc_flags = plat.hlc_compile_flags(hlc_dir, hl_src_patched, cc)
     run_cmd([cc, *hlc_flags, "-c", str(hlc_dir / "main.c"), "-o", str(hlc_obj)], cwd=ROOT, log=log)
 
-    # Link final native binary
-    link_cmd = [cc]
-    if sys_name == "Darwin":
-        link_cmd += ["-arch", "arm64" if arch in ("arm64", "aarch64") else "x86_64"]
-    link_cmd += [
+    link_cmd = [
+        cc,
+        *plat.link_prefix_flags(),
         str(hlc_obj),
         *[str(o) for o in native_objs],
         str(libhl_libs),
         str(libhl),
         "-o", str(bin_path),
+        *plat.link_flags(out_dir),
     ]
-
-    if sys_name == "Darwin":
-        fw_bin = out_dir / "Adobe AIR.framework" / "Versions" / "1.0" / "Adobe AIR_64"
-        if fw_bin.exists():
-            link_cmd.append(str(fw_bin))
-        for pkg in ("sdl2-compat", "sdl2", "libpng", "jpeg-turbo", "libuv", "zlib"):
-            p = _brew_prefix(pkg)
-            if p and (p / "lib").is_dir():
-                link_cmd += [f"-L{p / 'lib'}", f"-Wl,-rpath,{p / 'lib'}"]
-        link_cmd += [
-            "-Wl,-rpath,@executable_path",
-            "-lSDL2", "-lpng", "-ljpeg", "-lturbojpeg", "-luv", "-lz", "-lm", "-lpthread", "-ldl", "-lc++",
-            "-framework", "OpenGL",
-            "-framework", "Cocoa",
-            "-framework", "IOKit",
-            "-framework", "CoreFoundation",
-            "-framework", "CoreVideo",
-            "-framework", "Security",
-            "-framework", "AppKit",
-        ]
-    elif sys_name == "Linux":
-        fre_so = out_dir / "libAdobeAIR.so"
-        if fre_so.exists():
-            link_cmd += [str(fre_so), "-Wl,-rpath,$ORIGIN"]
-        link_cmd += [
-            "-Wl,--export-dynamic",
-            "-lSDL2", "-lGL", "-lpng", "-ljpeg", "-lturbojpeg", "-luv", "-lz", "-lm", "-lpthread", "-ldl", "-lstdc++",
-        ]
 
     run_cmd(link_cmd, cwd=ROOT, log=log)
     print(f"  | Native binary built in {time.monotonic() - t1:.1f}s -> {bin_path} ({bin_path.stat().st_size / (1024*1024):.1f} MB)", flush=True)

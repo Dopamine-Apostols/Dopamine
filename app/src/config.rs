@@ -1,3 +1,4 @@
+use crate::platform;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,21 +23,8 @@ pub struct DopamineConfig {
 
 impl Default for DopamineConfig {
     fn default() -> Self {
-        let default_renderer = if cfg!(target_os = "windows") {
-            "dx11"
-        } else {
-            "opengl"
-        };
-        let default_audio = if cfg!(any(
-            target_os = "linux",
-            all(target_os = "macos", target_arch = "aarch64")
-        )) {
-            "async-helper"
-        } else {
-            "native"
-        };
         Self {
-            renderer: default_renderer.to_string(),
+            renderer: platform::default_renderer().to_string(),
             display_mode: "game".to_string(),
             vsync: false,
             fps_cap: 120,
@@ -46,7 +34,7 @@ impl Default for DopamineConfig {
             gc_min_base_mb: 128,
             gc_defer_in_match: true,
             fast_net: true,
-            audio_mode: default_audio.to_string(),
+            audio_mode: platform::default_audio_mode().to_string(),
             offline_mode: false,
             extra_args: Vec::new(),
         }
@@ -143,18 +131,7 @@ pub fn discover_game_dir() -> Option<PathBuf> {
     if let Ok(env_dir) = std::env::var("DOPAMINE_GAME_DIR") {
         candidates.push(PathBuf::from(env_dir));
     }
-    if let Ok(home) = std::env::var("HOME") {
-        let h = PathBuf::from(home);
-        candidates.push(
-            h.join("Library/Application Support/Steam/steamapps/common/Brawlhalla/Brawlhalla.app/Contents/Resources"),
-        );
-        candidates.push(h.join(".steam/steam/steamapps/common/Brawlhalla"));
-        candidates.push(h.join(".local/share/Steam/steamapps/common/Brawlhalla"));
-        candidates.push(h.join(".var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/Brawlhalla"));
-    }
-    if let Ok(pf) = std::env::var("ProgramFiles(x86)") {
-        candidates.push(PathBuf::from(pf).join("Steam/steamapps/common/Brawlhalla"));
-    }
+    candidates.extend(platform::steam_game_candidates());
     for c in candidates {
         if c.join("BrawlhallaAir.swf").is_file() {
             return Some(c);
@@ -245,10 +222,7 @@ pub fn set_mod_enabled(root: &Path, mod_entry: &ModEntry, enable: bool) -> Resul
         }
     }
     if enable {
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&mod_entry.path, &link).map_err(|e| e.to_string())?;
-        #[cfg(windows)]
-        std::os::windows::fs::symlink_dir(&mod_entry.path, &link).map_err(|e| e.to_string())?;
+        platform::symlink_dir(&mod_entry.path, &link).map_err(|e| e.to_string())?;
     }
     Ok(())
 }

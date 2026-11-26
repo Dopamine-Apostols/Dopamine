@@ -1,3 +1,4 @@
+use crate::platform;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -38,11 +39,7 @@ impl TaskRunner {
         let label_owned = label.to_string();
 
         thread::spawn(move || {
-            let py = if cfg!(target_os = "windows") {
-                "python"
-            } else {
-                "python3"
-            };
+            let py = platform::python_command();
             let mut cmd = Command::new(py);
             cmd.arg("-u")
                 .arg(root.join("dopamine.py"))

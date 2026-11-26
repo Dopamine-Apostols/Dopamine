@@ -16,10 +16,12 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from pipeline import build_client, paths, toolchain
+from pipeline import build_client, paths, platforms, toolchain
+
+_PLAT = platforms.current()
 
 DEFAULT_CONFIG = {
-    "renderer": "opengl" if platform.system() != "Windows" else "dx11",
+    "renderer": _PLAT.default_renderer,
     "displayMode": "game",
     "vsync": False,
     "fpsCap": 120,
@@ -29,7 +31,7 @@ DEFAULT_CONFIG = {
     "gcMinBaseMb": 128,
     "gcDeferInMatch": True,
     "fastNet": True,
-    "audioMode": "async-helper" if (platform.system() == "Linux" or (platform.system() == "Darwin" and platform.machine().lower() in ("arm64", "aarch64"))) else "native",
+    "audioMode": _PLAT.default_audio_mode,
     "offlineMode": False,
     "extraArgs": [],
 }
@@ -69,7 +71,9 @@ def write_engine_json(storage: Path, cfg: dict) -> None:
 
 
 def build_launch_env(info: paths.InstallInfo, storage: Path, client_dir: Path, cfg: dict,
-                     *, offline: bool, seconds: float | None, shots: list[str] | None, log_file: Path) -> dict[str, str]:
+                     *, offline: bool, seconds: float | None, shots: list[str] | None, log_file: Path,
+                     plat: platforms.PlatformBackend | None = None) -> dict[str, str]:
+    backend = plat or platforms.current()
     env = dict(os.environ)
     env["BH_PORT_APP_DIR"] = str(info.resources_dir)
     env["BH_PORT_STORAGE_DIR"] = str(storage)
@@ -83,7 +87,8 @@ def build_launch_env(info: paths.InstallInfo, storage: Path, client_dir: Path, c
     env["HL_GC_MIN_BASE"] = str(int(cfg.get("gcMinBaseMb", 128)) * 1024 * 1024)
     env["HL_GC_THREADS"] = str(min(8, max(2, (os.cpu_count() or 4) // 2)))
 
-    if offline or cfg.get("offlineMode", False):
+    effective_offline = bool(offline or cfg.get("offlineMode", False))
+    if effective_offline:
         env["BH_PORT_OFFLINE"] = "1"
     if cfg.get("audioMode") == "muted":
         env["DOPAMINE_MUTE_AUDIO"] = "1"
@@ -107,21 +112,14 @@ def build_launch_env(info: paths.InstallInfo, storage: Path, client_dir: Path, c
     if mods_dir.is_dir():
         env["DOPAMINE_MODS_DIR"] = str(mods_dir)
 
-    if platform.system() == "Darwin":
-        # Allow SteamAir.framework to locate libsteam_api.dylib if present
-        steam_fw = info.resources_dir / "META-INF" / "AIR" / "extensions" / "SteamAir" / "META-INF" / "ANE" / "MacOS-x86-64"
-        extra_paths = [str(client_dir)]
-        if steam_fw.is_dir():
-            extra_paths.append(str(steam_fw))
-        cur = env.get("DYLD_FALLBACK_LIBRARY_PATH", "")
-        env["DYLD_FALLBACK_LIBRARY_PATH"] = ":".join(extra_paths + ([cur] if cur else []))
+    backend.launch_env_extras(info.resources_dir, client_dir, env, offline=effective_offline)
     return env
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
     doc = toolchain.doctor()
     installs = paths.find_installs(args.game)
-    client_bin = ROOT / "build" / "client" / ("DopamineBH.exe" if platform.system() == "Windows" else "DopamineBH")
+    client_bin = ROOT / "build" / "client" / platforms.current().client_binary_name
     report = {
         "toolchain": doc,
         "installs": [
@@ -160,7 +158,7 @@ def cmd_build(args: argparse.Namespace) -> int:
 
 def cmd_run(args: argparse.Namespace) -> int:
     client_dir = (args.out or (ROOT / "build" / "client")).resolve()
-    bin_path = client_dir / ("DopamineBH.exe" if platform.system() == "Windows" else "DopamineBH")
+    bin_path = client_dir / platforms.current().client_binary_name
     if not bin_path.exists():
         print(f"Client binary not built yet ({bin_path}). Run: python3 dopamine.py build", file=sys.stderr)
         return 1
@@ -217,13 +215,36 @@ def cmd_bench(args: argparse.Namespace) -> int:
     return cmd_run(ns)
 
 
+def _ensure_native_test_binary() -> Path | None:
+    plat = platforms.current()
+    native_dir = ROOT / "native"
+    sources = plat.native_test_sources(native_dir)
+    if not all(s.is_file() for s in sources):
+        return None
+    test_dir = ROOT / "build" / "native-test"
+    test_dir.mkdir(parents=True, exist_ok=True)
+    test_bin = test_dir / f"test_native{plat.exe_suffix}"
+    headers = list((native_dir / "common").glob("*.h"))
+    newest_src = max(p.stat().st_mtime for p in sources + headers)
+    if not test_bin.exists() or test_bin.stat().st_mtime < newest_src:
+        cc = plat.c_compiler()
+        cmd = [cc, *[str(s) for s in sources], "-o", str(test_bin), *plat.test_native_flags(native_dir)]
+        res = subprocess.run(cmd, cwd=ROOT)
+        if res.returncode != 0:
+            return None
+    return test_bin
+
+
 def cmd_test(_args: argparse.Namespace) -> int:
     rc = 0
-    # 1. Native C unit tests
-    test_bin = ROOT / "build" / "native-test" / "test_native"
-    if test_bin.exists():
+    # 1. Native C unit tests (auto-rebuilt if sources changed)
+    test_bin = _ensure_native_test_binary()
+    if test_bin is not None and test_bin.exists():
         print("=== Running native C test suite ===", flush=True)
         rc |= subprocess.call([str(test_bin)], cwd=ROOT)
+    else:
+        print("=== FAILED building native C test suite ===", file=sys.stderr, flush=True)
+        rc |= 1
     # 2. Python pipeline tests
     py_test = ROOT / "pipeline" / "tests" / "test_pipeline.py"
     if py_test.exists():

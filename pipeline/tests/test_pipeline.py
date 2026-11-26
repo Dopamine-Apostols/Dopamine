@@ -12,7 +12,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import dopamine
-from pipeline import hashlink_patch, paths, symbol_bridge, toolchain
+from pipeline import hashlink_patch, paths, platforms, symbol_bridge, toolchain
 
 
 class TestPaths(unittest.TestCase):
@@ -187,7 +187,7 @@ class TestLaunchEnv(unittest.TestCase):
 
 class TestLinuxWineAudioHelper(unittest.TestCase):
     def test_air_spec_exports_wwise_fre_imports(self) -> None:
-        spec = (ROOT / "native" / "dopamine_air.spec").read_text(encoding="utf-8")
+        spec = (ROOT / "native" / "linux" / "dopamine_air.spec").read_text(encoding="utf-8")
         for sym in (
             "FREGetObjectAsUint32",
             "FREGetObjectAsDouble",
@@ -220,6 +220,74 @@ class TestLinuxWineAudioHelper(unittest.TestCase):
                 self.assertTrue((out / "wine-audio" / "dopamine_air.dll.so").is_file())
                 self.assertTrue((out / "wine-audio" / "x86_64-unix" / "dopamine_air.dll.so").is_file())
                 self.assertTrue((out / "wine-audio" / "DopamineBH-Audio.exe.so").is_file())
+
+
+class TestPlatformIsolation(unittest.TestCase):
+    def test_all_platform_backends_reference_existing_native_sources(self) -> None:
+        native_dir = ROOT / "native"
+        for sys_name, mach in (("Darwin", "arm64"), ("Linux", "x86_64"), ("Windows", "AMD64")):
+            plat = platforms.get_platform(sys_name, mach)
+            for src in plat.native_c_sources(native_dir) + plat.native_test_sources(native_dir):
+                self.assertTrue(src.is_file(), f"{plat.name} missing source {src}")
+
+        self.assertTrue((native_dir / "macos" / "audio_helper_macos.c").is_file())
+        self.assertTrue((native_dir / "linux" / "audio_helper_linux_wine.c").is_file())
+        self.assertTrue((native_dir / "linux" / "dopamine_air.spec").is_file())
+
+        # Ensure OS-specific conditionals stay out of native/common/dopamine_ane.c
+        common_ane = (native_dir / "common" / "dopamine_ane.c").read_text(encoding="utf-8")
+        self.assertNotIn("__APPLE__", common_ane)
+        self.assertNotIn("__linux__", common_ane)
+        self.assertNotIn("_WIN32", common_ane)
+
+        common_perf = (native_dir / "common" / "dopamine_perf.c").read_text(encoding="utf-8")
+        self.assertNotIn("__APPLE__", common_perf)
+
+    def test_macos_backend_steam_and_flags(self) -> None:
+        mac = platforms.get_platform("Darwin", "arm64")
+        self.assertEqual(mac.default_renderer, "opengl")
+        self.assertEqual(mac.default_audio_mode, "async-helper")
+        self.assertIn("-arch", mac.link_prefix_flags())
+        self.assertIn("OpenGL", mac.link_flags(Path("/tmp/out")))
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            info = paths.InstallInfo(
+                root_dir=d, resources_dir=d, swf_path=d / "BrawlhallaAir.swf",
+                swf_sha256="0" * 64, swf_size=100, game_version="11.01.17529",
+                platform_kind="macos-app", has_steam_air=True, has_sound_engine=True,
+            )
+            env_online = dopamine.build_launch_env(
+                info, d / "storage", d / "client", dict(dopamine.DEFAULT_CONFIG, offlineMode=False),
+                offline=False, seconds=None, shots=None, log_file=d / "boot.txt", plat=mac,
+            )
+            self.assertEqual(env_online.get("SteamAppId"), "291550")
+            self.assertEqual(env_online.get("SteamGameId"), "291550")
+            self.assertIn(str(d / "client"), env_online.get("DYLD_FALLBACK_LIBRARY_PATH", ""))
+
+            env_offline = dopamine.build_launch_env(
+                info, d / "storage", d / "client", dict(dopamine.DEFAULT_CONFIG, offlineMode=False),
+                offline=True, seconds=None, shots=None, log_file=d / "boot.txt", plat=mac,
+            )
+            self.assertEqual(env_offline.get("BH_PORT_OFFLINE"), "1")
+
+        ane_mac = (ROOT / "native" / "macos" / "ane_macos.c").read_text(encoding="utf-8")
+        self.assertIn("SteamAPI_GetHSteamUser", ane_mac)
+        self.assertIn("SteamAPI_SteamApps_v008", ane_mac)
+
+    def test_linux_and_windows_backends(self) -> None:
+        lin = platforms.get_platform("Linux", "x86_64")
+        self.assertEqual(lin.default_renderer, "opengl")
+        self.assertEqual(lin.default_audio_mode, "async-helper")
+        self.assertIn("-Wl,--export-dynamic", lin.link_flags(Path("/tmp/out")))
+        self.assertIn("-lGL", lin.link_flags(Path("/tmp/out")))
+        self.assertTrue(any("com.valvesoftware.Steam" in str(p) for p in lin.steam_roots()))
+
+        win = platforms.get_platform("Windows", "AMD64")
+        self.assertEqual(win.default_renderer, "dx11")
+        self.assertEqual(win.default_audio_mode, "native")
+        self.assertEqual(win.client_binary_name, "DopamineBH.exe")
+        self.assertEqual(win.heaps_driver, "dx")
 
 
 class TestToolchainDoctor(unittest.TestCase):

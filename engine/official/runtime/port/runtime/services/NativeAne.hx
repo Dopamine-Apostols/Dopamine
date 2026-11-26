@@ -13,6 +13,7 @@ class NativeAne extends ExtensionImpl {
     var handle:Int;
     var id:String;
     var workDir:String;
+    public var fallback:Null<ExtensionImpl> = null;
 
     function new(handle:Int, id:String, workDir:String) {
         super();
@@ -117,8 +118,11 @@ class NativeAne extends ExtensionImpl {
                 throw error;
             }
         if (before != null) Sys.setCwd(before);
-        if (result == null || length < 0) throw new ServiceError(3500,
-            "The extension context does not have a method with the name " + name + ".");
+        if (result == null || length < 0) {
+            if (fallback != null) return fallback.call(name, args);
+            throw new ServiceError(3500,
+                "The extension context does not have a method with the name " + name + ".");
+        }
         var input = new haxe.io.BytesInput(result.toBytes(length));
         var value = read(input);
         for (arg in args) {
