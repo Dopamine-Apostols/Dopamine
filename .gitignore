@@ -41,3 +41,5 @@ __pycache__/
 .pytest_cache/
 .DS_Store
 Thumbs.db
+images/image.png
+/images
