@@ -1,0 +1,213 @@
+use dopamine_launcher_core::{
+    run_launcher,
+    theme::{pill, setting_row, STATUS_OK, TEXT_MUTED},
+    DopamineConfig, PlatformLauncher,
+};
+use eframe::egui::{self, Color32};
+use std::path::PathBuf;
+
+pub struct LinuxLauncher {
+    has_gamemode: bool,
+    has_wine: bool,
+}
+
+impl Default for LinuxLauncher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LinuxLauncher {
+    pub fn new() -> Self {
+        Self {
+            has_gamemode: binary_in_path("gamemoderun"),
+            has_wine: binary_in_path("wine"),
+        }
+    }
+}
+
+fn binary_in_path(name: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path_var).any(|dir| dir.join(name).is_file())
+}
+
+impl PlatformLauncher for LinuxLauncher {
+    fn os_id(&self) -> &'static str {
+        "linux"
+    }
+
+    fn window_title(&self) -> &'static str {
+        "DopamineBH Studio — Linux"
+    }
+
+    fn edition_badge(&self) -> String {
+        format!("LINUX {}", std::env::consts::ARCH.to_uppercase())
+    }
+
+    fn accent_color(&self) -> Color32 {
+        Color32::from_rgb(56, 189, 248)
+    }
+
+    fn default_renderer(&self) -> &'static str {
+        "opengl"
+    }
+
+    fn supported_renderers(&self) -> &'static [(&'static str, &'static str)] {
+        &[("opengl", "OpenGL 4.6 (Native Mesa / DRM)")]
+    }
+
+    fn default_audio_mode(&self) -> &'static str {
+        "async-helper"
+    }
+
+    fn supported_audio_modes(&self) -> &'static [(&'static str, &'static str)] {
+        &[
+            ("async-helper", "Wine64 Wwise Bridge (PipeWire / PulseAudio)"),
+            ("muted", "Muted (Silent Stub)"),
+        ]
+    }
+
+    fn client_binary_name(&self) -> &'static str {
+        "DopamineBH"
+    }
+
+    fn python_command(&self) -> &'static str {
+        "python3"
+    }
+
+    fn steam_game_candidates(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        if let Ok(home) = std::env::var("HOME") {
+            let h = PathBuf::from(home);
+            out.push(h.join(".steam/steam/steamapps/common/Brawlhalla"));
+            out.push(h.join(".local/share/Steam/steamapps/common/Brawlhalla"));
+            out.push(
+                h.join(".var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/Brawlhalla"),
+            );
+        }
+        out
+    }
+
+    fn exclusive_section_title(&self) -> &'static str {
+        "Linux Exclusive"
+    }
+
+    fn exclusive_section_subtitle(&self) -> &'static str {
+        "Wayland/X11 SDL driver, Feral GameMode, and headless Wine64 Wwise audio helper overrides."
+    }
+
+    fn render_exclusive_settings(&mut self, ui: &mut egui::Ui, cfg: &mut DopamineConfig) {
+        setting_row(
+            ui,
+            "SDL Display Server",
+            "Force X11/XWayland if your Wayland compositor has SDL2 OpenGL issues.",
+            |ui| {
+                let selected_label = match cfg.linux.sdl_video_driver.as_str() {
+                    "wayland" => "Wayland",
+                    "x11" => "X11 / XWayland",
+                    _ => "Auto (System Default)",
+                };
+                egui::ComboBox::from_id_salt("linux_sdl_driver")
+                    .selected_text(selected_label)
+                    .show_ui(ui, |ui| {
+                        for (val, lbl) in [
+                            ("auto", "Auto (System Default)"),
+                            ("wayland", "Wayland"),
+                            ("x11", "X11 / XWayland"),
+                        ] {
+                            ui.selectable_value(
+                                &mut cfg.linux.sdl_video_driver,
+                                val.to_string(),
+                                lbl,
+                            );
+                        }
+                    });
+            },
+        );
+        ui.separator();
+
+        setting_row(
+            ui,
+            "Feral GameMode",
+            "Launch through gamemoderun to request CPU performance governor & I/O priority.",
+            |ui| {
+                ui.checkbox(&mut cfg.linux.gamemode, "");
+                if self.has_gamemode {
+                    pill(ui, "INSTALLED", STATUS_OK);
+                } else {
+                    pill(ui, "NOT IN PATH", TEXT_MUTED);
+                }
+            },
+        );
+        ui.separator();
+
+        let wine_active = cfg.audio_mode == "async-helper";
+        ui.add_enabled_ui(wine_active, |ui| {
+            setting_row(
+                ui,
+                "Wine Binary Override",
+                "Optional path for DOPAMINE_WINE (blank auto-detects system wine or Proton).",
+                |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut cfg.linux.wine_binary)
+                            .desired_width(220.0)
+                            .hint_text("auto (wine / Proton)"),
+                    );
+                    if self.has_wine {
+                        pill(ui, "WINE OK", STATUS_OK);
+                    }
+                },
+            );
+            ui.separator();
+
+            setting_row(
+                ui,
+                "Wine Prefix Override",
+                "Optional path for DOPAMINE_WINEPREFIX (blank uses ~/.cache/dopaminebh/wineprefix).",
+                |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut cfg.linux.wine_prefix)
+                            .desired_width(240.0)
+                            .hint_text("~/.cache/dopaminebh/wineprefix"),
+                    );
+                },
+            );
+        });
+    }
+
+    fn sidebar_highlights(&self, cfg: &DopamineConfig) -> Vec<(String, String)> {
+        vec![
+            (
+                "Display".to_string(),
+                cfg.linux.sdl_video_driver.to_uppercase(),
+            ),
+            (
+                "GameMode".to_string(),
+                if cfg.linux.gamemode { "ON" } else { "OFF" }.to_string(),
+            ),
+        ]
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    run_launcher(LinuxLauncher::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linux_launcher_defaults_and_exclusive_modes() {
+        let l = LinuxLauncher::new();
+        assert_eq!(l.os_id(), "linux");
+        assert_eq!(l.default_renderer(), "opengl");
+        assert_eq!(l.default_audio_mode(), "async-helper");
+        assert_eq!(l.client_binary_name(), "DopamineBH");
+        assert!(!l.supported_renderers().iter().any(|(id, _)| *id == "metal" || *id == "dx11"));
+        assert!(l.supported_audio_modes().iter().any(|(id, _)| *id == "async-helper"));
+        assert!(l.supported_audio_modes().iter().any(|(id, _)| *id == "muted"));
+    }
+}

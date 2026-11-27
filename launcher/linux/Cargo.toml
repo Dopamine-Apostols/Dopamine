@@ -1,0 +1,14 @@
+[package]
+name = "dopamine-studio-linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "DopamineBH Studio native launcher for Linux (Wayland/X11, GameMode, Wine64 Wwise audio)"
+
+[[bin]]
+name = "dopamine-studio-linux"
+path = "src/main.rs"
+
+[dependencies]
+dopamine-launcher-core = { path = "../core" }
+eframe.workspace = true

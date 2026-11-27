@@ -1,4 +1,3 @@
-use crate::platform;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,6 +8,60 @@ fn default_perf_overlay() -> String {
 
 fn default_perf_overlay_pos() -> String {
     "top-left".to_string()
+}
+
+fn default_sdl_video_driver() -> String {
+    "auto".to_string()
+}
+
+fn default_gc_thread_priority() -> String {
+    "normal".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LinuxConfig {
+    #[serde(default = "default_sdl_video_driver")]
+    pub sdl_video_driver: String,
+    #[serde(default)]
+    pub gamemode: bool,
+    #[serde(default)]
+    pub wine_binary: String,
+    #[serde(default)]
+    pub wine_prefix: String,
+}
+
+impl Default for LinuxConfig {
+    fn default() -> Self {
+        Self {
+            sdl_video_driver: default_sdl_video_driver(),
+            gamemode: false,
+            wine_binary: String::new(),
+            wine_prefix: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MacosConfig {
+    #[serde(default)]
+    pub metal_hud: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowsConfig {
+    #[serde(default = "default_gc_thread_priority")]
+    pub gc_thread_priority: String,
+}
+
+impl Default for WindowsConfig {
+    fn default() -> Self {
+        Self {
+            gc_thread_priority: default_gc_thread_priority(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -31,12 +84,18 @@ pub struct DopamineConfig {
     pub perf_overlay_pos: String,
     pub offline_mode: bool,
     pub extra_args: Vec<String>,
+    #[serde(default)]
+    pub linux: LinuxConfig,
+    #[serde(default)]
+    pub macos: MacosConfig,
+    #[serde(default)]
+    pub windows: WindowsConfig,
 }
 
-impl Default for DopamineConfig {
-    fn default() -> Self {
+impl DopamineConfig {
+    pub fn for_platform(default_renderer: &str, default_audio_mode: &str) -> Self {
         Self {
-            renderer: platform::default_renderer().to_string(),
+            renderer: default_renderer.to_string(),
             display_mode: "game".to_string(),
             vsync: false,
             fps_cap: 120,
@@ -46,12 +105,36 @@ impl Default for DopamineConfig {
             gc_min_base_mb: 128,
             gc_defer_in_match: true,
             fast_net: true,
-            audio_mode: platform::default_audio_mode().to_string(),
+            audio_mode: default_audio_mode.to_string(),
             perf_overlay: default_perf_overlay(),
             perf_overlay_pos: default_perf_overlay_pos(),
             offline_mode: false,
             extra_args: Vec::new(),
+            linux: LinuxConfig::default(),
+            macos: MacosConfig::default(),
+            windows: WindowsConfig::default(),
         }
+    }
+
+    pub fn clamp_to_supported(
+        &mut self,
+        renderers: &[(&str, &str)],
+        default_renderer: &str,
+        audio_modes: &[(&str, &str)],
+        default_audio_mode: &str,
+    ) {
+        if !renderers.iter().any(|(id, _)| *id == self.renderer) {
+            self.renderer = default_renderer.to_string();
+        }
+        if !audio_modes.iter().any(|(id, _)| *id == self.audio_mode) {
+            self.audio_mode = default_audio_mode.to_string();
+        }
+    }
+}
+
+impl Default for DopamineConfig {
+    fn default() -> Self {
+        Self::for_platform("opengl", "async-helper")
     }
 }
 
@@ -150,12 +233,12 @@ pub fn find_workspace_root() -> PathBuf {
     PathBuf::from(".")
 }
 
-pub fn discover_game_dir() -> Option<PathBuf> {
+pub fn discover_game_dir(platform_candidates: Vec<PathBuf>) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(env_dir) = std::env::var("DOPAMINE_GAME_DIR") {
         candidates.push(PathBuf::from(env_dir));
     }
-    candidates.extend(platform::steam_game_candidates());
+    candidates.extend(platform_candidates);
     for c in candidates {
         if c.join("BrawlhallaAir.swf").is_file() {
             return Some(c);
@@ -168,14 +251,14 @@ pub fn discover_game_dir() -> Option<PathBuf> {
     None
 }
 
-pub fn load_config(root: &Path) -> DopamineConfig {
+pub fn load_config(root: &Path, default_renderer: &str, default_audio_mode: &str) -> DopamineConfig {
     let path = root.join("build").join("dopamine-config.json");
     if let Ok(text) = fs::read_to_string(&path) {
         if let Ok(cfg) = serde_json::from_str::<DopamineConfig>(&text) {
             return cfg;
         }
     }
-    DopamineConfig::default()
+    DopamineConfig::for_platform(default_renderer, default_audio_mode)
 }
 
 pub fn save_config(root: &Path, cfg: &DopamineConfig) -> Result<(), String> {
@@ -246,9 +329,19 @@ pub fn set_mod_enabled(root: &Path, mod_entry: &ModEntry, enable: bool) -> Resul
         }
     }
     if enable {
-        platform::symlink_dir(&mod_entry.path, &link).map_err(|e| e.to_string())?;
+        symlink_dir(&mod_entry.path, &link).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn symlink_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(src, dst)
+}
+
+#[cfg(windows)]
+fn symlink_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::os::windows::fs::symlink_dir(src, dst)
 }
 
 fn count_files(dir: &Path) -> usize {
@@ -271,26 +364,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn config_roundtrip_json() {
-        let cfg = DopamineConfig {
-            fps_cap: 240,
-            gc_min_base_mb: 256,
-            perf_overlay: "full".to_string(),
-            perf_overlay_pos: "top-right".to_string(),
-            extra_args: vec!["-unlockfps".to_string()],
-            ..DopamineConfig::default()
-        };
+    fn config_roundtrip_json_with_os_sections() {
+        let mut cfg = DopamineConfig::for_platform("opengl", "async-helper");
+        cfg.fps_cap = 240;
+        cfg.gc_min_base_mb = 256;
+        cfg.perf_overlay = "full".to_string();
+        cfg.perf_overlay_pos = "top-right".to_string();
+        cfg.extra_args = vec!["-unlockfps".to_string()];
+        cfg.linux.sdl_video_driver = "wayland".to_string();
+        cfg.linux.gamemode = true;
+        cfg.linux.wine_binary = "/usr/bin/wine".to_string();
+        cfg.macos.metal_hud = true;
+        cfg.windows.gc_thread_priority = "above-normal".to_string();
+
         let s = serde_json::to_string(&cfg).expect("serialize");
         let parsed: DopamineConfig = serde_json::from_str(&s).expect("deserialize");
         assert_eq!(cfg, parsed);
     }
 
     #[test]
-    fn legacy_config_without_overlay_uses_defaults() {
+    fn legacy_config_without_overlay_or_os_sections_uses_defaults() {
         let legacy = r#"{"renderer":"opengl","displayMode":"game","vsync":false,"fpsCap":120,"precisionPacer":true,"directPresent":true,"pcoreQos":true,"gcMinBaseMb":128,"gcDeferInMatch":true,"fastNet":true,"audioMode":"async-helper","offlineMode":false,"extraArgs":[]}"#;
         let parsed: DopamineConfig = serde_json::from_str(legacy).expect("parse legacy");
         assert_eq!(parsed.perf_overlay, "off");
         assert_eq!(parsed.perf_overlay_pos, "top-left");
+        assert_eq!(parsed.linux.sdl_video_driver, "auto");
+        assert!(!parsed.linux.gamemode);
+        assert!(!parsed.macos.metal_hud);
+        assert_eq!(parsed.windows.gc_thread_priority, "normal");
+    }
+
+    #[test]
+    fn clamp_to_supported_replaces_foreign_os_backends() {
+        let mut cfg = DopamineConfig::for_platform("metal", "native");
+        cfg.clamp_to_supported(
+            &[("opengl", "OpenGL 4.6")],
+            "opengl",
+            &[("async-helper", "Wine64 Wwise"), ("muted", "Muted")],
+            "async-helper",
+        );
+        assert_eq!(cfg.renderer, "opengl");
+        assert_eq!(cfg.audio_mode, "async-helper");
     }
 
     #[test]

@@ -1,4 +1,3 @@
-use crate::platform;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -17,6 +16,12 @@ pub struct TaskRunner {
     rx: Option<Receiver<TaskEvent>>,
 }
 
+impl Default for TaskRunner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl TaskRunner {
     pub fn new() -> Self {
         Self {
@@ -29,7 +34,13 @@ impl TaskRunner {
         self.rx.is_some()
     }
 
-    pub fn start_python(&mut self, root: PathBuf, label: &str, args: Vec<String>) {
+    pub fn start_python(
+        &mut self,
+        python_cmd: &str,
+        root: PathBuf,
+        label: &str,
+        args: Vec<String>,
+    ) {
         if self.is_busy() {
             return;
         }
@@ -37,10 +48,10 @@ impl TaskRunner {
         self.active_name = Some(label.to_string());
         self.rx = Some(rx);
         let label_owned = label.to_string();
+        let py = python_cmd.to_string();
 
         thread::spawn(move || {
-            let py = platform::python_command();
-            let mut cmd = Command::new(py);
+            let mut cmd = Command::new(&py);
             cmd.arg("-u")
                 .arg(root.join("dopamine.py"))
                 .args(&args)

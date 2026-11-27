@@ -244,6 +244,16 @@ class TestPlatformIsolation(unittest.TestCase):
         self.assertTrue((native_dir / "linux" / "audio_helper_linux_wine.c").is_file())
         self.assertTrue((native_dir / "linux" / "dopamine_air.spec").is_file())
 
+        # Dedicated per-OS Rust launcher crates live under launcher/
+        launcher_dir = ROOT / "launcher"
+        self.assertTrue((launcher_dir / "Cargo.toml").is_file())
+        self.assertTrue((launcher_dir / "core" / "src" / "lib.rs").is_file())
+        for os_name in ("linux", "macos", "windows"):
+            self.assertTrue((launcher_dir / os_name / "Cargo.toml").is_file())
+            self.assertTrue((launcher_dir / os_name / "src" / "main.rs").is_file())
+            plat = platforms.get_platform({"linux": "Linux", "macos": "Darwin", "windows": "Windows"}[os_name], "x86_64")
+            self.assertEqual(plat.launcher_crate_name, f"dopamine-studio-{os_name}")
+
         # Ensure OS-specific conditionals stay out of native/common/dopamine_ane.c
         common_ane = (native_dir / "common" / "dopamine_ane.c").read_text(encoding="utf-8")
         self.assertNotIn("__APPLE__", common_ane)
@@ -275,12 +285,14 @@ class TestPlatformIsolation(unittest.TestCase):
                 platform_kind="macos-app", has_steam_air=True, has_sound_engine=True,
             )
             env_online = dopamine.build_launch_env(
-                info, d / "storage", d / "client", dict(dopamine.DEFAULT_CONFIG, offlineMode=False, renderer="metal"),
+                info, d / "storage", d / "client",
+                dict(dopamine.DEFAULT_CONFIG, offlineMode=False, renderer="metal", macos={"metalHud": True}),
                 offline=False, seconds=None, shots=None, log_file=d / "boot.txt", plat=mac,
             )
             self.assertEqual(env_online.get("SteamAppId"), "291550")
             self.assertEqual(env_online.get("SteamGameId"), "291550")
             self.assertEqual(env_online.get("DOPAMINE_RENDERER"), "metal")
+            self.assertEqual(env_online.get("MTL_HUD_ENABLED"), "1")
             self.assertIn(str(d / "client"), env_online.get("DYLD_FALLBACK_LIBRARY_PATH", ""))
 
             env_offline = dopamine.build_launch_env(
@@ -308,7 +320,44 @@ class TestPlatformIsolation(unittest.TestCase):
         self.assertEqual(win.default_audio_mode, "native")
         self.assertNotIn("dopamine_metal", win.hxml_extra_defines())
         self.assertEqual(win.client_binary_name, "DopamineBH.exe")
+        self.assertEqual(win.launcher_binary_name, "dopamine-studio-windows.exe")
         self.assertEqual(win.heaps_driver, "dx")
+
+        # Verify Linux & Windows OS-exclusive settings flow into launch env
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            info = paths.InstallInfo(
+                root_dir=d, resources_dir=d, swf_path=d / "BrawlhallaAir.swf",
+                swf_sha256="0" * 64, swf_size=100, game_version="11.01.17529",
+                platform_kind="linux-steam", has_steam_air=True, has_sound_engine=True,
+            )
+            lin_cfg = dict(
+                dopamine.DEFAULT_CONFIG,
+                precisionPacer=False,
+                pcoreQos=False,
+                linux={
+                    "sdlVideoDriver": "x11",
+                    "gamemode": False,
+                    "wineBinary": "/opt/wine/bin/wine",
+                    "winePrefix": "/tmp/custom-prefix",
+                },
+            )
+            lin_env = dopamine.build_launch_env(
+                info, d / "storage", d / "client", lin_cfg,
+                offline=True, seconds=None, shots=None, log_file=d / "boot.txt", plat=lin,
+            )
+            self.assertEqual(lin_env.get("SDL_VIDEODRIVER"), "x11")
+            self.assertEqual(lin_env.get("DOPAMINE_WINE"), "/opt/wine/bin/wine")
+            self.assertEqual(lin_env.get("DOPAMINE_WINEPREFIX"), "/tmp/custom-prefix")
+            self.assertEqual(lin_env.get("DOPAMINE_PACING"), "off")
+            self.assertEqual(lin_env.get("DOPAMINE_REALTIME_QOS"), "0")
+
+            win_cfg = dict(dopamine.DEFAULT_CONFIG, windows={"gcThreadPriority": "above-normal"})
+            win_env = dopamine.build_launch_env(
+                info, d / "storage", d / "client", win_cfg,
+                offline=True, seconds=None, shots=None, log_file=d / "boot.txt", plat=win,
+            )
+            self.assertEqual(win_env.get("HL_GC_THREAD_PRIORITY"), "1")
 
 
 class TestToolchainDoctor(unittest.TestCase):
