@@ -12,7 +12,7 @@ Inspired by and built on top of the MIT-licensed tooling from [Saorax/bifrost](h
 - **Direct-Present Fast Path & Zero-Alloc Frame Loop**: Skips redundant fullscreen render-target blit passes when screenshots/flicker checks are inactive, eliminates per-frame `FrameLoop` event/array churn, and reuses `DisplayRenderer` root transform matrices.
 - **Dedicated Non-Blocking UDP Receive Ringbuffer (`native/common/dopamine_perf.c`, `UdpEndpoint.hx`)**: Drains match UDP sockets immediately on a high-priority background thread into a lock-free SPSC ringbuffer with 512 KB kernel buffers, DSCP EF (`IP_TOS=0xB8`), and macOS `NET_SERVICE_TYPE_RV`.
 - **Zero-Rosetta Apple Silicon & Linux Wine Audio Bridge**: Loads Brawlhalla's native `arm64` `SteamAir.framework` in-process via a universal (`arm64` + `x86_64`) `Adobe AIR_64` FRE ABI shim (`native/common/dopamine_fre.c`), while bridging the `x86_64`-only macOS `SoundEngineExtension.framework` (`native/macos/audio_helper_macos.c`) and the Linux Steam depot's Windows `SoundEngineExtension.dll` (`native/linux/audio_helper_linux_wine.c` via headless Winelib Wine64 over loopback TCP -> PipeWire/PulseAudio) with isolated per-OS helpers.
-- **DopamineBH Studio (`app/`)**: Native Rust + `eframe`/`egui` cross-platform desktop launcher (4.7 MB stripped ARM64 binary) with Steam install discovery, one-click native build with live step progress, engine/GC/network/pacer tuning, non-destructive symlink mod overrides, live frame-time telemetry sparklines, and diagnostics.
+- **DopamineBH Studio (`launcher/`)**: Per-OS native Rust + `eframe`/`egui` desktop launchers (`launcher/linux/`, `launcher/macos/`, `launcher/windows/` sharing `launcher/core/`) with tailored per-OS aesthetics, OS-exclusive settings (Linux Wayland/X11 SDL driver, Feral GameMode, Wine/Proton overrides; macOS Apple Metal HUD & P-Core QoS; Windows Win32 1ms timer & GC worker priority), Steam install discovery, one-click native build with live step progress, non-destructive symlink mod overrides, area-chart telemetry, and diagnostics.
 
 - **Official Steam Online Login (`docs/STEAM_ONLINE.md`)**: Reproduces the official `EncryptedAppTicket` from the installed game's 7-file SHA-256 attestation, keeps the manifest in sync automatically during `build`, and verifies the Steam library exports before compiling — one command (`python3 dopamine.py online --ticket`) proves the ticket path on any machine.
 
@@ -66,8 +66,11 @@ DopamineBH/
     toolchain.py         # Portable Haxe/HashLink/Heaps/JRE/FFDec bootstrapper
     tests/test_pipeline.py
   engine/                # MIT-licensed Heaps 2.1.0 Flash layer, runtime services, optimization overlays, name-only symbol maps
-  app/
-    src/platform/        # Per-OS Rust Studio backends (macos.rs, linux.rs, windows.rs)
+  launcher/              # Dedicated per-OS Rust Studio workspace
+    core/                # Shared theme, widgets, config I/O, task runner, and PlatformLauncher trait
+    linux/               # Linux launcher (dopamine-studio-linux): Wayland/X11, GameMode, Wine64 Wwise settings
+    macos/               # macOS launcher (dopamine-studio-macos): Apple Metal HUD, P-Core QoS, Rosetta Wwise settings
+    windows/             # Windows launcher (dopamine-studio-windows): Direct3D 11/12, Win32 1ms timer, GC priority
   THIRD_PARTY_LICENSES.md
 ```
 
@@ -76,7 +79,7 @@ DopamineBH/
 To prevent changes on one OS from breaking another:
 - Put **all OS-specific C code** strictly in `native/macos/`, `native/linux/`, or `native/windows/`. Keep `native/common/` free of OS-specific branches and shared contracts (`dopamine_ane.h`, `dopamine_perf.h`, `dopamine_ipc.h`) stable.
 - Put **all OS-specific compiler/linker flags, helper builds, Steam paths, and launch env vars** strictly in `pipeline/platforms/{macos,linux,windows}.py`.
-- Put **all OS-specific Rust launcher paths and defaults** strictly in `app/src/platform/{macos,linux,windows}.rs`.
+- Put **all OS-specific Rust launcher UI, paths, defaults, and exclusive settings** strictly in `launcher/{macos,linux,windows}/src/main.rs` (keeping `launcher/core/` OS-agnostic).
 - Always run `python3 dopamine.py test` after edits; `TestPlatformIsolation` verifies source presence and backend invariants for all three OSes on every host.
 
 **Copyright / Hygiene Policy**: This repository contains zero decompiled Ubisoft/Blue Mammoth Games source code, game assets, `.swf`, `.swz`, `.bnk`, `.hl`, or compiled binaries. All conversion runs strictly locally on your machine from your own legal Steam installation of Brawlhalla into gitignored `build/`.
@@ -108,8 +111,8 @@ python3 dopamine.py bench --seconds 35 --fps 120
 # 4. Launch the client normally (or pass --offline for isolated saves & blocked network)
 python3 dopamine.py run
 
-# 5. Build and run DopamineBH Studio desktop app
-cd app && cargo build --release && ./target/release/dopamine-studio
+# 5. Build and launch the OS-specific DopamineBH Studio GUI
+python3 dopamine.py launcher
 
 # 6. Run C, Python, and Rust test suites
 python3 dopamine.py test
@@ -118,7 +121,7 @@ python3 dopamine.py test
 ## Disclaimer & Risk Notice
 
 - **Official Server / Anti-Cheat Policy**: DopamineBH replaces the Adobe AIR runtime with a locally built native client. Using any modified or unofficial client on official Ubisoft/Blue Mammoth Games matchmaking servers may violate the Brawlhalla Code of Conduct / Terms of Service and carries account ban risk. Offline training, local benchmarks, and custom/private servers are isolated with `--offline`.
-- **Platform Testing Status**: End-to-end native compilation, C/Python/Rust test suites, and live 120 FPS hardware-GPU execution have been verified on **Linux (`x86_64`, OpenGL 4.6 on Wayland)** and **Apple Silicon macOS (`arm64`, OpenGL 4.1 + out-of-process Wwise helper)**. Windows (`dx11`/`dx12`) code paths are implemented across `native/`, `pipeline/`, and `app/`, and are pending native host verification.
+- **Platform Testing Status**: End-to-end native compilation, C/Python/Rust test suites, and live 120 FPS hardware-GPU execution have been verified on **Linux (`x86_64`, OpenGL 4.6 on Wayland)** and **Apple Silicon macOS (`arm64`, OpenGL 4.1 + out-of-process Wwise helper)**. Windows (`dx11`/`dx12`) code paths are implemented across `native/`, `pipeline/`, and `launcher/`, and are pending native host verification.
 
 ## Credits & Licenses
 

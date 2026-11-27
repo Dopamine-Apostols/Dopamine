@@ -784,12 +784,36 @@ dependencies = [
 ]
 
 [[package]]
-name = "dopamine-studio"
-version = "0.1.0"
+name = "dopamine-launcher-core"
+version = "0.2.0"
 dependencies = [
  "eframe",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "dopamine-studio-linux"
+version = "0.2.0"
+dependencies = [
+ "dopamine-launcher-core",
+ "eframe",
+]
+
+[[package]]
+name = "dopamine-studio-macos"
+version = "0.2.0"
+dependencies = [
+ "dopamine-launcher-core",
+ "eframe",
+]
+
+[[package]]
+name = "dopamine-studio-windows"
+version = "0.2.0"
+dependencies = [
+ "dopamine-launcher-core",
+ "eframe",
 ]
 
 [[package]]

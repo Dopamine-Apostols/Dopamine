@@ -184,6 +184,7 @@ class MacOSPlatform(PlatformBackend):
         env: dict[str, str],
         *,
         offline: bool,
+        cfg: dict | None = None,
     ) -> None:
         if not offline:
             env.setdefault("SteamAppId", STEAM_APP_ID)
@@ -196,3 +197,7 @@ class MacOSPlatform(PlatformBackend):
                 extra_paths.append(str(p))
         cur = env.get("DYLD_FALLBACK_LIBRARY_PATH", "")
         env["DYLD_FALLBACK_LIBRARY_PATH"] = ":".join(extra_paths + ([cur] if cur else []))
+        mcfg = (cfg or {}).get("macos") or {}
+        renderer = str((cfg or {}).get("renderer", self.default_renderer))
+        if mcfg.get("metalHud") and renderer == "metal":
+            env["MTL_HUD_ENABLED"] = "1"

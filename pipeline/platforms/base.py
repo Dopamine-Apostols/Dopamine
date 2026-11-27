@@ -28,6 +28,14 @@ class PlatformBackend(ABC):
         return f"DopamineBH{self.exe_suffix}"
 
     @property
+    def launcher_crate_name(self) -> str:
+        return f"dopamine-studio-{self.name}"
+
+    @property
+    def launcher_binary_name(self) -> str:
+        return f"{self.launcher_crate_name}{self.exe_suffix}"
+
+    @property
     def default_audio_mode(self) -> str:
         return "native"
 
@@ -114,5 +122,11 @@ class PlatformBackend(ABC):
         env: dict[str, str],
         *,
         offline: bool,
+        cfg: dict | None = None,
     ) -> None:
+        del resources_dir, client_dir, env, offline, cfg
         return None
+
+    def wrap_launch_cmd(self, cmd: list[str], cfg: dict | None = None) -> list[str]:
+        del cfg
+        return cmd
