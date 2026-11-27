@@ -14,6 +14,8 @@ Inspired by and built on top of the MIT-licensed tooling from [Saorax/bifrost](h
 - **Zero-Rosetta Apple Silicon & Linux Wine Audio Bridge**: Loads Brawlhalla's native `arm64` `SteamAir.framework` in-process via a universal (`arm64` + `x86_64`) `Adobe AIR_64` FRE ABI shim (`native/common/dopamine_fre.c`), while bridging the `x86_64`-only macOS `SoundEngineExtension.framework` (`native/macos/audio_helper_macos.c`) and the Linux Steam depot's Windows `SoundEngineExtension.dll` (`native/linux/audio_helper_linux_wine.c` via headless Winelib Wine64 over loopback TCP -> PipeWire/PulseAudio) with isolated per-OS helpers.
 - **DopamineBH Studio (`app/`)**: Native Rust + `eframe`/`egui` cross-platform desktop launcher (4.7 MB stripped ARM64 binary) with Steam install discovery, one-click native build with live step progress, engine/GC/network/pacer tuning, non-destructive symlink mod overrides, live frame-time telemetry sparklines, and diagnostics.
 
+- **Official Steam Online Login (`docs/STEAM_ONLINE.md`)**: Reproduces the official `EncryptedAppTicket` from the installed game's 7-file SHA-256 attestation, keeps the manifest in sync automatically during `build`, and verifies the Steam library exports before compiling — one command (`python3 dopamine.py online --ticket`) proves the ticket path on any machine.
+
 ## Measured Performance
 
 ### Linux `x86_64` Native (CachyOS / Arch, AMD Radeon RX 6800 XT, Mesa 26.3.1, Wayland)

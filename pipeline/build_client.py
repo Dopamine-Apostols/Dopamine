@@ -648,6 +648,22 @@ def build_all(
     print(f"  | Found Brawlhalla {info.game_version} ({info.platform_kind}) at {info.resources_dir}", flush=True)
     print(f"  | SWF SHA-256: {info.swf_sha256[:16]}... ({info.swf_size:,} bytes)", flush=True)
 
+    if platforms.current().name == "macos" and info.has_steam_air:
+        from pipeline import steam_attest
+        try:
+            rep = steam_attest.sync_install(info, write=True)
+        except Exception as e:
+            raise BuildError(f"SteamAir attestation failed: {e}")
+        if not rep.get("ok"):
+            raise BuildError(f"SteamAir attestation failed: {rep.get('error')}")
+        if rep["missing"]:
+            raise BuildError(
+                "libsteam_api.dylib is missing exports: " + ", ".join(rep["missing"])
+            )
+        if rep["changed"]:
+            print("  | SteamAir manifest changed: rewrote native/common/dopamine_steam.c", flush=True)
+        print(f"  | SteamAir attestation: {len(rep['manifest'])} files, symbols OK", flush=True)
+
     step(2, "Building patched native HashLink runtime and DopamineBH C helpers")
     toolchain.ensure_haxelib_shim()
     hl_patched, libhl, libhl_libs = ensure_hashlink_libs()
