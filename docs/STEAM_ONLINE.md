@@ -1,28 +1,33 @@
 # Steam Online: automatic attestation in the build workflow
 
-This document explains how the reproduced Steam `EncryptedAppTicket` path is wired into the normal build so that **`python3 dopamine.py build` (and the Studio's “Native Build” button) re-validates the game's attestation manifest automatically**.
+This document explains how the reproduced Steam `EncryptedAppTicket` path is wired into the normal build so that **`python3 dopamine.py build` (and the Studio's “Native Build” button) re-validates the game's attestation manifest automatically** on both **macOS** and **Linux**.
 
 ## What runs automatically
 
-`pipeline/build_client.py::build_all()` now runs a SteamAir attestation step between installation discovery and the native compile:
+`pipeline/build_client.py::build_all()` runs a SteamAir attestation step between installation discovery and the native compile:
 
 ```
 step 1/8: Discovering and validating local Brawlhalla installation
-  | Found Brawlhalla 11.01.17529 (macos-app) at .../Brawlhalla.app/Contents/Resources
-  | SWF SHA-256: 9b92f5b6eed846f6... (1,779,915 bytes)
-  | SteamAir attestation: 7 files, symbols OK        <-- automatic
+  | Found Brawlhalla 11.01.17529 (windows) at ~/.local/share/Steam/steamapps/common/Brawlhalla
+  | SWF SHA-256: 39fcd81cdc85898e... (1,780,678 bytes)
+  | SteamAir attestation (windows): 9 files, symbols OK        <-- automatic
 step 2/8: Building patched native HashLink runtime and DopamineBH C helpers
 ```
 
 The step:
 
-1. Finds `SteamAir.framework` in the installed `Brawlhalla.app/Contents/Resources`.
-2. Extracts the 235-byte XOR table and decodes the 7 file paths.
-3. Compares them with `native/common/dopamine_steam.c` (`DS_FILES`).
-4. If they differ, rewrites `DS_FILES`, `DS_FILE_COUNT`, and `DS_UD_LEN` in place.
-5. Verifies that the installed `libsteam_api.dylib` exports every symbol the client resolves; a missing export fails the build loudly.
+1. Finds `SteamAir.framework` (macOS) or `Windows-x86-64/SteamAir.dll` (Linux/Windows Steam depot).
+2. Extracts the XOR-`0x1C` attestation table and decodes the file list (7 files on macOS, 9 files on Linux/Windows).
+3. Compares it with `native/common/dopamine_steam.c` (`DS_FILES` on macOS, `DS_WIN_FILES` on Linux/Windows).
+4. If it differs, rewrites the array and count macro in place.
+5. Verifies the local Steam client library exports (`libsteam_api.dylib` on macOS, `steamclient.so` on Linux); a missing export fails the build loudly.
 
-It runs only on macOS and only when `info.has_steam_air` is true, so Linux/Windows builds are unchanged.
+Platform framing in `native/common/dopamine_steam.c`:
+
+| Host | Depot | Header | Files | Trailer | Steam IPC library | Default AppID |
+|---|---|---|---|---|---|---|
+| macOS | `Brawlhalla.app` | `e m` (`0x65 0x6d`) | 7 (`DS_FILES`) | `0x00` (234 B) | `libsteam_api.dylib` | `202149` (retry `291550`) |
+| Linux | Windows Steam depot | `e W` (`0x65 0x57`) | 9 (`DS_WIN_FILES`) | `0x00` + `u16be` + 12-hex MAC (314 B) | `steamclient.so` | `291550` |
 
 The implementation lives in `pipeline/steam_attest.py` (`sync_install`, `extract_manifest`, `rewrite_c_manifest`, `check_symbols`).
 
@@ -30,7 +35,7 @@ The implementation lives in `pipeline/steam_attest.py` (`sync_install`, `extract
 
 Requirements:
 
-- Official Brawlhalla installed through Steam (the 7 files must be present and unmodified).
+- Official Brawlhalla installed through Steam (the attested files must be present and unmodified).
 - Steam running and logged in for the optional ticket check (not required for the build itself).
 - This repository.
 
@@ -41,7 +46,7 @@ python3 dopamine.py online --ticket
 python3 dopamine.py build
 ```
 
-`online --ticket` is the one-shot proof that the machine can produce a valid 385-byte ticket. It prints the 234-byte userdata, its SHA-256, the exported-symbol check, and the ticket length.
+`online --ticket` is the one-shot proof that the machine can produce a valid encrypted ticket. It prints the userdata bytes, their SHA-256, the exported-symbol check, and the ticket length.
 
 If the install is not in the default Steam library:
 
@@ -60,7 +65,7 @@ python3 dopamine.py build
 
 Nothing else. The attestation step is part of `build_all`, so the binary is always compiled against the manifest of the currently installed game.
 
-The Studio (`app/`) runs `python3 dopamine.py build` from its “Native Build” button (`app/src/main.rs:317`), so it inherits the same step with no extra wiring.
+The Studio (`launcher/`) runs `python3 dopamine.py build` from its “Native Build” button (`launcher/core/src/app.rs`), so it inherits the same step with no extra wiring.
 
 ## After a game update
 
@@ -74,7 +79,7 @@ Cases:
 |---|---|
 | File contents only (normal patch) | Digests change at runtime; the manifest list is unchanged; nothing is rewritten |
 | File list / order changed | Rewrites `native/common/dopamine_steam.c` and compiles it |
-| `libsteam_api.dylib` changed | Verifies exports; fails with the exact missing symbol |
+| `libsteam_api.dylib` / `steamclient.so` changed | Verifies exports; fails with the exact missing symbol |
 | Attestation framing changed | The build still succeeds, but `online --ticket` / a live login reveals it; see Troubleshooting |
 
 After a rewrite, commit `native/common/dopamine_steam.c` so the next machine starts from the same manifest.
@@ -97,7 +102,7 @@ python3 dopamine.py steam-doctor --ticket
 
 ## CI
 
-The hook needs a real Brawlhalla install. On a macOS runner with the Steam library cached:
+The hook needs a real Brawlhalla install. On a runner with the Steam library cached:
 
 ```yaml
 - name: Build DopamineBH
@@ -117,28 +122,30 @@ For release jobs, run `python3 dopamine.py online --ticket` on a machine with St
 | Variable | Used by | Meaning |
 |---|---|---|
 | `DOPAMINE_GAME_DIR` | `paths.find_installs` | Extra install root to inspect |
-| `DOPAMINE_BH_OFFICIAL_DIR` | `dopamine_steam.c` / `steam_attest` | `Brawlhalla.app/Contents` (or its parent) |
-| `DOPAMINE_BH_STEAM_DYLIB` | `dopamine_steam.c` | Override `libsteam_api.dylib` path |
-| `DOPAMINE_STEAM_APPID` | `dopamine_steam.c` | App context; default `202149`, loud retry to `291550` |
+| `DOPAMINE_BH_OFFICIAL_DIR` | `dopamine_steam.c` / `steam_attest` | `Brawlhalla.app/Contents` (macOS) or `Brawlhalla` root (Linux) |
+| `DOPAMINE_BH_STEAM_DYLIB` | `dopamine_steam.c` | Override `libsteam_api.dylib` (or `steamclient.so`) path |
+| `DOPAMINE_BH_STEAM_SO` | `dopamine_steam.c` / `steam_attest` | Override Linux `steamclient.so` path |
+| `DOPAMINE_STEAM_APPID` | `dopamine_steam.c` | App context; default `291550` (Linux), `202149` retry `291550` (macOS) |
+| `DOPAMINE_STEAM_MAC` | `dopamine_steam.c` / `steam_attest` | Override 12-hex NIC MAC on Linux (diagnostic) |
 | `DOPAMINE_STEAM_CANONICAL_SHA` | `dopamine_steam.c` | `1` = skip the 4-byte word reversal (diagnostic) |
-| `DOPAMINE_OFFLINE` | `NetGuard.hx` | `1` = keep the offline kill switch; default online |
+| `DOPAMINE_OFFLINE` | `NetGuard.hx` / `dopamine_steam.c` | `1` = keep offline kill switch; set automatically by `--offline` |
 
 ## Troubleshooting
 
-**`SteamAir.framework not found`**
-The install is not the Steam/macOS build, or `--game` points at the wrong directory. Pass the `Brawlhalla` install root (the directory containing `Brawlhalla.app`).
+**`SteamAir binary not found`**
+The install is missing `META-INF/AIR/extensions/SteamAir`, or `--game` points at the wrong directory. Pass the `Brawlhalla` install root.
 
-**`libsteam_api.dylib is missing exports: ...`**
-The shipped library changed. Add the new versioned interface name to `REQUIRED_SYMBOLS` in `pipeline/steam_attest.py` and to the `DS_SYM(...)` list in `native/common/dopamine_steam.c`.
+**`libsteam_api.dylib` / `steamclient.so is missing exports: ...`**
+The shipped library changed. Update `REQUIRED_SYMBOLS` / `REQUIRED_LINUX_SYMBOLS` in `pipeline/steam_attest.py` and the symbol loader in `native/common/dopamine_steam.c`.
 
 **`manifest: MISMATCH`**
-Run `python3 dopamine.py online --write --ticket --build`. The rewrite is deterministic and only touches the three lines/blocks listed above.
+Run `python3 dopamine.py online --write --ticket --build`. The rewrite is deterministic and only touches the manifest array and count macro.
 
 **`ticket: no ticket`**
 Steam is not running, not logged in, or the app context is wrong. Run `python3 dopamine.py online --ticket` directly to see `steam: ...` diagnostics; try `DOPAMINE_STEAM_APPID=291550`.
 
 **Login still says “Incorrect Version, Please Update”**
-The manifest is current but the 234-byte framing is wrong. Compare the printed `userdata` with bytes 29..262 of the official client's `0x0014`. The framing is built in `ds_build_userdata()` in `native/common/dopamine_steam.c`.
+The manifest is current but the userdata framing is wrong. Compare the printed `userdata` with bytes 29..end of the official client's `0x0014` ticket payload. The framing is built in `ds_build_userdata()` in `native/common/dopamine_steam.c`.
 
 ## Design boundary
 

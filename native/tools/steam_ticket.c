@@ -14,7 +14,7 @@
 
 int main(void) {
     char base[4096];
-    char hex[600];
+    char hex[2048];
     const uint8_t *ticket = NULL;
     int len = 0;
 

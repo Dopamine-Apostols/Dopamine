@@ -1,24 +1,22 @@
 """Automate the SteamAir file-attestation manifest for DopamineBH online play.
 
-One command does what the manual M1/M3 work did:
-  * locate the official Brawlhalla install,
-  * re-extract the 7-file list from the installed SteamAir.framework,
-  * compare it with native/common/dopamine_steam.c and optionally rewrite it,
-  * check the official libsteam_api.dylib exports,
-  * build and run the standalone ticket tool.
+Supports both:
+  * macOS SteamAir.framework (7 files, 'em' header, libsteam_api.dylib)
+  * Windows/Linux Steam depot SteamAir.dll (9 files, 'eW' header + MAC, steamclient.so)
 
 Run:  python3 dopamine.py steam-doctor [--write] [--ticket] [--build]
 """
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import struct
 import subprocess
 import sys
 from pathlib import Path
 
-from . import paths
+from . import paths, platforms
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -42,39 +40,78 @@ REQUIRED_SYMBOLS = [
     "SteamAPI_ISteamApps_GetCurrentGameLanguage",
 ]
 
+REQUIRED_LINUX_SYMBOLS = [
+    "CreateInterface",
+    "Steam_CreateSteamPipe",
+    "Steam_BReleaseSteamPipe",
+    "Steam_ConnectToGlobalUser",
+    "Steam_ReleaseUser",
+    "Steam_BGetCallback",
+    "Steam_FreeLastCallback",
+    "Steam_GetAPICallResult",
+]
+
+_VM_OUIS = {
+    (0x00, 0x50, 0x56), (0x00, 0x05, 0x69), (0x00, 0x0C, 0x29),
+    (0x00, 0x1C, 0x14), (0x00, 0x03, 0xFF), (0x00, 0x0F, 0x4B),
+    (0x00, 0x16, 0x3E),
+}
+
 C_MANIFEST = ROOT / "native" / "common" / "dopamine_steam.c"
 
 
-# ---------------------------------------------------------------- framework
+# ---------------------------------------------------------------- binary locators
 
 def find_framework(resources_dir: Path) -> Path | None:
-    """Return the SteamAir Mach-O binary inside the installed framework."""
+    """Return the SteamAir Mach-O binary or Windows SteamAir.dll inside the install."""
+    bin_path, _ = find_steam_binary(resources_dir)
+    return bin_path
+
+
+def find_steam_binary(resources_dir: Path) -> tuple[Path | None, str]:
     base = resources_dir / "META-INF" / "AIR" / "extensions" / "SteamAir"
     for fw in sorted(base.rglob("SteamAir.framework")):
         binary = fw / "Versions" / "A" / "SteamAir"
         if binary.is_file():
-            return binary
-    return None
+            return binary, "macos"
+    win_dll = base / "META-INF" / "ANE" / "Windows-x86-64" / "SteamAir.dll"
+    if win_dll.is_file():
+        return win_dll, "windows"
+    return None, "macos"
 
 
-def find_lib(resources_dir: Path) -> Path | None:
-    base = resources_dir / "META-INF" / "AIR" / "extensions" / "SteamAir" / "META-INF" / "ANE" / "MacOS-x86-64"
-    for cand in (
-        base / "libsteam_api.dylib",
-        base / "SteamAir.framework" / "Versions" / "A" / "libsteam_api.dylib",
-    ):
-        if cand.is_file():
-            return cand
-    return None
-
-
-def _decode(blob: bytes, start: int) -> str | None:
-    try:
-        text = bytes(c ^ XOR_KEY for c in blob[start:start + 512]).decode("ascii")
-    except UnicodeDecodeError:
+def find_lib(resources_dir: Path, kind: str | None = None) -> Path | None:
+    if kind is None:
+        _, kind = find_steam_binary(resources_dir)
+    if kind == "macos":
+        base = resources_dir / "META-INF" / "AIR" / "extensions" / "SteamAir" / "META-INF" / "ANE" / "MacOS-x86-64"
+        for cand in (
+            base / "libsteam_api.dylib",
+            base / "SteamAir.framework" / "Versions" / "A" / "libsteam_api.dylib",
+        ):
+            if cand.is_file():
+                return cand
         return None
-    return text
 
+    env_so = os.environ.get("DOPAMINE_BH_STEAM_SO") or os.environ.get("DOPAMINE_BH_STEAM_DYLIB")
+    if env_so and Path(env_so).is_file():
+        return Path(env_so)
+    if platforms.current().name == "linux":
+        home = Path.home()
+        cands = [r / "linux64" / "steamclient.so" for r in platforms.current().steam_roots()]
+        cands += [
+            home / ".local" / "share" / "Steam" / "linux64" / "steamclient.so",
+            home / ".steam" / "sdk64" / "steamclient.so",
+            home / ".steam" / "steam" / "linux64" / "steamclient.so",
+        ]
+        for cand in cands:
+            if cand.is_file():
+                return cand
+    win_lib = resources_dir / "steam_api64.dll"
+    return win_lib if win_lib.is_file() else None
+
+
+# -------------------------------------------------------------- manifest decode
 
 def _parse_records(blob: bytes, start: int) -> list[str] | None:
     i, out = start, []
@@ -99,7 +136,13 @@ def _parse_records(blob: bytes, start: int) -> list[str] | None:
     return None
 
 
-def _score(records: list[str]) -> tuple[int, int, int]:
+def _score(records: list[str], kind: str) -> tuple[int, int, int]:
+    if kind == "windows":
+        return (
+            1 if records and records[0] == "Brawlhalla.exe" else 0,
+            1 if "BrawlhallaAir.swf" in records else 0,
+            len(records),
+        )
     return (
         1 if len(records) == 7 else 0,
         1 if records and records[0] == "MacOS/Brawlhalla" else 0,
@@ -107,21 +150,80 @@ def _score(records: list[str]) -> tuple[int, int, int]:
     )
 
 
-def extract_manifest(framework: Path) -> list[str]:
-    """Decode the 235-byte XOR table, searching for it rather than trusting an offset."""
-    blob = framework.read_bytes()
-    first = b"MacOS/Brawlhalla"
-    needle = b"\x01" + struct.pack(">H", len(first)) + bytes(c ^ XOR_KEY for c in first)
-
+def _extract_pe_stack_tables(blob: bytes) -> list[list[str]]:
+    """Decode x86-64 MSVC stack-immediate movl runs (C7 ...) building the XOR table."""
     candidates: list[list[str]] = []
+    n = len(blob)
+    i = 0
+    while i < n - 8:
+        if blob[i] == 0xC7 and blob[i + 1] in (0x04, 0x44, 0x84, 0x45, 0x85):
+            pos = i
+            chunks: list[bytes] = []
+            while pos < n - 6:
+                b0 = blob[pos]
+                if b0 == 0xC7:
+                    op2 = blob[pos + 1]
+                    if op2 == 0x44 and pos + 8 <= n and blob[pos + 2] == 0x24:
+                        chunks.append(blob[pos + 4:pos + 8]); pos += 8
+                    elif op2 == 0x84 and pos + 11 <= n and blob[pos + 2] == 0x24:
+                        chunks.append(blob[pos + 7:pos + 11]); pos += 11
+                    elif op2 == 0x04 and pos + 7 <= n and blob[pos + 2] == 0x24:
+                        chunks.append(blob[pos + 3:pos + 7]); pos += 7
+                    elif op2 == 0x45 and pos + 7 <= n:
+                        chunks.append(blob[pos + 3:pos + 7]); pos += 7
+                    elif op2 == 0x85 and pos + 10 <= n:
+                        chunks.append(blob[pos + 6:pos + 10]); pos += 10
+                    else:
+                        break
+                elif b0 == 0x66 and pos + 6 <= n and blob[pos + 1] == 0xC7:
+                    op2 = blob[pos + 2]
+                    if op2 == 0x44 and pos + 7 <= n and blob[pos + 3] == 0x24:
+                        chunks.append(blob[pos + 5:pos + 7]); pos += 7
+                    elif op2 == 0x45 and pos + 6 <= n:
+                        chunks.append(blob[pos + 4:pos + 6]); pos += 6
+                    else:
+                        break
+                elif b0 == 0xC6 and pos + 4 <= n:
+                    op2 = blob[pos + 1]
+                    if op2 == 0x44 and pos + 5 <= n and blob[pos + 2] == 0x24:
+                        chunks.append(blob[pos + 4:pos + 5]); pos += 5
+                    elif op2 == 0x45 and pos + 4 <= n:
+                        chunks.append(blob[pos + 3:pos + 4]); pos += 4
+                    else:
+                        break
+                else:
+                    break
+            if len(chunks) >= 6:
+                raw = b"".join(chunks) + b"\x00"
+                rec = _parse_records(raw, 0)
+                if rec:
+                    candidates.append([r.replace("\\", "/") for r in rec])
+            i = max(i + 1, pos)
+        else:
+            i += 1
+    return candidates
+
+
+def extract_manifest(framework: Path) -> list[str]:
+    """Decode the XOR-0x1C attestation table from SteamAir.framework or SteamAir.dll."""
+    blob = framework.read_bytes()
+    is_pe = blob[:2] == b"MZ"
+    kind = "windows" if is_pe else "macos"
+    candidates: list[list[str]] = []
+
+    if is_pe:
+        candidates.extend(_extract_pe_stack_tables(blob))
+
+    first = b"Brawlhalla.exe" if is_pe else b"MacOS/Brawlhalla"
+    needle = b"\x01" + struct.pack(">H", len(first)) + bytes(c ^ XOR_KEY for c in first)
     pos = blob.find(needle)
     while pos >= 0:
         rec = _parse_records(blob, pos)
         if rec:
-            candidates.append(rec)
+            candidates.append([r.replace("\\", "/") for r in rec])
         pos = blob.find(needle, pos + 1)
 
-    if not candidates and MANIFEST_OFFSET + 3 < len(blob):
+    if not candidates and not is_pe and MANIFEST_OFFSET + 3 < len(blob):
         rec = _parse_records(blob, MANIFEST_OFFSET)
         if rec:
             candidates.append(rec)
@@ -137,87 +239,167 @@ def extract_manifest(framework: Path) -> list[str]:
                 s = bytes(c ^ XOR_KEY for c in blob[i + 3:i + 3 + n]).decode("ascii")
             except UnicodeDecodeError:
                 continue
-            if not all(32 <= ord(c) < 127 for c in s) or "/" not in s:
+            if not all(32 <= ord(c) < 127 for c in s) or ("/" not in s and "\\" not in s and not s.endswith(".exe")):
                 continue
             rec = _parse_records(blob, i)
             if rec:
-                candidates.append(rec)
+                candidates.append([r.replace("\\", "/") for r in rec])
 
     if not candidates:
-        raise ValueError("no SteamAir attestation table found in the framework")
-    return max(candidates, key=_score)
+        raise ValueError(f"no SteamAir attestation table found in {framework.name}")
+    return max(candidates, key=lambda r: _score(r, kind))
 
 
 # ------------------------------------------------------------------ hashing
 
 def sha256_word_reversed(path: Path) -> bytes:
-    """Valve stores each 32-bit SHA-256 word little-endian: reverse each 4-byte group."""
+    """Valve/SteamAir stores each 32-bit SHA-256 word little-endian."""
     digest = hashlib.sha256(path.read_bytes()).digest()
     return b"".join(digest[i:i + 4][::-1] for i in range(0, 32, 4))
 
 
-def build_userdata(contents_dir: Path, files: list[str]) -> bytes:
-    ud = bytearray(b"\x65\x6d")
+def detect_linux_mac() -> str:
+    env_mac = os.environ.get("DOPAMINE_STEAM_MAC")
+    if env_mac is not None:
+        return env_mac[:12]
+
+    def read_iface(iface: str) -> str | None:
+        addr = Path("/sys/class/net") / iface / "address"
+        try:
+            parts = addr.read_text(encoding="utf-8").strip().split(":")
+            if len(parts) != 6:
+                return None
+            raw = tuple(int(x, 16) for x in parts)
+        except (OSError, ValueError):
+            return None
+        if not any(raw) or (raw[0] & 3) != 0 or raw[:3] in _VM_OUIS:
+            return None
+        return "".join(f"{b:02x}" for b in raw)
+
+    route = Path("/proc/net/route")
+    if route.is_file():
+        try:
+            for line in route.read_text(encoding="utf-8").splitlines()[1:]:
+                cols = line.split()
+                if len(cols) >= 8 and cols[1] == "00000000" and cols[7] == "00000000" and (int(cols[3], 16) & 1):
+                    mac = read_iface(cols[0])
+                    if mac:
+                        return mac
+        except (OSError, ValueError):
+            pass
+
+    net_dir = Path("/sys/class/net")
+    if net_dir.is_dir():
+        for iface in sorted(p.name for p in net_dir.iterdir()):
+            if iface == "lo":
+                continue
+            mac = read_iface(iface)
+            if mac:
+                return mac
+    return ""
+
+
+def build_userdata(base_dir: Path, files: list[str], kind: str = "macos", mac: str | None = None) -> bytes:
+    header = b"\x65\x57" if kind == "windows" else b"\x65\x6d"
+    ud = bytearray(header)
     for rel in files:
-        target = contents_dir / rel
+        target = base_dir / rel.replace("\\", "/")
         if not target.is_file():
             raise FileNotFoundError(target)
         ud += b"\x01"
         ud += sha256_word_reversed(target)
     ud += b"\x00"
-    if len(ud) != 3 + 33 * len(files):
+    if kind == "windows":
+        mac_str = detect_linux_mac() if mac is None else mac
+        mac_bytes = mac_str.encode("ascii")
+        ud += struct.pack(">H", len(mac_bytes))
+        ud += mac_bytes
+        expected = 3 + 33 * len(files) + 2 + len(mac_bytes)
+    else:
+        expected = 3 + 33 * len(files)
+    if len(ud) != expected:
         raise ValueError(f"unexpected userdata length {len(ud)}")
     return bytes(ud)
 
 
 # ------------------------------------------------------------- C manifest IO
 
-_ARRAY_RE = re.compile(r"(static const char \*DS_FILES\[DS_FILE_COUNT\] = \{)(.*?)(\};)", re.S)
+_MAC_ARRAY_RE = re.compile(r"(static const char \*DS_FILES\[DS_FILE_COUNT\] = \{)(.*?)(\};)", re.S)
+_WIN_ARRAY_RE = re.compile(r"(static const char \*DS_WIN_FILES\[DS_WIN_FILE_COUNT\] = \{)(.*?)(\};)", re.S)
 
 
-def parse_c_manifest(c_path: Path = C_MANIFEST) -> list[str]:
+def _array_re(kind: str) -> re.Pattern[str]:
+    return _WIN_ARRAY_RE if kind == "windows" else _MAC_ARRAY_RE
+
+
+def parse_c_manifest(c_path: Path = C_MANIFEST, kind: str = "macos") -> list[str]:
     text = c_path.read_text(encoding="utf-8")
-    m = _ARRAY_RE.search(text)
+    m = _array_re(kind).search(text)
     if not m:
-        raise ValueError(f"DS_FILES array not found in {c_path}")
+        name = "DS_WIN_FILES" if kind == "windows" else "DS_FILES"
+        raise ValueError(f"{name} array not found in {c_path}")
     return re.findall(r'"((?:[^"\\]|\\.)*)"', m.group(2))
 
 
-def rewrite_c_manifest(files: list[str], c_path: Path = C_MANIFEST) -> bool:
+def rewrite_c_manifest(files: list[str], c_path: Path = C_MANIFEST, kind: str = "macos") -> bool:
     text = c_path.read_text(encoding="utf-8")
-    m = _ARRAY_RE.search(text)
+    m = _array_re(kind).search(text)
     if not m:
-        raise ValueError(f"DS_FILES array not found in {c_path}")
+        name = "DS_WIN_FILES" if kind == "windows" else "DS_FILES"
+        raise ValueError(f"{name} array not found in {c_path}")
     body = "\n" + "".join(f'    "{f}",\n' for f in files)
     text = text[:m.start(2)] + body + text[m.end(2):]
-    text = re.sub(r"#define DS_FILE_COUNT \d+", f"#define DS_FILE_COUNT {len(files)}", text)
-    text = re.sub(r"#define DS_UD_LEN\s+\d+", f"#define DS_UD_LEN     {3 + 33 * len(files)}", text)
+    if kind == "windows":
+        text = re.sub(r"#define DS_WIN_FILE_COUNT \d+", f"#define DS_WIN_FILE_COUNT {len(files)}", text)
+    else:
+        text = re.sub(r"#define DS_FILE_COUNT \d+", f"#define DS_FILE_COUNT {len(files)}", text)
+        text = re.sub(r"#define DS_UD_LEN\s+\d+", f"#define DS_UD_LEN     {3 + 33 * len(files)}", text)
     c_path.write_text(text, encoding="utf-8", newline="\n")
     return True
 
 
 # ------------------------------------------------------------------- checks
 
-def sync_install(info, write: bool = True) -> dict:
-    """Build-time hook: make the C manifest match the installed framework.
+def check_symbols(lib: Path) -> tuple[list[str], list[str]]:
+    if lib.suffix == ".so":
+        out = subprocess.run(["nm", "-D", str(lib)], capture_output=True, text=True, check=False)
+        required = REQUIRED_LINUX_SYMBOLS
+    elif lib.suffix == ".dylib":
+        out = subprocess.run(["nm", "-gU", str(lib)], capture_output=True, text=True, check=False)
+        required = REQUIRED_SYMBOLS
+    else:
+        return [], []
+    exported: set[str] = set()
+    for line in out.stdout.splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        name = parts[-1]
+        if lib.suffix == ".dylib" and name.startswith("_"):
+            name = name[1:]
+        exported.add(name)
+    missing = [s for s in required if s not in exported]
+    return sorted(exported), missing
 
-    Returns a report; raises ValueError when the framework cannot be read.
-    """
-    framework = find_framework(info.resources_dir)
-    if framework is None:
-        return {"ok": False, "error": "SteamAir.framework not found"}
-    manifest = extract_manifest(framework)
-    current = parse_c_manifest()
+
+def sync_install(info, write: bool = True) -> dict:
+    """Build-time hook: make the C manifest match the installed SteamAir binary."""
+    steam_bin, kind = find_steam_binary(info.resources_dir)
+    if steam_bin is None:
+        return {"ok": False, "error": "SteamAir binary not found"}
+    manifest = extract_manifest(steam_bin)
+    current = parse_c_manifest(kind=kind)
     changed = current != manifest
     if changed and write:
-        rewrite_c_manifest(manifest)
-    lib = find_lib(info.resources_dir)
+        rewrite_c_manifest(manifest, kind=kind)
+    lib = find_lib(info.resources_dir, kind=kind)
     missing: list[str] = []
     if lib is not None:
         _, missing = check_symbols(lib)
     return {
         "ok": True,
-        "framework": str(framework),
+        "kind": kind,
+        "framework": str(steam_bin),
         "manifest": manifest,
         "changed": changed,
         "written": changed and write,
@@ -226,26 +408,13 @@ def sync_install(info, write: bool = True) -> dict:
     }
 
 
-def check_symbols(lib: Path) -> tuple[list[str], list[str]]:
-    out = subprocess.run(["nm", "-gU", str(lib)], capture_output=True, text=True, check=False)
-    exported: set[str] = set()
-    for line in out.stdout.splitlines():
-        parts = line.split()
-        if not parts:
-            continue
-        name = parts[-1]
-        if name.startswith("_"):
-            name = name[1:]
-        exported.add(name)
-    missing = [s for s in REQUIRED_SYMBOLS if s not in exported]
-    return sorted(exported), missing
-
-
 def compile_tool(out: Path | None = None) -> Path:
     out = out or (ROOT / "build" / "steam_ticket")
+    out.parent.mkdir(parents=True, exist_ok=True)
     native = ROOT / "native"
+    cc = platforms.current().c_compiler()
     cmd = [
-        "clang", "-O2", "-Wall", "-Wextra",
+        cc, "-O2", "-Wall", "-Wextra",
         f"-I{native / 'common'}",
         str(native / "common" / "dopamine_steam.c"),
         str(native / "tools" / "steam_ticket.c"),
@@ -255,10 +424,8 @@ def compile_tool(out: Path | None = None) -> Path:
     return out
 
 
-def run_tool(tool: Path, contents_dir: Path, seconds: int = 40) -> dict:
-    env = {"DOPAMINE_BH_OFFICIAL_DIR": str(contents_dir)}
-    import os
-    env = {**os.environ, **env}
+def run_tool(tool: Path, base_dir: Path, seconds: int = 40) -> dict:
+    env = {**os.environ, "DOPAMINE_BH_OFFICIAL_DIR": str(base_dir)}
     proc = subprocess.run([str(tool)], capture_output=True, text=True, env=env, timeout=seconds + 20)
     userdata = None
     ticket_len = None
@@ -289,14 +456,14 @@ def doctor(game: Path | None = None, write: bool = False, ticket: bool = False,
     print(f"install : {info.resources_dir}")
     print(f"version : {info.game_version}")
 
-    framework = find_framework(info.resources_dir)
-    if framework is None:
-        print("FAIL: SteamAir.framework not found", file=sys.stderr)
+    steam_bin, kind = find_steam_binary(info.resources_dir)
+    if steam_bin is None:
+        print("FAIL: SteamAir binary not found", file=sys.stderr)
         return 1
-    print(f"framework: {framework}")
+    print(f"binary  : {steam_bin} ({kind})")
 
     try:
-        manifest = extract_manifest(framework)
+        manifest = extract_manifest(steam_bin)
     except ValueError as e:
         print(f"FAIL: {e}", file=sys.stderr)
         return 1
@@ -306,7 +473,7 @@ def doctor(game: Path | None = None, write: bool = False, ticket: bool = False,
         print(f"  {i}. {rel}")
 
     try:
-        current = parse_c_manifest()
+        current = parse_c_manifest(kind=kind)
     except ValueError as e:
         print(f"FAIL: {e}", file=sys.stderr)
         return 1
@@ -318,17 +485,21 @@ def doctor(game: Path | None = None, write: bool = False, ticket: bool = False,
         print("manifest: MISMATCH with native/common/dopamine_steam.c")
         print(f"  C has {len(current)} files, install has {len(manifest)}")
         if write:
-            rewrite_c_manifest(manifest)
+            rewrite_c_manifest(manifest, kind=kind)
             print("manifest: rewrote native/common/dopamine_steam.c (rebuild required)")
         else:
             print("manifest: re-run with --write to update the C source")
             pending = True
 
-    contents = info.resources_dir.parent
-    if not (contents / "MacOS" / "Brawlhalla").is_file():
-        contents = info.root_dir / "Brawlhalla.app" / "Contents"
+    if kind == "macos":
+        base_dir = info.resources_dir.parent
+        if not (base_dir / "MacOS" / "Brawlhalla").is_file():
+            base_dir = info.root_dir / "Brawlhalla.app" / "Contents"
+    else:
+        base_dir = info.resources_dir
+
     try:
-        ud = build_userdata(contents, manifest)
+        ud = build_userdata(base_dir, manifest, kind=kind)
         print(f"userdata: {len(ud)} bytes")
         print(f"userdata_hex: {ud.hex()}")
         print(f"userdata_sha256: {hashlib.sha256(ud).hexdigest()}")
@@ -336,9 +507,10 @@ def doctor(game: Path | None = None, write: bool = False, ticket: bool = False,
         print(f"FAIL: attestation: {e}", file=sys.stderr)
         return 1
 
-    lib = find_lib(info.resources_dir)
+    lib = find_lib(info.resources_dir, kind=kind)
     if lib is None:
-        print("FAIL: libsteam_api.dylib not found", file=sys.stderr)
+        want = "libsteam_api.dylib" if kind == "macos" else "steamclient.so"
+        print(f"FAIL: {want} not found", file=sys.stderr)
         return 1
     _, missing = check_symbols(lib)
     if missing:
@@ -359,14 +531,17 @@ def doctor(game: Path | None = None, write: bool = False, ticket: bool = False,
         print("ticket: building standalone tool...")
         tool = compile_tool()
         print("ticket: requesting...")
-        res = run_tool(tool, contents)
+        res = run_tool(tool, base_dir)
         if not res["ok"] or not res["ticket_len"]:
             print("FAIL: no ticket", file=sys.stderr)
             print(res["stderr"], file=sys.stderr)
             return 1
         print(f"ticket: {res['ticket_len']} bytes")
         if res["userdata"]:
-            print(f"ticket_userdata_sha256: {hashlib.sha256(bytes.fromhex(res['userdata'])).hexdigest()}")
+            c_sha = hashlib.sha256(bytes.fromhex(res["userdata"])).hexdigest()
+            print(f"ticket_userdata_sha256: {c_sha}")
+            if c_sha != hashlib.sha256(ud).hexdigest():
+                print("WARN: C tool userdata differs from Python userdata", file=sys.stderr)
         print("RESULT: online ticket path is ready")
         return 0
 

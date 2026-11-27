@@ -243,7 +243,10 @@ class LinuxPlatform(PlatformBackend):
         offline: bool,
         cfg: dict | None = None,
     ) -> None:
-        del resources_dir, client_dir, offline
+        del resources_dir, client_dir
+        if not offline:
+            env.setdefault("SteamAppId", "291550")
+            env.setdefault("SteamGameId", "291550")
         lcfg = (cfg or {}).get("linux") or {}
         sdl_driver = str(lcfg.get("sdlVideoDriver", "auto")).strip().lower()
         if sdl_driver in ("wayland", "x11"):

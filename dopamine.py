@@ -114,6 +114,7 @@ def build_launch_env(info: paths.InstallInfo, storage: Path, client_dir: Path, c
     effective_offline = bool(offline or cfg.get("offlineMode", False))
     if effective_offline:
         env["BH_PORT_OFFLINE"] = "1"
+        env["DOPAMINE_OFFLINE"] = "1"
     if cfg.get("audioMode") == "muted":
         env["DOPAMINE_MUTE_AUDIO"] = "1"
     helper = client_dir / "dopamine-audio-helper"
