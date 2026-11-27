@@ -70,6 +70,7 @@ class PlatformBackend(ABC):
         return [
             native_dir / "common" / "dopamine_perf.c",
             native_dir / "common" / "dopamine_ane.c",
+            native_dir / "common" / "dopamine_steam.c",
             native_dir / self.name / f"perf_{self.name}.c",
             native_dir / self.name / f"ane_{self.name}.c",
         ]

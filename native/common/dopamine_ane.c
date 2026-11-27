@@ -15,6 +15,7 @@
 #include "bhfre.h"
 #include "dopamine_ipc.h"
 #include "dopamine_ane.h"
+#include "dopamine_steam.h"
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #define STBI_WRITE_NO_STDIO
@@ -566,6 +567,54 @@ HL_PRIM bool ncane_steam_accept(vbyte *id) { (void)id; return false; }
 HL_PRIM bool ncane_steam_close(vbyte *id) { (void)id; return false; }
 HL_PRIM int ncane_steam_state(vbyte *id) { (void)id; return 0; }
 
+/* ---- Steam EncryptedAppTicket (official file-content attestation) ---- */
+HL_PRIM int ncane_steam_ticket_start(void) {
+    return (dopamine_steam_init() && dopamine_steam_request()) ? 1 : 0;
+}
+HL_PRIM void ncane_steam_ticket_pump(void) { dopamine_steam_pump(); }
+HL_PRIM int ncane_steam_ticket_state(void) { return dopamine_steam_state(); }
+HL_PRIM int ncane_steam_ticket_event(void) { return dopamine_steam_take_event(); }
+
+static vbyte *ncane_steam_str(char *buf, int *n) {
+    int len = (int)strlen(buf);
+    if (len <= 0) { *n = 0; return NULL; }
+    vbyte *out = hl_copy_bytes((const vbyte *)buf, len + 1);
+    *n = out ? len : 0;
+    return out;
+}
+
+HL_PRIM vbyte *ncane_steam_ticket_bytes(int *n) {
+    const uint8_t *b = NULL;
+    int len = 0;
+    *n = 0;
+    if (!dopamine_steam_ticket(&b, &len) || len <= 0) return NULL;
+    vbyte *out = hl_alloc_bytes(len);
+    if (!out) return NULL;
+    memcpy(out, b, (size_t)len);
+    *n = len;
+    return out;
+}
+HL_PRIM vbyte *ncane_steam_persona(int *n) {
+    char b[256];
+    dopamine_steam_persona(b, sizeof b);
+    return ncane_steam_str(b, n);
+}
+HL_PRIM vbyte *ncane_steam_persona_id(int *n) {
+    char b[128];
+    dopamine_steam_persona_id(b, sizeof b);
+    return ncane_steam_str(b, n);
+}
+HL_PRIM vbyte *ncane_steam_steam_id(int *n) {
+    char b[64];
+    dopamine_steam_steam_id(b, sizeof b);
+    return ncane_steam_str(b, n);
+}
+HL_PRIM vbyte *ncane_steam_language(int *n) {
+    char b[64];
+    dopamine_steam_language(b, sizeof b);
+    return ncane_steam_str(b, n);
+}
+
 /* ---- HashLink DEFINE_PRIM declarations ---- */
 #undef HL_NAME
 #define HL_NAME(n) bhsound_##n
@@ -632,4 +681,13 @@ DEFINE_PRIM(_BYTES, steam_request, _REF(_I32));
 DEFINE_PRIM(_BOOL, steam_accept, _BYTES);
 DEFINE_PRIM(_BOOL, steam_close, _BYTES);
 DEFINE_PRIM(_I32, steam_state, _BYTES);
+DEFINE_PRIM(_I32, steam_ticket_start, _NO_ARG);
+DEFINE_PRIM(_VOID, steam_ticket_pump, _NO_ARG);
+DEFINE_PRIM(_I32, steam_ticket_state, _NO_ARG);
+DEFINE_PRIM(_I32, steam_ticket_event, _NO_ARG);
+DEFINE_PRIM(_BYTES, steam_ticket_bytes, _REF(_I32));
+DEFINE_PRIM(_BYTES, steam_persona, _REF(_I32));
+DEFINE_PRIM(_BYTES, steam_persona_id, _REF(_I32));
+DEFINE_PRIM(_BYTES, steam_steam_id, _REF(_I32));
+DEFINE_PRIM(_BYTES, steam_language, _REF(_I32));
 #undef HL_NAME

@@ -5,7 +5,7 @@ from pathlib import Path
 
 from .base import PlatformBackend, RunCmdFn
 
-STEAM_APP_ID = "291550"
+STEAM_APP_ID = "202149"
 
 
 def _brew_root() -> str:
