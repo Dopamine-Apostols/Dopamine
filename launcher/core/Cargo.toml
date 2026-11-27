@@ -1,0 +1,11 @@
+[package]
+name = "dopamine-launcher-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared UI shell, visual theme, config, and task runner for DopamineBH Studio OS launchers"
+
+[dependencies]
+eframe.workspace = true
+serde.workspace = true
+serde_json.workspace = true

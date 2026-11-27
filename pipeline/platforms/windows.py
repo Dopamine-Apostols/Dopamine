@@ -97,3 +97,20 @@ class WindowsPlatform(PlatformBackend):
 
     def test_native_flags(self, native_dir: Path) -> list[str]:
         return ["-O2", "-std=c11", f"-I{native_dir / 'common'}", "-lws2_32", "-lwinmm", "-lpsapi"]
+
+    def launch_env_extras(
+        self,
+        resources_dir: Path,
+        client_dir: Path,
+        env: dict[str, str],
+        *,
+        offline: bool,
+        cfg: dict | None = None,
+    ) -> None:
+        del resources_dir, client_dir, offline
+        wcfg = (cfg or {}).get("windows") or {}
+        prio = str(wcfg.get("gcThreadPriority", "normal")).strip().lower()
+        if prio == "above-normal":
+            env["HL_GC_THREAD_PRIORITY"] = "1"
+        elif prio == "below-normal":
+            env["HL_GC_THREAD_PRIORITY"] = "-1"

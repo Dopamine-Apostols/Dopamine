@@ -1,0 +1,14 @@
+[package]
+name = "dopamine-studio-windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "DopamineBH Studio native launcher for Windows (Direct3D 11/12, High-Res Timer, native Wwise)"
+
+[[bin]]
+name = "dopamine-studio-windows"
+path = "src/main.rs"
+
+[dependencies]
+dopamine-launcher-core = { path = "../core" }
+eframe.workspace = true

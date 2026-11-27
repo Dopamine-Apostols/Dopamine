@@ -233,3 +233,32 @@ class LinuxPlatform(PlatformBackend):
             f"-I{native_dir / 'common'}",
             "-lm", "-lpthread", "-ldl",
         ]
+
+    def launch_env_extras(
+        self,
+        resources_dir: Path,
+        client_dir: Path,
+        env: dict[str, str],
+        *,
+        offline: bool,
+        cfg: dict | None = None,
+    ) -> None:
+        del resources_dir, client_dir, offline
+        lcfg = (cfg or {}).get("linux") or {}
+        sdl_driver = str(lcfg.get("sdlVideoDriver", "auto")).strip().lower()
+        if sdl_driver in ("wayland", "x11"):
+            env["SDL_VIDEODRIVER"] = sdl_driver
+        wine_bin = str(lcfg.get("wineBinary", "")).strip()
+        if wine_bin:
+            env["DOPAMINE_WINE"] = wine_bin
+        wine_pfx = str(lcfg.get("winePrefix", "")).strip()
+        if wine_pfx:
+            env["DOPAMINE_WINEPREFIX"] = wine_pfx
+
+    def wrap_launch_cmd(self, cmd: list[str], cfg: dict | None = None) -> list[str]:
+        lcfg = (cfg or {}).get("linux") or {}
+        if lcfg.get("gamemode"):
+            gm = shutil.which("gamemoderun")
+            if gm:
+                return [gm, *cmd]
+        return cmd

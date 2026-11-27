@@ -36,6 +36,18 @@ DEFAULT_CONFIG = {
     "perfOverlayPos": "top-left",
     "offlineMode": False,
     "extraArgs": [],
+    "linux": {
+        "sdlVideoDriver": "auto",
+        "gamemode": False,
+        "wineBinary": "",
+        "winePrefix": "",
+    },
+    "macos": {
+        "metalHud": False,
+    },
+    "windows": {
+        "gcThreadPriority": "normal",
+    },
 }
 
 
@@ -44,11 +56,15 @@ def config_path() -> Path:
 
 
 def load_config() -> dict:
-    cfg = dict(DEFAULT_CONFIG)
+    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
     p = config_path()
     if p.exists():
         try:
-            cfg.update(json.loads(p.read_text(encoding="utf-8")))
+            loaded = json.loads(p.read_text(encoding="utf-8"))
+            for key in ("linux", "macos", "windows"):
+                if isinstance(loaded.get(key), dict):
+                    cfg[key].update(loaded.pop(key))
+            cfg.update(loaded)
         except Exception:
             pass
     return cfg
@@ -83,8 +99,11 @@ def build_launch_env(info: paths.InstallInfo, storage: Path, client_dir: Path, c
     env["BH_PORT_FPS_CAP"] = str(cfg.get("fpsCap", 120))
     env["DOPAMINE_RENDERER"] = str(cfg.get("renderer", backend.default_renderer))
     env["DOPAMINE_PACER"] = "1" if cfg.get("precisionPacer", True) else "0"
+    if not cfg.get("precisionPacer", True):
+        env["DOPAMINE_PACING"] = "off"
     env["DOPAMINE_DIRECT_PRESENT"] = "1" if cfg.get("directPresent", True) else "0"
     env["DOPAMINE_QOS"] = "1" if cfg.get("pcoreQos", True) else "0"
+    env["DOPAMINE_REALTIME_QOS"] = "1" if cfg.get("pcoreQos", True) else "0"
     env["DOPAMINE_GC_DEFER"] = "1" if cfg.get("gcDeferInMatch", True) else "0"
     env["DOPAMINE_FAST_NET"] = "1" if cfg.get("fastNet", True) else "0"
     env["DOPAMINE_OVERLAY"] = str(cfg.get("perfOverlay", "off"))
@@ -117,7 +136,7 @@ def build_launch_env(info: paths.InstallInfo, storage: Path, client_dir: Path, c
     if mods_dir.is_dir():
         env["DOPAMINE_MODS_DIR"] = str(mods_dir)
 
-    backend.launch_env_extras(info.resources_dir, client_dir, env, offline=effective_offline)
+    backend.launch_env_extras(info.resources_dir, client_dir, env, offline=effective_offline, cfg=cfg)
     return env
 
 
@@ -194,6 +213,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         offline=args.offline, seconds=args.seconds, shots=args.shots, log_file=log_file,
     )
     cmd = [str(bin_path)] + list(cfg.get("extraArgs", [])) + (args.extra or [])
+    cmd = platforms.current().wrap_launch_cmd(cmd, cfg)
     print(f"Launching {bin_path.name} ({platform.machine()}) against {info.resources_dir}", flush=True)
     t0 = time.monotonic()
     try:
@@ -264,11 +284,33 @@ def cmd_test(_args: argparse.Namespace) -> int:
     if py_test.exists():
         print("=== Running Python pipeline test suite ===", flush=True)
         rc |= subprocess.call([sys.executable, "-m", "unittest", str(py_test)], cwd=ROOT)
-    # 3. Rust desktop app tests
-    if (ROOT / "app" / "Cargo.toml").exists() and shutil.which("cargo"):
-        print("=== Running Rust desktop app tests ===", flush=True)
-        rc |= subprocess.call(["cargo", "test"], cwd=ROOT / "app")
+    # 3. Rust OS launcher workspace tests (core + linux + macos + windows)
+    if (ROOT / "launcher" / "Cargo.toml").exists() and shutil.which("cargo"):
+        print("=== Running Rust launcher workspace tests ===", flush=True)
+        rc |= subprocess.call(["cargo", "test", "--workspace"], cwd=ROOT / "launcher")
     return 0 if rc == 0 else 1
+
+
+def cmd_launcher(args: argparse.Namespace) -> int:
+    launcher_dir = ROOT / "launcher"
+    if not (launcher_dir / "Cargo.toml").exists():
+        print(f"Launcher workspace not found at {launcher_dir}", file=sys.stderr)
+        return 1
+    plat = platforms.current()
+    crate = plat.launcher_crate_name
+    bin_path = launcher_dir / "target" / "release" / plat.launcher_binary_name
+    if args.rebuild or not bin_path.exists():
+        if not shutil.which("cargo"):
+            print("cargo not found; install Rust to build DopamineBH Studio.", file=sys.stderr)
+            return 1
+        print(f"Building {crate} (release)...", flush=True)
+        rc = subprocess.call(["cargo", "build", "--release", "-p", crate], cwd=launcher_dir)
+        if rc != 0:
+            return rc
+    if args.build_only:
+        print(f"Launcher ready: {bin_path}", flush=True)
+        return 0
+    return subprocess.call([str(bin_path)], cwd=ROOT)
 
 
 def cmd_clean(args: argparse.Namespace) -> int:
@@ -322,6 +364,10 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("test", help="Run C, Python, and Rust test suites")
 
+    p_lch = sub.add_parser("launcher", help="Build and launch the OS-specific DopamineBH Studio GUI")
+    p_lch.add_argument("--build-only", action="store_true", help="Compile launcher binary without opening GUI")
+    p_lch.add_argument("--rebuild", action="store_true", help="Force cargo release rebuild before launching")
+
     p_cln = sub.add_parser("clean", help="Remove local build work artifacts")
     p_cln.add_argument("--all", action="store_true")
 
@@ -333,6 +379,7 @@ def main(argv: list[str] | None = None) -> int:
         "run": cmd_run,
         "bench": cmd_bench,
         "test": cmd_test,
+        "launcher": cmd_launcher,
         "clean": cmd_clean,
     }
     return dispatch[args.cmd](args)
