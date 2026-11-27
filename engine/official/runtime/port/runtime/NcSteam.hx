@@ -100,6 +100,54 @@ class NcSteam {
     }
 }
 
+class NcSteamAir {
+    static function str(b:hl.Bytes, length:Int):String {
+        return (b == null || length <= 0) ? "" : b.toBytes(length).getString(0, length);
+    }
+
+    public static function start():Bool {
+        return Native.steam_ticket_start() == 1;
+    }
+
+    public static function pump():Void {
+        Native.steam_ticket_pump();
+    }
+
+    public static function state():Int {
+        return Native.steam_ticket_state();
+    }
+
+    public static function takeEvent():Int {
+        return Native.steam_ticket_event();
+    }
+
+    public static function ticket():haxe.io.Bytes {
+        var n = 0;
+        var b = Native.steam_ticket_bytes(n);
+        return (b == null || n <= 0) ? null : b.toBytes(n);
+    }
+
+    public static function persona():String {
+        var n = 0;
+        return str(Native.steam_persona(n), n);
+    }
+
+    public static function personaId():String {
+        var n = 0;
+        return str(Native.steam_persona_id(n), n);
+    }
+
+    public static function steamId():String {
+        var n = 0;
+        return str(Native.steam_steam_id(n), n);
+    }
+
+    public static function language():String {
+        var n = 0;
+        return str(Native.steam_language(n), n);
+    }
+}
+
 @:hlNative("ncane")
 private extern class Native {
     static function steam_open():Int;
@@ -115,4 +163,13 @@ private extern class Native {
     static function steam_close(id:hl.Bytes):Bool;
     static function steam_state(id:hl.Bytes):Int;
     static function steam_avatar(id:hl.Bytes, outWidth:hl.Ref<Int>, outHeight:hl.Ref<Int>):hl.Bytes;
+    static function steam_ticket_start():Int;
+    static function steam_ticket_pump():Void;
+    static function steam_ticket_state():Int;
+    static function steam_ticket_event():Int;
+    static function steam_ticket_bytes(outLength:hl.Ref<Int>):hl.Bytes;
+    static function steam_persona(outLength:hl.Ref<Int>):hl.Bytes;
+    static function steam_persona_id(outLength:hl.Ref<Int>):hl.Bytes;
+    static function steam_steam_id(outLength:hl.Ref<Int>):hl.Bytes;
+    static function steam_language(outLength:hl.Ref<Int>):hl.Bytes;
 }

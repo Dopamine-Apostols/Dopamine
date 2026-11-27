@@ -1,6 +1,7 @@
 package port.runtime.services;
 
 import port.runtime.services.Extensions.ExtensionImpl;
+import port.runtime.NcSteam.NcSteamAir;
 
 class BuiltinExtensions {
     public static var refreshRate:() -> Int = () -> 60;
@@ -8,14 +9,7 @@ class BuiltinExtensions {
     public static function registerAll():Void {
         Extensions.register("DesktopExtension", (_) -> new ExtensionImpl()
             .define("DesktopExtension_GetCommandLine", (_) -> commandLine()));
-        Extensions.register("SteamAir", (_) -> {
-            var real = NativeAne.load(Launch.applicationDirectory(), "SteamAir", "ExtInitializer", "ExtFinalizer");
-            if (real != null) {
-                real.fallback = steamAir();
-                return (real : ExtensionImpl);
-            }
-            return steamAir();
-        });
+        Extensions.register("SteamAir", (_) -> steamAir());
         Extensions.register("SoundEngineExtension", (_) -> {
             var real = NativeAne.load(Launch.applicationDirectory(), "SoundEngineExtension",
                 "SoundEngineExtInitializer", "SoundEngineExtFinalizer", false);
@@ -45,28 +39,67 @@ class BuiltinExtensions {
         if (user == null || user == "") user = Sys.getEnv("USER");
         #end
         var impl = new ExtensionImpl();
-        var ticketReady = (_:Array<Dynamic>) -> {
-            Pump.add(() -> {
-                impl.status("1", "1");
-                return false;
-            });
-            (true:Dynamic);
+        var started = false;
+        var fired = false;
+
+        var start = (_:Array<Dynamic>) -> {
+            if (!started) {
+                started = true;
+                if (!NcSteamAir.start()) {
+                    Pump.add(() -> {
+                        if (!fired) {
+                            impl.status("1", "2");
+                            fired = true;
+                        }
+                        return false;
+                    });
+                } else {
+                    Pump.add(() -> {
+                        NcSteamAir.pump();
+                        if (!fired) {
+                            var ev = NcSteamAir.takeEvent();
+                            if (ev != 0) {
+                                impl.status("1", ev == 1 ? "1" : (ev == 3 ? "3" : (ev == 6 ? "6" : "2")));
+                                fired = true;
+                            }
+                        }
+                        return true;
+                    });
+                }
+            }
+            (true : Dynamic);
         };
+
         return impl
-            .define("SteamAir_Init", ticketReady)
+            .define("SteamAir_Init", start)
             .define("SteamAir_RestartAppIfNecessary", no)
             .define("SteamAir_IsSubscribedApp", yes)
-            .define("SteamAir_GetEncryptedAppTicket", (_) -> #if hl (Vector.ofArray(([] : Array<Int>)) : Dynamic) #else null #end)
-            .define("SteamAir_RunCallbacks", none)
-            .define("SteamAir_GetPersonaName", (_) -> (user == null || user == "" ? "Player" : user : Dynamic))
-            .define("SteamAir_GetSteamID", (_) -> ("0" : Dynamic))
+            .define("SteamAir_GetEncryptedAppTicket", (_) -> {
+                var bytes = NcSteamAir.ticket();
+                if (bytes == null || bytes.length == 0) return (Vector.ofArray(([] : Array<Int>)) : Dynamic);
+                var n = bytes.length;
+                var arr:Array<Int> = [];
+                for (i in 0...n) arr.push(bytes.get(i));
+                arr.push(n);
+                (Vector.ofArray(arr) : Dynamic);
+            })
+            .define("SteamAir_RunCallbacks", (_) -> {
+                NcSteamAir.pump();
+                (null : Dynamic);
+            })
+            .define("SteamAir_GetPersonaName", (_) -> {
+                var p = NcSteamAir.persona();
+                if (p == null || p == "") p = (user == null || user == "") ? "Player" : user;
+                (p : Dynamic);
+            })
+            .define("SteamAir_GetSteamID", (_) -> (NcSteamAir.steamId() : Dynamic))
             .define("SteamAir_GetOrderID", (_) -> ("" : Dynamic))
             .define("SteamAir_IsOverlayEnabled", no)
             .define("SteamAir_ActivateGameOverlayToUser", none)
             .define("SteamAir_GetSteamOrder", (_) -> ([] : Array<Dynamic>))
             .define("SteamAir_GetIcon", none)
-            .define("SteamAir_GetPersonaID", (_) -> ("0" : Dynamic))
-            .define("SteamAir_GetLanguage", (_) -> ("english" : Dynamic))
+            .define("SteamAir_GetPersonaID", (_) -> (NcSteamAir.personaId() : Dynamic))
+            .define("SteamAir_GetLanguage", (_) -> (NcSteamAir.language() : Dynamic))
             .define("SteamAir_ActivateGameOverlayToStore", none)
             .define("SteamAir_BIsDLCInstalled", yes)
             .define("SteamAir_TriggerAchievement", none)
@@ -76,7 +109,10 @@ class BuiltinExtensions {
             .define("SteamAir_DevClearAchievements", no)
             .define("SteamAir_IsSteamDeck", no)
             .define("SteamAir_IsSteamInBigPicture", no)
-            .define("SteamAir_RequestNewTicketSilently", ticketReady)
+            .define("SteamAir_RequestNewTicketSilently", (_) -> {
+                NcSteamAir.start();
+                (true : Dynamic);
+            })
             .define("SteamAir_ToggleFloatingKeyboard", none)
             .define("SteamAir_ShowGamepadTextInput", no)
             .define("SteamAir_GetEnteredGamepadTextInput", (_) -> ("" : Dynamic));

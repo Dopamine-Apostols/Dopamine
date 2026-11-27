@@ -114,6 +114,7 @@ def build_launch_env(info: paths.InstallInfo, storage: Path, client_dir: Path, c
     effective_offline = bool(offline or cfg.get("offlineMode", False))
     if effective_offline:
         env["BH_PORT_OFFLINE"] = "1"
+        env["DOPAMINE_OFFLINE"] = "1"
     if cfg.get("audioMode") == "muted":
         env["DOPAMINE_MUTE_AUDIO"] = "1"
     helper = client_dir / "dopamine-audio-helper"
@@ -138,6 +139,11 @@ def build_launch_env(info: paths.InstallInfo, storage: Path, client_dir: Path, c
 
     backend.launch_env_extras(info.resources_dir, client_dir, env, offline=effective_offline, cfg=cfg)
     return env
+
+
+def cmd_steam_doctor(args: argparse.Namespace) -> int:
+    from pipeline import steam_attest
+    return steam_attest.doctor(args.game, write=args.write, ticket=args.ticket, build=args.build)
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
@@ -331,6 +337,17 @@ def main(argv: list[str] | None = None) -> int:
     p_doc = sub.add_parser("doctor", help="Inspect toolchain, game install, and build status")
     p_doc.add_argument("--game", type=Path, default=None)
 
+    for _name, _help in (
+        ("steam-doctor", "Verify/update the SteamAir attestation manifest and produce a real ticket"),
+        ("online", "Alias for steam-doctor"),
+    ):
+        p = sub.add_parser(_name, help=_help)
+        p.add_argument("--game", type=Path, default=None)
+        p.add_argument("--write", action="store_true",
+                       help="rewrite DS_FILES in native/common/dopamine_steam.c when the install changed")
+        p.add_argument("--ticket", action="store_true", help="build and run the standalone ticket tool")
+        p.add_argument("--build", action="store_true", help="rebuild the client after updating the manifest")
+
     sub.add_parser("setup", help="Download portable toolchain into .tools/")
 
     p_bld = sub.add_parser("build", help="Convert local BrawlhallaAir.swf and compile native AOT binary")
@@ -374,6 +391,8 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     dispatch = {
         "doctor": cmd_doctor,
+        "steam-doctor": cmd_steam_doctor,
+        "online": cmd_steam_doctor,
         "setup": cmd_setup,
         "build": cmd_build,
         "run": cmd_run,

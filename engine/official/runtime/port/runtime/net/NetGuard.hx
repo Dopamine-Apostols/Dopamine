@@ -7,7 +7,7 @@ class NetGuard {
 
     public static inline var CONFIG_NAME = "new-client.json";
 
-    public static final offline:Bool = true;
+    public static final offline:Bool = #if sys Sys.getEnv("DOPAMINE_OFFLINE") == "1" #else true #end;
 
     public static function hasEndpoint():Bool {
         return false;

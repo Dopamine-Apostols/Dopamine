@@ -289,8 +289,8 @@ class TestPlatformIsolation(unittest.TestCase):
                 dict(dopamine.DEFAULT_CONFIG, offlineMode=False, renderer="metal", macos={"metalHud": True}),
                 offline=False, seconds=None, shots=None, log_file=d / "boot.txt", plat=mac,
             )
-            self.assertEqual(env_online.get("SteamAppId"), "291550")
-            self.assertEqual(env_online.get("SteamGameId"), "291550")
+            self.assertEqual(env_online.get("SteamAppId"), "202149")
+            self.assertEqual(env_online.get("SteamGameId"), "202149")
             self.assertEqual(env_online.get("DOPAMINE_RENDERER"), "metal")
             self.assertEqual(env_online.get("MTL_HUD_ENABLED"), "1")
             self.assertIn(str(d / "client"), env_online.get("DYLD_FALLBACK_LIBRARY_PATH", ""))
@@ -351,6 +351,15 @@ class TestPlatformIsolation(unittest.TestCase):
             self.assertEqual(lin_env.get("DOPAMINE_WINEPREFIX"), "/tmp/custom-prefix")
             self.assertEqual(lin_env.get("DOPAMINE_PACING"), "off")
             self.assertEqual(lin_env.get("DOPAMINE_REALTIME_QOS"), "0")
+            self.assertEqual(lin_env.get("DOPAMINE_OFFLINE"), "1")
+
+            lin_online = dopamine.build_launch_env(
+                info, d / "storage", d / "client", dict(dopamine.DEFAULT_CONFIG, offlineMode=False),
+                offline=False, seconds=None, shots=None, log_file=d / "boot.txt", plat=lin,
+            )
+            self.assertEqual(lin_online.get("SteamAppId"), "291550")
+            self.assertEqual(lin_online.get("SteamGameId"), "291550")
+            self.assertNotIn("DOPAMINE_OFFLINE", lin_online)
 
             win_cfg = dict(dopamine.DEFAULT_CONFIG, windows={"gcThreadPriority": "above-normal"})
             win_env = dopamine.build_launch_env(
@@ -643,6 +652,65 @@ class GraphicsReadDataTest {
                     text=True,
                 )
                 self.assertEqual(r2.returncode, 0, f"GraphicsReadDataTest failed:\nSTDOUT:\n{r2.stdout}\nSTDERR:\n{r2.stderr}")
+
+
+class TestSteamAttest(unittest.TestCase):
+    def test_pe_stack_manifest_extract_rewrite_and_userdata(self) -> None:
+        import hashlib
+        import struct
+        from pipeline import steam_attest
+
+        files = [
+            "Brawlhalla.exe",
+            "BrawlhallaAir.swf",
+            r"META-INF\AIR\extensions\SteamAir\META-INF\ANE\Windows-x86-64\SteamAir.dll",
+        ]
+        raw = bytearray()
+        for f in files:
+            enc = bytes(c ^ steam_attest.XOR_KEY for c in f.encode("ascii"))
+            raw += b"\x01" + struct.pack(">H", len(enc)) + enc
+        raw += b"\x00"
+        while len(raw) % 4 != 0:
+            raw += b"\x00"
+
+        # Encode as MSVC x86-64 `mov dword ptr [rsp+disp8], imm32` instructions inside a fake PE.
+        pe = bytearray(b"MZ" + b"\x00" * 62)
+        for idx in range(0, len(raw), 4):
+            pe += bytes([0xC7, 0x44, 0x24, (0x40 + idx) & 0xFF]) + raw[idx:idx + 4]
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            dll = d / "SteamAir.dll"
+            dll.write_bytes(bytes(pe))
+            got = steam_attest.extract_manifest(dll)
+            expected = [f.replace("\\", "/") for f in files]
+            self.assertEqual(got, expected)
+
+            # Verify repo C manifest parses both macOS (7) and Windows/Linux (9) tables.
+            self.assertEqual(len(steam_attest.parse_c_manifest(kind="macos")), 7)
+            self.assertEqual(len(steam_attest.parse_c_manifest(kind="windows")), 9)
+
+            # Verify rewrite_c_manifest(kind="windows") preserves DS_FILES intact.
+            c_copy = d / "dopamine_steam.c"
+            c_copy.write_text(steam_attest.C_MANIFEST.read_text(encoding="utf-8"), encoding="utf-8")
+            steam_attest.rewrite_c_manifest(expected, c_path=c_copy, kind="windows")
+            self.assertEqual(steam_attest.parse_c_manifest(c_path=c_copy, kind="windows"), expected)
+            self.assertEqual(len(steam_attest.parse_c_manifest(c_path=c_copy, kind="macos")), 7)
+            self.assertIn("#define DS_WIN_FILE_COUNT 3", c_copy.read_text(encoding="utf-8"))
+
+            # Verify Windows/Linux 'eW' userdata framing + word-reversed SHA-256 + MAC suffix.
+            for rel in expected:
+                p = d / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(rel.encode("utf-8"))
+            ud = steam_attest.build_userdata(d, expected, kind="windows", mac="08bfb81498e1")
+            self.assertEqual(ud[:2], b"eW")
+            self.assertEqual(len(ud), 2 + 3 * 33 + 1 + 2 + 12)
+            self.assertEqual(ud[2], 0x01)
+            h0 = hashlib.sha256(expected[0].encode("utf-8")).digest()
+            rev0 = b"".join(h0[i:i + 4][::-1] for i in range(0, 32, 4))
+            self.assertEqual(ud[3:35], rev0)
+            self.assertEqual(ud[-15:], b"\x00\x00\x0c08bfb81498e1")
 
 
 if __name__ == "__main__":
