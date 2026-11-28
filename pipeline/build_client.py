@@ -400,12 +400,17 @@ def assemble_official_overlay(
     shutil.rmtree(overlay, ignore_errors=True)
     overlay.mkdir(parents=True, exist_ok=True)
 
-    # 1. Copy DopamineBH official runtime (DopaminePerf, DopaminePacer, NcWindow, NativeAne, NcSaves, etc.)
+    # 1. Copy DopamineBH official runtime (DopaminePerf, DopaminePacer, NcWindow, NativeAne, NcSaves, bh/* features)
     off_runtime = ROOT / "engine" / "official" / "runtime"
     for p in sorted(off_runtime.rglob("*.hx")):
-        dst = overlay / p.relative_to(off_runtime)
+        rel = p.relative_to(off_runtime)
+        dst = overlay / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(p, dst)
+        if ref_to_local and rel.parts[0] == "bh":
+            text = p.read_text(encoding="utf-8")
+            dst.write_text(symbol_bridge.translate_ffdec_text(text, ref_to_local), encoding="utf-8")
+        else:
+            shutil.copy2(p, dst)
 
     # 2. Apply ENGINE_PATCHES from engine/tools/nc_layer.py
     sys.path.insert(0, str(ROOT / "engine" / "tools"))

@@ -1,0 +1,165 @@
+package bh.platform;
+
+import bh.platform.net.RemoteInput;
+import flash.display.Sprite;
+import flash.display.Stage;
+import flash.text.TextField;
+
+class DummyDrift {
+    public static inline var KEY:UInt = 115; // F4
+    static inline var TRAINING_MODE:UInt = 32768;
+    static inline var DRIFT_MS:UInt = 600;
+    public static final NAMES:Array<String> = ["Off", "Away", "Toward", "Up", "Down", "Up+Away", "Down+Away", "Random"];
+    static inline var UP:UInt = 1;
+    static inline var DOWN:UInt = 2;
+    static inline var LEFT:UInt = 4;
+    static inline var RIGHT:UInt = 8;
+
+    static var stage:Null<Stage> = null;
+    static var holding = false;
+    static var stunEnd:Int = -1;
+    static var bits:UInt = 0;
+    static var lastY:Float = Math.NaN;
+    static var lastT:UInt = 0;
+    static var still:Int = 0;
+    static var note:Null<Sprite> = null;
+    static var noteUntil:Int = 0;
+
+    public static var lastRelease:String = "";
+    public static var held:UInt = 0;
+    public static var lastBits:UInt = 0;
+
+    public static var mode(get, set):UInt;
+
+    public static function init():Void {
+        Hooks.gameCreated.add(function(main:Dynamic):Void {
+            if (main != null) stage = main.stage;
+        });
+        Hooks.keyDown.add(onKey);
+        Hooks.inputSampling.add(onSampling);
+        Hooks.frameStarting.add(fadeNote);
+        Hooks.matchStarted.add(function():Void {
+            holding = false;
+            held = 0;
+        });
+    }
+
+    static function get_mode():UInt {
+        var v = port.runtime.As3.toUInt(ModSettings.value("dummyDrift"));
+        return v < NAMES.length ? v : 0;
+    }
+
+    static function set_mode(v:UInt):UInt {
+        var next:UInt = v % NAMES.length;
+        ModSettings.setValue("dummyDrift", next);
+        Platform.log("dummy drift " + NAMES[next]);
+        show("Dummy DI and drift: " + NAMES[next] + "  (Ctrl+F4)");
+        return next;
+    }
+
+    static function game():Dynamic {
+        try return ScreenManager.owner catch (_:Dynamic) return null;
+    }
+
+    static function onKey(event:Dynamic):Bool {
+        if (event == null || !event.ctrlKey || event.shiftKey || event.altKey || port.runtime.As3.toUInt(event.keyCode) != KEY) {
+            return false;
+        }
+        var core:Dynamic = game();
+        if (!Platform.matchRunning || core == null || (port.runtime.As3.toUInt(core.mGameState) & TRAINING_MODE) == 0) {
+            return false;
+        }
+        mode = mode + 1;
+        return true;
+    }
+
+    static function bitsFor(m:UInt, attackerX:Float, x:Float):UInt {
+        if (m == 7) {
+            m = 1 + Std.int(Math.random() * 6);
+        }
+        var away:UInt = attackerX <= x ? RIGHT : LEFT;
+        var toward:UInt = away == RIGHT ? LEFT : RIGHT;
+        return switch (m) {
+            case 1: away;
+            case 2: toward;
+            case 3: UP;
+            case 4: DOWN;
+            case 5: UP | away;
+            case 6: DOWN | away;
+            default: 0;
+        };
+    }
+
+    static function onSampling(state:Dynamic, time:UInt):Bool {
+        var m = mode;
+        if (m == 0 && !holding) return false;
+        var core:Dynamic = state.owner;
+        if (core == null || (port.runtime.As3.toUInt(core.mGameState) & TRAINING_MODE) == 0) {
+            return false;
+        }
+        var players:Dynamic = core.mEntities;
+        if (players == null || port.runtime.As3.toInt(players.length) < 2) return false;
+        var dummy:Dynamic = port.runtime.As3.index(players, 1);
+        if (dummy == null || dummy.mPlayerInput != state) return false;
+
+        if (m != 0 && port.runtime.As3.toBool(dummy.mbStunned())) {
+            if (!holding) {
+                var attacker:Dynamic = port.runtime.As3.index(players, 0);
+                holding = true;
+                bits = lastBits = bitsFor(m, port.runtime.As3.toFloat(attacker.get_mPhysPosX()), port.runtime.As3.toFloat(dummy.get_mPhysPosX()));
+                held++;
+            }
+            stunEnd = -1;
+        } else if (!holding) {
+            return false;
+        } else {
+            if (stunEnd < 0) {
+                stunEnd = cast time;
+                lastY = Math.NaN;
+                still = 0;
+            }
+            var y = port.runtime.As3.toFloat(dummy.get_mPhysPosY());
+            if (time != lastT) {
+                still = y == lastY ? still + 1 : 0;
+                lastY = y;
+                lastT = time;
+            }
+            var back = DummyRecovery.wantsBack(dummy);
+            var endU:UInt = cast stunEnd;
+            if (m == 0 || still >= 2 || back || time >= endU + DRIFT_MS || time < endU) {
+                lastRelease = (still >= 2 ? "landed" : (back ? "recovering" : "time")) + " +" + (Std.int(time) - stunEnd) + " ms";
+                holding = false;
+                bits = 0;
+            }
+        }
+        if (RemoteInput.bitsAt(state, time) != bits) {
+            RemoteInput.feed(state, time, bits);
+        }
+        return true;
+    }
+
+    public static function show(text:String, ms:Int = 1800):Void {
+        if (stage == null) return;
+        if (note != null && note.parent != null) {
+            note.parent.removeChild(note);
+        }
+        note = new Sprite();
+        note.mouseEnabled = note.mouseChildren = false;
+        var w:Float = stage.stageWidth;
+        var t:TextField = UiKit.text(note, text, w / 2, stage.stageHeight * 0.22, Math.max(18, Math.round(w / 70)), UiKit.WHITE, UiKit.BOLD, 0, true);
+        note.graphics.beginFill(0, 0.55);
+        note.graphics.drawRect(t.x - 14, t.y - 6, t.width + 28, t.height + 12);
+        note.graphics.endFill();
+        stage.addChild(note);
+        noteUntil = port.runtime.As3.getTimer() + ms;
+    }
+
+    static function fadeNote():Void {
+        if (note != null && port.runtime.As3.getTimer() > noteUntil) {
+            if (note.parent != null) {
+                note.parent.removeChild(note);
+            }
+            note = null;
+        }
+    }
+}

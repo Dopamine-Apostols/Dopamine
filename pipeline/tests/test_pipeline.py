@@ -267,6 +267,25 @@ class TestPlatformIsolation(unittest.TestCase):
         common_perf = (native_dir / "common" / "dopamine_perf.c").read_text(encoding="utf-8")
         self.assertNotIn("__APPLE__", common_perf)
 
+        common_discord = (native_dir / "common" / "dopamine_discord.c").read_text(encoding="utf-8")
+        self.assertNotIn("__APPLE__", common_discord)
+        self.assertNotIn("__linux__", common_discord)
+        self.assertNotIn("_WIN32", common_discord)
+
+        # Verify bh-client ported runtime modules and hook sites are wired
+        bh_root = ROOT / "engine" / "official" / "runtime"
+        for rel in (
+            "bh/platform/DummyDrift.hx",
+            "bh/platform/DummyRecovery.hx",
+            "bh/platform/TrainingMenu.hx",
+            "bh/platform/InputDisplay.hx",
+            "bh/platform/PadDisplay.hx",
+            "bh/platform/PadLooks.hx",
+            "bh/mods/discordpresence/DiscordPresenceMod.hx",
+            "port/runtime/NcPresence.hx",
+        ):
+            self.assertTrue((bh_root / rel).is_file(), f"missing feature module {rel}")
+
     def test_macos_backend_steam_and_flags(self) -> None:
         mac = platforms.get_platform("Darwin", "arm64")
         self.assertEqual(mac.default_renderer, "metal")

@@ -42,8 +42,12 @@ static void test_sleep_ms(unsigned int ms) { usleep(ms * 1000u); }
 #include "../common/bhfre.h"
 #include "../common/dopamine_perf.h"
 #include "../common/dopamine_ipc.h"
+#include "../common/dopamine_discord.h"
 #ifdef __APPLE__
 #include "../macos/metal_driver.h"
+#endif
+#ifndef _WIN32
+#include <sys/un.h>
 #endif
 
 extern FREResult FRENewObjectFromUTF8(uint32_t length, const uint8_t *value, FREObject *object);
@@ -362,12 +366,105 @@ static void test_metal_driver(void) {
 }
 #endif
 
+#ifndef _WIN32
+static int read_all_fd(int fd, void *buf, int len, int timeout_ms) {
+    uint8_t *p = (uint8_t *)buf;
+    int got = 0;
+    uint64_t deadline = dopamine_now_ns() + (uint64_t)timeout_ms * 1000000ULL;
+    while (got < len) {
+        struct pollfd pfd = { fd, POLLIN, 0 };
+        uint64_t now = dopamine_now_ns();
+        int rem = now < deadline ? (int)((deadline - now) / 1000000ULL) + 1 : 0;
+        if (rem <= 0) return 0;
+        int pr = poll(&pfd, 1, rem);
+        if (pr <= 0) return 0;
+        ssize_t n = read(fd, p + got, (size_t)(len - got));
+        if (n <= 0) return 0;
+        got += (int)n;
+    }
+    return 1;
+}
+
+static void test_discord_ipc(void) {
+    char base[128];
+    char sock_path[160];
+    snprintf(base, sizeof(base), "/tmp/dopamine-discord-test-%ld-", (long)getpid());
+    snprintf(sock_path, sizeof(sock_path), "%s0", base);
+    unlink(sock_path);
+
+    int lfd = socket(AF_UNIX, SOCK_STREAM, 0);
+    assert(lfd >= 0);
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", sock_path);
+    assert(bind(lfd, (struct sockaddr *)&addr, sizeof(addr)) == 0);
+    assert(listen(lfd, 1) == 0);
+
+    dopamine_discord_set_pipe_override(base);
+    dopamine_discord_update("828146347348721694", "{\"details\":\"Playing Ranked 1v1\",\"instance\":false}");
+
+    struct pollfd apfd = { lfd, POLLIN, 0 };
+    assert(poll(&apfd, 1, 2000) > 0);
+    int cfd = accept(lfd, NULL, NULL);
+    assert(cfd >= 0);
+
+    /* 1. Read handshake frame (opcode 0) */
+    uint8_t hdr[8];
+    assert(read_all_fd(cfd, hdr, 8, 2000));
+    uint32_t op = (uint32_t)hdr[0] | ((uint32_t)hdr[1] << 8) | ((uint32_t)hdr[2] << 16) | ((uint32_t)hdr[3] << 24);
+    uint32_t plen = (uint32_t)hdr[4] | ((uint32_t)hdr[5] << 8) | ((uint32_t)hdr[6] << 16) | ((uint32_t)hdr[7] << 24);
+    assert(op == 0 && plen > 0 && plen < 256);
+    char body[512];
+    assert(read_all_fd(cfd, body, (int)plen, 2000));
+    body[plen] = '\0';
+    assert(strstr(body, "828146347348721694") != NULL);
+
+    /* Reply READY (opcode 1) */
+    const char *ready = "{\"cmd\":\"DISPATCH\",\"evt\":\"READY\",\"data\":{}}";
+    uint32_t rlen = (uint32_t)strlen(ready);
+    uint8_t rhdr[8] = {1, 0, 0, 0, (uint8_t)(rlen & 0xFF), (uint8_t)((rlen >> 8) & 0xFF), 0, 0};
+    assert(write(cfd, rhdr, 8) == 8);
+    assert(write(cfd, ready, rlen) == (ssize_t)rlen);
+
+    /* 2. Read SET_ACTIVITY frame (opcode 1) */
+    assert(read_all_fd(cfd, hdr, 8, 2000));
+    op = (uint32_t)hdr[0] | ((uint32_t)hdr[1] << 8) | ((uint32_t)hdr[2] << 16) | ((uint32_t)hdr[3] << 24);
+    plen = (uint32_t)hdr[4] | ((uint32_t)hdr[5] << 8) | ((uint32_t)hdr[6] << 16) | ((uint32_t)hdr[7] << 24);
+    assert(op == 1 && plen > 0 && plen < sizeof(body) - 1);
+    assert(read_all_fd(cfd, body, (int)plen, 2000));
+    body[plen] = '\0';
+    assert(strstr(body, "\"cmd\":\"SET_ACTIVITY\"") != NULL);
+    assert(strstr(body, "Playing Ranked 1v1") != NULL);
+    assert(dopamine_discord_is_connected() == 1);
+
+    /* 3. Shutdown must clear activity with null */
+    dopamine_discord_shutdown();
+    assert(read_all_fd(cfd, hdr, 8, 2000));
+    op = (uint32_t)hdr[0] | ((uint32_t)hdr[1] << 8) | ((uint32_t)hdr[2] << 16) | ((uint32_t)hdr[3] << 24);
+    plen = (uint32_t)hdr[4] | ((uint32_t)hdr[5] << 8) | ((uint32_t)hdr[6] << 16) | ((uint32_t)hdr[7] << 24);
+    assert(op == 1 && plen > 0 && plen < sizeof(body) - 1);
+    assert(read_all_fd(cfd, body, (int)plen, 2000));
+    body[plen] = '\0';
+    assert(strstr(body, "\"activity\":null") != NULL);
+
+    close(cfd);
+    close(lfd);
+    unlink(sock_path);
+    dopamine_discord_set_pipe_override(NULL);
+    printf("[PASS] Native Discord IPC handshake, SET_ACTIVITY & shutdown clear\n");
+}
+#endif
+
 int main(int argc, char **argv) {
     test_fre_shim();
     test_ipc_codec();
     test_system_metrics();
     test_frame_pacer_120hz();
     test_udp_ringbuffer();
+#ifndef _WIN32
+    test_discord_ipc();
+#endif
 #ifdef __APPLE__
     test_metal_driver();
 #endif
