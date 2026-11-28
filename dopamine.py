@@ -320,13 +320,27 @@ def cmd_launcher(args: argparse.Namespace) -> int:
 
 
 def cmd_installer(args: argparse.Namespace) -> int:
-    from pipeline import installer_windows
+    plat = platforms.current()
     try:
-        installer_windows.build_windows_installer(
-            ROOT,
-            out_exe=args.out,
-            rebuild_launcher=not args.no_rebuild_launcher,
-        )
+        if plat.name == "linux":
+            from pipeline import installer_linux
+            installer_linux.build_linux_installer(
+                ROOT,
+                out_bin=args.out,
+                rebuild_launcher=not args.no_rebuild_launcher,
+            )
+        elif plat.name == "windows":
+            from pipeline import installer_windows
+            installer_windows.build_windows_installer(
+                ROOT,
+                out_exe=args.out,
+                rebuild_launcher=not args.no_rebuild_launcher,
+            )
+        else:
+            raise RuntimeError(
+                f"Self-contained installer packaging is not implemented for {plat.name} yet "
+                "(supported hosts: Linux, Windows)."
+            )
         return 0
     except Exception as e:
         print(f"INSTALLER BUILD FAILED: {e}", file=sys.stderr)
@@ -407,10 +421,21 @@ def main(argv: list[str] | None = None) -> int:
     p_lch.add_argument("--build-only", action="store_true", help="Compile launcher binary without opening GUI")
     p_lch.add_argument("--rebuild", action="store_true", help="Force cargo release rebuild before launching")
 
-    p_inst = sub.add_parser("installer", help="Build self-contained Windows Setup .exe (dist/DopamineBH-Setup-x64.exe)")
-    p_inst.add_argument("--out", type=Path, default=None, help="Output .exe path (default: dist/DopamineBH-Setup-x64.exe)")
-    p_inst.add_argument("--no-rebuild-launcher", action="store_true",
-                        help="Reuse existing release dopamine-studio-windows.exe instead of rebuilding")
+    p_inst = sub.add_parser(
+        "installer",
+        help="Build self-contained OS installer (Linux: dist/DopamineBH-Setup-linux-x86_64, Windows: dist/DopamineBH-Setup-x64.exe)",
+    )
+    p_inst.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="Output installer path (default: dist/DopamineBH-Setup-linux-x86_64 on Linux, dist/DopamineBH-Setup-x64.exe on Windows)",
+    )
+    p_inst.add_argument(
+        "--no-rebuild-launcher",
+        action="store_true",
+        help="Reuse existing release dopamine-studio binary instead of rebuilding",
+    )
 
     p_cln = sub.add_parser("clean", help="Remove local build work artifacts")
     p_cln.add_argument("--all", action="store_true")
