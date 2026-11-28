@@ -367,6 +367,25 @@ class TestPlatformIsolation(unittest.TestCase):
                 offline=True, seconds=None, shots=None, log_file=d / "boot.txt", plat=win,
             )
             self.assertEqual(win_env.get("HL_GC_THREAD_PRIORITY"), "1")
+            self.assertIn(str(d / "client"), win_env.get("PATH", ""))
+
+            win_online = dopamine.build_launch_env(
+                info, d / "storage", d / "client", dict(dopamine.DEFAULT_CONFIG, offlineMode=False),
+                offline=False, seconds=None, shots=None, log_file=d / "boot.txt", plat=win,
+            )
+            self.assertEqual(win_online.get("SteamAppId"), "291550")
+            self.assertEqual(win_online.get("SteamGameId"), "291550")
+            self.assertNotIn("DOPAMINE_OFFLINE", win_online)
+
+            win_link = win.link_flags(d / "client")
+            self.assertIn("-ld3d11", win_link)
+            self.assertIn("-ldxgi", win_link)
+            self.assertIn("-ld3dcompiler", win_link)
+            self.assertIn("-lsynchronization", win_link)
+            self.assertIn("-municode", win.link_prefix_flags())
+            self.assertEqual(win.hxml_driver_haxelib(), "hldx")
+            drv_names = [p.name for p, _, _ in win.hashlink_driver_sources(Path("/tmp/hl"))]
+            self.assertEqual(drv_names, ["directx.cpp", "gamecontroller.c", "window.c"])
 
 
 class TestToolchainDoctor(unittest.TestCase):
@@ -380,8 +399,17 @@ class TestToolchainDoctor(unittest.TestCase):
 
     def test_hashlink_native_builder_symbol_and_sdl2_flags(self) -> None:
         self.assertTrue(callable(hashlink_patch.build_native_hl_static))
-        flags = hashlink_patch._sdl2_cflags()
-        self.assertTrue(any(f.startswith("-I") for f in flags))
+        plat = platforms.current()
+        if plat.heaps_driver == "sdl":
+            flags = hashlink_patch._sdl2_cflags()
+            self.assertTrue(any(f.startswith("-I") for f in flags))
+        else:
+            drv = plat.hashlink_driver_sources(Path("/tmp/hl"))
+            names = [p.name for p, _, _ in drv]
+            self.assertIn("directx.cpp", names)
+            self.assertIn("window.c", names)
+            self.assertIn("gamecontroller.c", names)
+            self.assertEqual(plat.hxml_driver_haxelib(), "hldx")
 
 
 class TestSpriteAndRenderFixes(unittest.TestCase):
@@ -711,6 +739,59 @@ class TestSteamAttest(unittest.TestCase):
             rev0 = b"".join(h0[i:i + 4][::-1] for i in range(0, 32, 4))
             self.assertEqual(ud[3:35], rev0)
             self.assertEqual(ud[-15:], b"\x00\x00\x0c08bfb81498e1")
+
+    def test_windows_pe_export_parser_and_symlink_fallback(self) -> None:
+        import struct
+        from pipeline import build_client, steam_attest
+
+        # Build a minimal valid PE32+ image with 1 section (.edata) exporting two Steam symbols.
+        names = [b"SteamAPI_InitFlat\x00", b"SteamAPI_Shutdown\x00"]
+        sec_rva = 0x1000
+        sec_raw = 0x200
+        edata = bytearray(0x200)
+        # IMAGE_EXPORT_DIRECTORY (40 bytes at offset 0): NumberOfNames (+24), AddressOfNames (+32)
+        struct.pack_into("<I", edata, 24, len(names))
+        struct.pack_into("<I", edata, 32, sec_rva + 0x40)
+        str_off = 0x60
+        for idx, nm in enumerate(names):
+            struct.pack_into("<I", edata, 0x40 + idx * 4, sec_rva + str_off)
+            edata[str_off:str_off + len(nm)] = nm
+            str_off += len(nm)
+
+        pe = bytearray(sec_raw + len(edata))
+        pe[0:2] = b"MZ"
+        pe_off = 0x80
+        struct.pack_into("<I", pe, 0x3C, pe_off)
+        pe[pe_off:pe_off + 4] = b"PE\x00\x00"
+        # COFF header: Machine=AMD64, NumberOfSections=1, SizeOfOptionalHeader=0xF0
+        struct.pack_into("<HH", pe, pe_off + 4, 0x8664, 1)
+        struct.pack_into("<H", pe, pe_off + 20, 0xF0)
+        opt_off = pe_off + 24
+        struct.pack_into("<H", pe, opt_off, 0x20B)  # PE32+
+        struct.pack_into("<II", pe, opt_off + 112, sec_rva, len(edata))  # Export Directory RVA/Size
+        sec_off = opt_off + 0xF0
+        pe[sec_off:sec_off + 6] = b".edata"
+        struct.pack_into("<IIII", pe, sec_off + 8, len(edata), sec_rva, len(edata), sec_raw)
+        pe[sec_raw:sec_raw + len(edata)] = edata
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            fake_dll = d / "steam_api64.dll"
+            fake_dll.write_bytes(bytes(pe))
+            exports = steam_attest._pe_exports(fake_dll)
+            self.assertIn("SteamAPI_InitFlat", exports)
+            self.assertIn("SteamAPI_Shutdown", exports)
+
+            # Verify _symlink_force works cleanly without admin/Developer Mode (junction or symlink).
+            src_dir = d / "src_dir"
+            src_dir.mkdir()
+            (src_dir / "probe.txt").write_text("ok", encoding="utf-8")
+            dst_link = d / "link_dir"
+            build_client._symlink_force(dst_link, src_dir)
+            self.assertEqual((dst_link / "probe.txt").read_text(encoding="utf-8"), "ok")
+            # Re-linking over an existing junction/symlink must not delete src_dir contents.
+            build_client._symlink_force(dst_link, src_dir)
+            self.assertEqual((src_dir / "probe.txt").read_text(encoding="utf-8"), "ok")
 
 
 if __name__ == "__main__":

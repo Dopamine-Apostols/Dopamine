@@ -1,13 +1,30 @@
 /*
  * DopamineBH Steam EncryptedAppTicket reproduction.
  *
- * The official Mac client's SteamAir ANE attests the 7 files listed below by
- * SHA-256 and passes the resulting 234-byte blob to
- * ISteamUser::RequestEncryptedAppTicket.  We do the same against the official
- * libsteam_api.dylib, so the server sees an identical ticket.
+ * Reproduces the official SteamAir ANE file-attestation userdata and requests
+ * an EncryptedAppTicket directly from Steam on macOS, Linux, and Windows:
+ *   - macOS:   7 files ('em' header, 234 B) via libsteam_api.dylib
+ *   - Linux:   9 files ('eW' header + NIC MAC, 302/314 B) via steamclient.so
+ *   - Windows: 9 files ('eW' header + NIC MAC, 302/314 B) via steam_api64.dll
  */
 #include "dopamine_steam.h"
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <iphlpapi.h>
+#include <io.h>
+#else
+#include <ctype.h>
+#include <dirent.h>
+#include <dlfcn.h>
+#include <time.h>
+#include <unistd.h>
+#endif
+
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,7 +57,7 @@ static const char *DS_FILES[DS_FILE_COUNT] = {
 };
 #endif
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
 static const char *DS_WIN_FILES[DS_WIN_FILE_COUNT] = {
     "Brawlhalla.exe",
     "BrawlhallaAir.swf",
@@ -53,31 +70,6 @@ static const char *DS_WIN_FILES[DS_WIN_FILE_COUNT] = {
     "META-INF/AIR/extensions/SteamAir/META-INF/ANE/Windows-x86-64/SteamAir.dll",
 };
 #endif
-
-#if defined(_WIN32)
-
-int dopamine_steam_find_base(char *out, size_t cap) { (void)out; (void)cap; return 0; }
-int dopamine_steam_init(void) { fprintf(stderr, "steam: unsupported on this platform\n"); return 0; }
-int dopamine_steam_request(void) { return 0; }
-int dopamine_steam_pump(void) { return 0; }
-int dopamine_steam_state(void) { return -1; }
-int dopamine_steam_take_event(void) { return 0; }
-int dopamine_steam_ticket(const uint8_t **bytes, int *len) { (void)bytes; *len = 0; return 0; }
-int dopamine_steam_persona(char *out, size_t cap) { if (cap) out[0] = 0; return 0; }
-int dopamine_steam_persona_id(char *out, size_t cap) { if (cap) out[0] = 0; return 0; }
-int dopamine_steam_steam_id(char *out, size_t cap) { if (cap) out[0] = 0; return 0; }
-int dopamine_steam_language(char *out, size_t cap) { if (cap) out[0] = 0; return 0; }
-int dopamine_steam_userdata(char *hex, size_t cap) { if (cap) hex[0] = 0; return 0; }
-void dopamine_steam_shutdown(void) {}
-
-#else
-
-#include <ctype.h>
-#include <dirent.h>
-#include <dlfcn.h>
-#include <errno.h>
-#include <time.h>
-#include <unistd.h>
 
 /* ------------------------------------------------------------------ SHA-256 */
 
@@ -210,9 +202,13 @@ static char     g_appid[32];
 static uint64_t g_t0;
 
 static uint64_t ds_now_ms(void) {
+#ifdef _WIN32
+    return (uint64_t)GetTickCount64();
+#else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+#endif
 }
 
 static int ds_offline_requested(void) {
@@ -270,7 +266,474 @@ static uint8_t *ds_hash_files(uint8_t *p, const char *const *files, int count) {
     return p;
 }
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
+static int ds_valid_mac(const uint8_t m[6]) {
+    /* Same VM OUI & unicast/global filter as SteamAir.dll (0x180002040). */
+    static const uint8_t vm_ouis[][3] = {
+        {0x00, 0x50, 0x56}, {0x00, 0x05, 0x69}, {0x00, 0x0c, 0x29},
+        {0x00, 0x1c, 0x14}, {0x00, 0x03, 0xff}, {0x00, 0x0f, 0x4b},
+        {0x00, 0x16, 0x3e},
+    };
+    if ((m[0] | m[1] | m[2] | m[3] | m[4] | m[5]) == 0) return 0;
+    if ((m[0] & 3u) != 0) return 0;
+    for (size_t i = 0; i < sizeof(vm_ouis) / sizeof(vm_ouis[0]); i++) {
+        if (m[0] == vm_ouis[i][0] && m[1] == vm_ouis[i][1] && m[2] == vm_ouis[i][2]) return 0;
+    }
+    return 1;
+}
+#endif
+
+#if defined(_WIN32)
+
+/* ----------------------------------------- Windows: steam_api64.dll + 'eW' 9-file */
+
+typedef int32_t  ds_pipe_t;
+typedef int32_t  ds_user_t;
+typedef uint64_t ds_call_t;
+
+typedef struct {
+    ds_user_t m_hSteamUser;
+    int32_t   m_iCallback;
+    uint8_t  *m_pubParam;
+    int32_t   m_cubParam;
+} ds_cb_msg;
+
+typedef struct {
+    int (*init_flat)(char *);
+    uint8_t (*init_safe)(void);
+    uint8_t (*init_legacy)(void);
+    void (*shutdown)(void);
+    void (*run_cb)(void);
+
+    void (*md_init)(void);
+    void (*md_run_frame)(ds_pipe_t);
+    uint8_t (*md_get_cb)(ds_pipe_t, ds_cb_msg *);
+    void (*md_free_cb)(ds_pipe_t);
+    uint8_t (*md_get_call_result)(ds_pipe_t, ds_call_t, void *, int, int, uint8_t *);
+    ds_pipe_t (*get_pipe)(void);
+
+    void *(*user)(void);
+    void *(*apps)(void);
+    void *(*friends)(void);
+
+    ds_call_t (*req_ticket)(void *, void *, int);
+    uint8_t (*get_ticket)(void *, void *, int, uint32_t *);
+    uint64_t (*get_steam_id)(void *);
+    uint64_t (*get_owner)(void *);
+    const char *(*persona)(void *);
+    const char *(*language)(void *);
+
+    int use_manual_dispatch;
+    ds_pipe_t pipe;
+    void *iuser;
+    void *iapps;
+    void *ifriends;
+    ds_call_t call;
+} ds_win_api;
+
+static ds_win_api g_win;
+
+static int ds_is_win_dir(const char *p) {
+    char a[DS_PATH], b[DS_PATH];
+    snprintf(a, sizeof a, "%s/Brawlhalla.exe", p);
+    snprintf(b, sizeof b, "%s/BrawlhallaAir.swf", p);
+    return _access(a, 4) == 0 && _access(b, 4) == 0;
+}
+
+static void ds_setenv_win(const char *name, const char *val, int overwrite) {
+    if (!overwrite && getenv(name) != NULL) return;
+    SetEnvironmentVariableA(name, val);
+    _putenv_s(name, val);
+}
+
+int dopamine_steam_find_base(char *out, size_t cap) {
+    const char *e = getenv("DOPAMINE_BH_OFFICIAL_DIR");
+    if (e && *e) {
+        if (ds_is_win_dir(e)) { snprintf(out, cap, "%s", e); return 1; }
+        return 0;
+    }
+    const char *app = getenv("BH_PORT_APP_DIR");
+    if (app && *app && ds_is_win_dir(app)) {
+        snprintf(out, cap, "%s", app);
+        return 1;
+    }
+    HKEY hkey = NULL;
+    if (RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\Valve\\Steam", 0, KEY_READ, &hkey) == ERROR_SUCCESS) {
+        char spath[DS_PATH] = {0};
+        DWORD sz = (DWORD)sizeof(spath) - 1;
+        DWORD type = 0;
+        if (RegQueryValueExA(hkey, "SteamPath", NULL, &type, (LPBYTE)spath, &sz) == ERROR_SUCCESS &&
+            (type == REG_SZ || type == REG_EXPAND_SZ) && spath[0]) {
+            char t[DS_PATH];
+            snprintf(t, sizeof t, "%s\\steamapps\\common\\Brawlhalla", spath);
+            if (ds_is_win_dir(t)) {
+                RegCloseKey(hkey);
+                snprintf(out, cap, "%s", t);
+                return 1;
+            }
+        }
+        RegCloseKey(hkey);
+    }
+    const char *pf86 = getenv("ProgramFiles(x86)");
+    const char *pf = getenv("ProgramFiles");
+    const char *roots[2] = {
+        (pf86 && *pf86) ? pf86 : "C:\\Program Files (x86)",
+        (pf && *pf) ? pf : "C:\\Program Files",
+    };
+    for (int i = 0; i < 2; i++) {
+        char t[DS_PATH];
+        snprintf(t, sizeof t, "%s\\Steam\\steamapps\\common\\Brawlhalla", roots[i]);
+        if (ds_is_win_dir(t)) { snprintf(out, cap, "%s", t); return 1; }
+    }
+    return 0;
+}
+
+static int ds_find_lib(const char *base, char *out, size_t cap) {
+    const char *e = getenv("DOPAMINE_BH_STEAM_DLL");
+    if (!e || !*e) e = getenv("DOPAMINE_BH_STEAM_SO");
+    if (!e || !*e) e = getenv("DOPAMINE_BH_STEAM_DYLIB");
+    if (e && *e) { snprintf(out, cap, "%s", e); return 1; }
+    if (base && *base) {
+        snprintf(out, cap, "%s\\steam_api64.dll", base);
+        if (_access(out, 4) == 0) return 1;
+        snprintf(out, cap,
+                 "%s\\META-INF\\AIR\\extensions\\SteamAir\\META-INF\\ANE\\Windows-x86-64\\steam_api64.dll",
+                 base);
+        if (_access(out, 4) == 0) return 1;
+    }
+    snprintf(out, cap, "steam_api64.dll");
+    return 1;
+}
+
+static void ds_get_mac(char out[13]) {
+    out[0] = 0;
+    const char *env_mac = getenv("DOPAMINE_STEAM_MAC");
+    if (env_mac) {
+        snprintf(out, 13, "%s", env_mac);
+        return;
+    }
+
+    /* Stage 1 (matches SteamAir.dll 0x180002240): query the active route to 8.8.8.8 via
+     * GetBestInterface + GetIfEntry and accept its 6-byte physical address directly
+     * (without VM OUI filtering, which SteamAir.dll only applies in its fallback scan). */
+    DWORD best_if = 0;
+    if (GetBestInterface(0x08080808u, &best_if) == NO_ERROR) {
+        MIB_IFROW row;
+        memset(&row, 0, sizeof(row));
+        row.dwIndex = best_if;
+        if (GetIfEntry(&row) == NO_ERROR && row.dwPhysAddrLen == 6 &&
+            (row.bPhysAddr[0] | row.bPhysAddr[1] | row.bPhysAddr[2] |
+             row.bPhysAddr[3] | row.bPhysAddr[4] | row.bPhysAddr[5]) != 0) {
+            snprintf(out, 13, "%02x%02x%02x%02x%02x%02x",
+                     row.bPhysAddr[0], row.bPhysAddr[1], row.bPhysAddr[2],
+                     row.bPhysAddr[3], row.bPhysAddr[4], row.bPhysAddr[5]);
+            return;
+        }
+    }
+
+    /* Stage 2 (matches SteamAir.dll 0x180002100): fall back to GetAdaptersAddresses with
+     * the VM OUI / unicast / globally-administered MAC filter. */
+    ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    ULONG buf_len = 16384;
+    IP_ADAPTER_ADDRESSES *addrs = (IP_ADAPTER_ADDRESSES *)malloc(buf_len);
+    if (!addrs) return;
+    ULONG rc = GetAdaptersAddresses(AF_UNSPEC, flags, NULL, addrs, &buf_len);
+    if (rc == ERROR_BUFFER_OVERFLOW) {
+        IP_ADAPTER_ADDRESSES *grown = (IP_ADAPTER_ADDRESSES *)realloc(addrs, buf_len);
+        if (!grown) { free(addrs); return; }
+        addrs = grown;
+        rc = GetAdaptersAddresses(AF_UNSPEC, flags, NULL, addrs, &buf_len);
+    }
+    if (rc != ERROR_SUCCESS) {
+        free(addrs);
+        return;
+    }
+
+    for (int pass = 0; pass < 2 && out[0] == 0; pass++) {
+        for (IP_ADAPTER_ADDRESSES *a = addrs; a != NULL; a = a->Next) {
+            if (a->IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;
+            if (a->PhysicalAddressLength != 6) continue;
+            if (pass == 0 && a->OperStatus != IfOperStatusUp) continue;
+            if (!ds_valid_mac(a->PhysicalAddress)) continue;
+            snprintf(out, 13, "%02x%02x%02x%02x%02x%02x",
+                     a->PhysicalAddress[0], a->PhysicalAddress[1], a->PhysicalAddress[2],
+                     a->PhysicalAddress[3], a->PhysicalAddress[4], a->PhysicalAddress[5]);
+            break;
+        }
+    }
+    free(addrs);
+}
+
+static int ds_build_userdata(void) {
+    char mac[13];
+    ds_get_mac(mac);
+    size_t mlen = strlen(mac);
+    size_t need = 2 + (size_t)DS_WIN_FILE_COUNT * 33 + 1 + 2 + mlen;
+    if (need > DS_UD_MAX) {
+        fprintf(stderr, "steam: userdata size %zu exceeds %d\n", need, DS_UD_MAX);
+        return 0;
+    }
+    uint8_t *p = g_userdata;
+    *p++ = 0x65;
+    *p++ = 0x57;
+    p = ds_hash_files(p, DS_WIN_FILES, DS_WIN_FILE_COUNT);
+    *p++ = 0x00;
+    *p++ = (uint8_t)((mlen >> 8) & 0xffu);
+    *p++ = (uint8_t)(mlen & 0xffu);
+    if (mlen > 0) {
+        memcpy(p, mac, mlen);
+        p += mlen;
+    }
+    g_userdata_len = (int)(p - g_userdata);
+    fprintf(stderr, "steam: mac=%s userdata=%d bytes\n", mlen ? mac : "(none)", g_userdata_len);
+    return 1;
+}
+
+static void ds_persona_id(void) {
+    if (g_win.iapps && g_win.get_owner) {
+        ds_compute_persona_id((unsigned long long)g_win.get_owner(g_win.iapps));
+    }
+}
+
+int dopamine_steam_init(void) {
+    if (g_inited) return 1;
+    if (ds_offline_requested()) return 0;
+    if (!g_base[0] && !dopamine_steam_find_base(g_base, sizeof g_base)) {
+        fprintf(stderr,
+                "steam: no official Brawlhalla install found "
+                "(set DOPAMINE_BH_OFFICIAL_DIR)\n");
+        g_state = -1;
+        return 0;
+    }
+    const char *e_app = getenv("DOPAMINE_STEAM_APPID");
+    snprintf(g_appid, sizeof g_appid, "%s", (e_app && *e_app) ? e_app : DS_APPID_B);
+    ds_setenv_win("SteamAppId", g_appid, 0);
+    ds_setenv_win("SteamGameId", g_appid, 0);
+
+    char lib[DS_PATH];
+    ds_find_lib(g_base, lib, sizeof lib);
+    HMODULE hm = LoadLibraryA(lib);
+    if (!hm) {
+        fprintf(stderr, "steam: LoadLibraryA(%s) failed: Win32 error %lu\n",
+                lib, (unsigned long)GetLastError());
+        g_state = -1;
+        return 0;
+    }
+    g_lib = (void *)hm;
+    memset(&g_win, 0, sizeof g_win);
+
+#define DS_WOPT(field, name)                                                       \
+    do {                                                                           \
+        void *sym_ = (void *)GetProcAddress(hm, name);                             \
+        if (sym_) memcpy(&g_win.field, &sym_, sizeof sym_);                        \
+    } while (0)
+#define DS_WREQ(field, name)                                                       \
+    do {                                                                           \
+        void *sym_ = (void *)GetProcAddress(hm, name);                             \
+        if (!sym_) {                                                               \
+            fprintf(stderr, "steam: missing symbol %s in %s\n", name, lib);        \
+            dopamine_steam_shutdown();                                             \
+            g_state = -1;                                                          \
+            return 0;                                                              \
+        }                                                                          \
+        memcpy(&g_win.field, &sym_, sizeof sym_);                                  \
+    } while (0)
+
+    DS_WOPT(init_flat, "SteamAPI_InitFlat");
+    DS_WOPT(init_safe, "SteamAPI_InitSafe");
+    DS_WOPT(init_legacy, "SteamAPI_Init");
+    DS_WREQ(shutdown, "SteamAPI_Shutdown");
+    DS_WOPT(run_cb, "SteamAPI_RunCallbacks");
+
+    DS_WOPT(md_init, "SteamAPI_ManualDispatch_Init");
+    DS_WOPT(md_run_frame, "SteamAPI_ManualDispatch_RunFrame");
+    DS_WOPT(md_get_cb, "SteamAPI_ManualDispatch_GetNextCallback");
+    DS_WOPT(md_free_cb, "SteamAPI_ManualDispatch_FreeLastCallback");
+    DS_WOPT(md_get_call_result, "SteamAPI_ManualDispatch_GetAPICallResult");
+    DS_WOPT(get_pipe, "SteamAPI_GetHSteamPipe");
+
+    DS_WOPT(user, "SteamAPI_SteamUser_v023");
+    if (!g_win.user) DS_WOPT(user, "SteamAPI_SteamUser_v021");
+    DS_WREQ(apps, "SteamAPI_SteamApps_v008");
+    DS_WREQ(friends, "SteamAPI_SteamFriends_v017");
+    DS_WREQ(req_ticket, "SteamAPI_ISteamUser_RequestEncryptedAppTicket");
+    DS_WREQ(get_ticket, "SteamAPI_ISteamUser_GetEncryptedAppTicket");
+    DS_WREQ(get_steam_id, "SteamAPI_ISteamUser_GetSteamID");
+    DS_WREQ(get_owner, "SteamAPI_ISteamApps_GetAppOwner");
+    DS_WREQ(persona, "SteamAPI_ISteamFriends_GetPersonaName");
+    DS_WREQ(language, "SteamAPI_ISteamApps_GetCurrentGameLanguage");
+#undef DS_WOPT
+#undef DS_WREQ
+
+    if (!g_win.user || (!g_win.init_flat && !g_win.init_safe && !g_win.init_legacy)) {
+        fprintf(stderr, "steam: missing required init/user symbols in %s\n", lib);
+        dopamine_steam_shutdown();
+        g_state = -1;
+        return 0;
+    }
+
+    int init_ok = 0;
+    if (g_win.init_flat) {
+        char err_msg[1024] = {0};
+        int res = g_win.init_flat(err_msg);
+        if (res == 0) {
+            init_ok = 1;
+        } else {
+            fprintf(stderr, "steam: SteamAPI_InitFlat failed (%d): %s\n", res, err_msg);
+        }
+    } else if (g_win.init_safe) {
+        init_ok = g_win.init_safe() != 0;
+    } else if (g_win.init_legacy) {
+        init_ok = g_win.init_legacy() != 0;
+    }
+    if (!init_ok) {
+        fprintf(stderr, "steam: Steam API init failed (is Steam running and logged in?)\n");
+        dopamine_steam_shutdown();
+        g_state = -1;
+        return 0;
+    }
+
+    if (g_win.md_init && g_win.md_run_frame && g_win.md_get_cb &&
+        g_win.md_free_cb && g_win.md_get_call_result && g_win.get_pipe) {
+        g_win.md_init();
+        g_win.pipe = g_win.get_pipe();
+        g_win.use_manual_dispatch = (g_win.pipe != 0);
+    }
+
+    g_win.iuser = g_win.user();
+    g_win.iapps = g_win.apps();
+    g_win.ifriends = g_win.friends();
+    if (!g_win.iuser || !g_win.iapps || !g_win.ifriends) {
+        fprintf(stderr, "steam: failed to acquire Steam interfaces\n");
+        dopamine_steam_shutdown();
+        g_state = -1;
+        return 0;
+    }
+
+    if (!ds_build_userdata()) {
+        dopamine_steam_shutdown();
+        g_state = -1;
+        return 0;
+    }
+    ds_persona_id();
+    g_inited = 1;
+    fprintf(stderr, "steam: base=%s appid=%s lib=%s manual_dispatch=%d\n",
+            g_base, g_appid, lib, g_win.use_manual_dispatch);
+    return 1;
+}
+
+int dopamine_steam_request(void) {
+    if (!g_inited) return 0;
+    if (g_state == 2) return 1;
+    if (g_state == 1) return 1;
+    g_win.call = g_win.req_ticket(g_win.iuser, g_userdata, g_userdata_len);
+    if (!g_win.call) {
+        fprintf(stderr, "steam: RequestEncryptedAppTicket returned 0\n");
+        g_state = -1;
+        g_event = 2;
+        return 0;
+    }
+    g_state = 1;
+    g_t0 = ds_now_ms();
+    return 1;
+}
+
+int dopamine_steam_pump(void) {
+    if (!g_inited) return 0;
+    if (g_win.use_manual_dispatch) {
+        int call_ok = 0;
+        g_win.md_run_frame(g_win.pipe);
+        ds_cb_msg cb;
+        while (g_win.md_get_cb(g_win.pipe, &cb)) {
+            if (g_state == 1 && cb.m_iCallback == 703 && cb.m_pubParam && cb.m_cubParam >= 8) {
+                ds_call_t hcall = 0;
+                memcpy(&hcall, cb.m_pubParam, sizeof hcall);
+                if (hcall == g_win.call) {
+                    int32_t eres = 0;
+                    uint8_t io_fail = 0;
+                    if (g_win.md_get_call_result(g_win.pipe, g_win.call, &eres, (int)sizeof eres, 154, &io_fail)) {
+                        if (io_fail || (eres != 1 && eres != 25)) {
+                            fprintf(stderr, "steam: EncryptedAppTicketResponse failed (io=%d eresult=%d)\n",
+                                    (int)io_fail, (int)eres);
+                            g_state = -1;
+                            g_event = (eres == 3) ? 3 : ((eres == 6) ? 6 : 2);
+                        } else {
+                            call_ok = (eres == 25) ? 2 : 1;
+                        }
+                    }
+                }
+            }
+            g_win.md_free_cb(g_win.pipe);
+        }
+        if (g_state != 1) return g_state == 2;
+        if (call_ok) {
+            uint32_t n = 0;
+            uint32_t min_len = (call_ok == 2) ? (uint32_t)g_userdata_len : 1u;
+            if (g_win.get_ticket(g_win.iuser, g_ticket, DS_TICKET_MAX, &n) &&
+                n >= min_len && n <= DS_TICKET_MAX) {
+                g_ticket_len = (int)n;
+                g_state = 2;
+                g_event = 1;
+                ds_persona_id();
+                fprintf(stderr, "steam: ticket %d bytes%s\n", g_ticket_len,
+                        call_ok == 2 ? " (cached, rate-limited)" : "");
+                return 1;
+            }
+            fprintf(stderr, "steam: GetEncryptedAppTicket failed after callback (mode=%d len=%u)\n",
+                    call_ok, (unsigned)n);
+            g_state = -1;
+            g_event = 2;
+            return 0;
+        }
+    } else {
+        if (g_win.run_cb) g_win.run_cb();
+        if (g_state != 1) return g_state == 2;
+        uint32_t n = 0;
+        if (g_win.get_ticket(g_win.iuser, g_ticket, DS_TICKET_MAX, &n) && n > 0 && n <= DS_TICKET_MAX) {
+            g_ticket_len = (int)n;
+            g_state = 2;
+            g_event = 1;
+            ds_persona_id();
+            fprintf(stderr, "steam: ticket %d bytes\n", g_ticket_len);
+            return 1;
+        }
+    }
+    if (ds_now_ms() - g_t0 > 30000u) {
+        fprintf(stderr, "steam: ticket timeout\n");
+        g_state = -1;
+        g_event = 2;
+    }
+    return 0;
+}
+
+int dopamine_steam_persona(char *out, size_t cap) {
+    return g_inited ? ds_copy(g_win.persona(g_win.ifriends), out, cap) : ds_copy("", out, cap);
+}
+
+int dopamine_steam_steam_id(char *out, size_t cap) {
+    if (!g_inited) return ds_copy("", out, cap);
+    char s[32];
+    snprintf(s, sizeof s, "%llu", (unsigned long long)g_win.get_steam_id(g_win.iuser));
+    return ds_copy(s, out, cap);
+}
+
+int dopamine_steam_language(char *out, size_t cap) {
+    return g_inited ? ds_copy(g_win.language(g_win.iapps), out, cap) : ds_copy("english", out, cap);
+}
+
+void dopamine_steam_shutdown(void) {
+    if (g_inited && g_win.shutdown) g_win.shutdown();
+    if (g_lib) FreeLibrary((HMODULE)g_lib);
+    memset(&g_win, 0, sizeof g_win);
+    g_lib = NULL;
+    g_inited = 0;
+    g_state = 0;
+    g_event = 0;
+    g_ticket_len = 0;
+    g_userdata_len = 0;
+}
+
+#elif defined(__linux__)
 
 /* ------------------------------------------ Linux: steamclient.so + 'eW' 9-file */
 
@@ -365,21 +828,6 @@ static int ds_find_lib(char *out, size_t cap) {
         }
     }
     snprintf(out, cap, "steamclient.so");
-    return 1;
-}
-
-static int ds_valid_mac(const uint8_t m[6]) {
-    /* Same VM OUI & unicast/global filter as SteamAir.dll (0x180002040). */
-    static const uint8_t vm_ouis[][3] = {
-        {0x00, 0x50, 0x56}, {0x00, 0x05, 0x69}, {0x00, 0x0c, 0x29},
-        {0x00, 0x1c, 0x14}, {0x00, 0x03, 0xff}, {0x00, 0x0f, 0x4b},
-        {0x00, 0x16, 0x3e},
-    };
-    if ((m[0] | m[1] | m[2] | m[3] | m[4] | m[5]) == 0) return 0;
-    if ((m[0] & 3u) != 0) return 0;
-    for (size_t i = 0; i < sizeof(vm_ouis) / sizeof(vm_ouis[0]); i++) {
-        if (m[0] == vm_ouis[i][0] && m[1] == vm_ouis[i][1] && m[2] == vm_ouis[i][2]) return 0;
-    }
     return 1;
 }
 
@@ -896,7 +1344,7 @@ void dopamine_steam_shutdown(void) {
     g_userdata_len = 0;
 }
 
-#endif /* __linux__ */
+#endif /* _WIN32 / __linux__ / __APPLE__ */
 
 /* ----------------------------------------------------------- Shared getters */
 
@@ -924,5 +1372,3 @@ int dopamine_steam_userdata(char *hex, size_t cap) {
     hex[g_userdata_len * 2] = 0;
     return 1;
 }
-
-#endif /* _WIN32 */

@@ -317,6 +317,8 @@ HL_PRIM vbyte *bhsound_gpu_adapter_name(void) {
     const char *s = dopamine_platform_gpu_adapter_name();
     return hl_copy_bytes((const vbyte *)s, (int)strlen(s) + 1);
 }
+HL_PRIM int bhsound_gpu_trim(void *driver) { return dopamine_platform_gpu_trim(driver); }
+HL_PRIM int bhsound_gpu_flush(void *driver) { return dopamine_platform_gpu_flush(driver); }
 
 /* ============================================================================
  * Part 2: ncane_* primitives (SteamAir, SoundEngineExtension, OS/Window, Video)
@@ -337,6 +339,16 @@ typedef struct {
 
 static NcExt g_exts[MAX_EXTS];
 static int g_ext_count = 0;
+static int g_atexit_registered = 0;
+
+HL_PRIM void ncane_dispose(int handle);
+
+static void ncane_atexit_cleanup(void) {
+    for (int i = g_ext_count - 1; i >= 0; i--) {
+        ncane_dispose(i);
+    }
+    bhsound_dispose();
+}
 
 HL_PRIM int ncane_load(vbyte *dll_path, vbyte *search_dir, vbyte *initializer, vbyte *finalizer) {
     (void)search_dir;
@@ -344,6 +356,10 @@ HL_PRIM int ncane_load(vbyte *dll_path, vbyte *search_dir, vbyte *initializer, v
     const char *init_s = (const char *)initializer;
     const char *fin_s = (const char *)finalizer;
     if (g_ext_count >= MAX_EXTS) return -1;
+    if (!g_atexit_registered) {
+        g_atexit_registered = 1;
+        atexit(ncane_atexit_cleanup);
+    }
 
     const char *offline = getenv("BH_PORT_OFFLINE");
     if (offline && offline[0] == '1' && strstr(path, "SteamAir")) {
@@ -486,8 +502,23 @@ HL_PRIM void ncane_dispose(int handle) {
         dopamine_platform_audio_helper_shutdown();
         e->is_audio_ipc = 0;
     }
+    if (e->funcs) {
+        for (uint32_t i = 0; i < e->count; i++) {
+            if (e->funcs[i].name && strcmp((const char *)e->funcs[i].name, "Dna_TerminateDnaManager") == 0) {
+                BhFreValue arg_true;
+                memset(&arg_true, 0, sizeof(arg_true));
+                arg_true.type = NCFRE_BOOL;
+                arg_true.u = 1;
+                FREObject argv[1] = { (FREObject)&arg_true };
+                e->funcs[i].function(&e->token, e->funcs[i].functionData, 1, argv);
+                ncfre_reset();
+                break;
+            }
+        }
+    }
     if (e->ctx_fin) { e->ctx_fin(&e->token); e->ctx_fin = NULL; }
     if (e->ext_fin) { e->ext_fin(e->data); e->ext_fin = NULL; }
+    e->funcs = NULL;
     e->count = 0;
 }
 
@@ -637,6 +668,8 @@ DEFINE_PRIM(_VOID, stall_frame, _I32);
 DEFINE_PRIM(_BYTES, stall_take, _NO_ARG);
 DEFINE_PRIM(_I32, gpu_choose_adapter, _NO_ARG);
 DEFINE_PRIM(_BYTES, gpu_adapter_name, _NO_ARG);
+DEFINE_PRIM(_I32, gpu_trim, _ABSTRACT(dx_driver));
+DEFINE_PRIM(_I32, gpu_flush, _ABSTRACT(dx_driver));
 #undef HL_NAME
 
 #define HL_NAME(n) ncane_##n

@@ -62,12 +62,69 @@ def ffdec_jar() -> Path:
 def ensure_haxelib_shim() -> Path:
     bin_dir = TOOLS / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
-    if platform.system() != "Windows":
+    if platform.system() == "Windows":
+        shim = bin_dir / "haxelib.cmd"
+        if not shim.exists():
+            shim.write_text("@exit /b 0\r\n", encoding="utf-8")
+    else:
         shim = bin_dir / "haxelib"
         if not shim.exists():
             shim.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             shim.chmod(0o755)
     return bin_dir
+
+
+def _extract_zip_strip1(arc: Path, dest: Path) -> None:
+    dest.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(arc) as zf:
+        infos = zf.infolist()
+        if not infos:
+            return
+        top = Path(infos[0].filename).parts[0]
+        has_common_top = all(Path(i.filename).parts and Path(i.filename).parts[0] == top for i in infos)
+        for info in infos:
+            if info.is_dir():
+                continue
+            parts = Path(info.filename).parts
+            rel = Path(*parts[1:]) if (has_common_top and len(parts) > 1) else Path(*parts)
+            if not rel.parts:
+                continue
+            out = dest / rel
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(zf.read(info))
+
+
+def _extract_tar_strip1(arc: Path, dest: Path) -> None:
+    dest.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(arc) as tf:
+        members = tf.getmembers()
+        if not members:
+            return
+        top = Path(members[0].name).parts[0]
+        for m in members:
+            parts = Path(m.name).parts
+            if len(parts) <= 1 or parts[0] != top:
+                continue
+            rel = Path(*parts[1:])
+            out = dest / rel
+            if m.isdir():
+                out.mkdir(parents=True, exist_ok=True)
+            elif m.isfile():
+                out.parent.mkdir(parents=True, exist_ok=True)
+                src = tf.extractfile(m)
+                if src is not None:
+                    with src, out.open("wb") as dst_f:
+                        shutil.copyfileobj(src, dst_f)
+                if platform.system() != "Windows":
+                    try:
+                        out.chmod(m.mode & 0o777)
+                    except OSError:
+                        pass
+            elif m.issym() and platform.system() != "Windows":
+                out.parent.mkdir(parents=True, exist_ok=True)
+                if out.is_symlink() or out.exists():
+                    out.unlink()
+                out.symlink_to(m.linkname)
 
 
 def haxe_env(extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -121,16 +178,7 @@ def ensure_toolchain() -> dict[str, Path]:
                 f"https://github.com/HaxeFoundation/haxe/releases/download/{HAXE_VERSION}/haxe-{HAXE_VERSION}-win64.zip",
                 DOWNLOADS / f"haxe-{HAXE_VERSION}-win64.zip",
             )
-            dest = TOOLS / "haxe"
-            dest.mkdir(parents=True, exist_ok=True)
-            with zipfile.ZipFile(arc) as zf:
-                top = zf.namelist()[0].split("/")[0]
-                for info in zf.infolist():
-                    parts = Path(info.filename).parts
-                    if len(parts) > 1 and parts[0] == top and not info.is_dir():
-                        out = dest / Path(*parts[1:])
-                        out.parent.mkdir(parents=True, exist_ok=True)
-                        out.write_bytes(zf.read(info))
+            _extract_zip_strip1(arc, TOOLS / "haxe")
         else:
             arc = _download(
                 f"https://github.com/HaxeFoundation/haxe/releases/download/{HAXE_VERSION}/haxe-{HAXE_VERSION}-linux64.tar.gz",
@@ -147,8 +195,11 @@ def ensure_toolchain() -> dict[str, Path]:
             f"https://github.com/HaxeFoundation/hashlink/archive/refs/tags/{HL_VERSION}.tar.gz",
             DOWNLOADS / f"hashlink-{HL_VERSION}.tar.gz",
         )
-        hl_src.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["tar", "-xzf", str(arc), "-C", str(hl_src), "--strip-components=1"], check=True)
+        if sys_name == "Windows":
+            _extract_tar_strip1(arc, hl_src)
+        else:
+            hl_src.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["tar", "-xzf", str(arc), "-C", str(hl_src), "--strip-components=1"], check=True)
 
     # 3. Haxe libraries
     zips = [
@@ -178,8 +229,7 @@ def ensure_toolchain() -> dict[str, Path]:
         jre_dir = TOOLS / "jre"
         jre_dir.mkdir(parents=True, exist_ok=True)
         if ext == "zip":
-            with zipfile.ZipFile(arc) as zf:
-                zf.extractall(jre_dir)
+            _extract_zip_strip1(arc, jre_dir)
         else:
             subprocess.run(["tar", "-xzf", str(arc), "-C", str(jre_dir), "--strip-components=1"], check=True)
 
@@ -210,6 +260,13 @@ def doctor() -> dict[str, object]:
             haxe_ver = subprocess.check_output([str(hb), "--version"], env=env, text=True).strip()
         except Exception:
             pass
+    from pipeline import platforms
+    plat = platforms.current()
+    cc = shutil.which("clang")
+    if cc is None:
+        cand = Path(plat.c_compiler())
+        if cand.is_file():
+            cc = str(cand)
     return {
         "os": platform.system(),
         "arch": platform.machine(),
@@ -220,7 +277,8 @@ def doctor() -> dict[str, object]:
         "hashlink_src": (TOOLS / "hashlink-src" / "src" / "gc.c").exists(),
         "heaps": haxelib_dir("heaps").exists(),
         "hlsdl": haxelib_dir("hlsdl").exists(),
-        "clang": shutil.which("clang"),
+        "hldx": haxelib_dir("hldx").exists(),
+        "clang": cc,
         "cargo": shutil.which("cargo"),
     }
 

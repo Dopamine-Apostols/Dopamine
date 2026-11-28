@@ -30,6 +30,8 @@ double dopamine_platform_thread_user_ms(void);
 double dopamine_platform_thread_kernel_ms(void);
 int dopamine_platform_page_faults(void);
 const char *dopamine_platform_gpu_adapter_name(void);
+int dopamine_platform_gpu_trim(void *driver);
+int dopamine_platform_gpu_flush(void *driver);
 int dopamine_platform_screen_width(void);
 int dopamine_platform_screen_height(void);
 int dopamine_platform_documents_dir(char *buf, size_t buf_sz);

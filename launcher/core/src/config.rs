@@ -321,15 +321,45 @@ pub fn set_mod_enabled(root: &Path, mod_entry: &ModEntry, enable: bool) -> Resul
     let active_root = root.join("build/mods-active");
     fs::create_dir_all(&active_root).map_err(|e| e.to_string())?;
     let link = active_root.join(&mod_entry.name);
-    if link.exists() || link.symlink_metadata().is_ok() {
-        if link.is_dir() && !link.is_symlink() {
-            fs::remove_dir_all(&link).map_err(|e| e.to_string())?;
-        } else {
-            fs::remove_file(&link).map_err(|e| e.to_string())?;
-        }
-    }
+    remove_link_or_dir(&link).map_err(|e| e.to_string())?;
     if enable {
         symlink_dir(&mod_entry.path, &link).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn remove_link_or_dir(link: &Path) -> std::io::Result<()> {
+    if let Ok(meta) = link.symlink_metadata() {
+        if meta.file_type().is_dir() && !meta.file_type().is_symlink() {
+            fs::remove_dir_all(link)?;
+        } else {
+            fs::remove_file(link)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn remove_link_or_dir(link: &Path) -> std::io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    if let Ok(meta) = link.symlink_metadata() {
+        let attrs = meta.file_attributes();
+        let is_dir = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        let is_reparse = (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+        if is_reparse {
+            if is_dir {
+                fs::remove_dir(link)?;
+            } else {
+                fs::remove_file(link)?;
+            }
+        } else if is_dir {
+            fs::remove_dir_all(link)?;
+        } else {
+            fs::remove_file(link)?;
+        }
     }
     Ok(())
 }
@@ -341,7 +371,33 @@ fn symlink_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
 
 #[cfg(windows)]
 fn symlink_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
-    std::os::windows::fs::symlink_dir(src, dst)
+    if std::os::windows::fs::symlink_dir(src, dst).is_ok() {
+        return Ok(());
+    }
+    // Non-admin Windows accounts without Developer Mode cannot create symlinks (WinError 1314),
+    // so fall back to an NTFS directory junction via mklink /J (no elevation required).
+    // cmd.exe treats '/' as an option switch, so normalize both paths to backslashes.
+    let target = fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
+    let target_str = target.to_string_lossy();
+    let clean_target = target_str
+        .strip_prefix(r"\\?\")
+        .unwrap_or(&target_str)
+        .replace('/', "\\");
+    let clean_dst = dst.to_string_lossy().replace('/', "\\");
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J", &clean_dst, &clean_target])
+        .output()?;
+    if status.status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            format!(
+                "mklink /J failed: {}",
+                String::from_utf8_lossy(&status.stderr).trim()
+            ),
+        ))
+    }
 }
 
 fn count_files(dir: &Path) -> usize {
@@ -419,5 +475,33 @@ mod tests {
         assert_eq!(snap.hitches, 0);
         assert_eq!(snap.suppressed_gc_calls, 2);
         assert_eq!(snap.frame_history_ms.len(), 2);
+    }
+
+    #[test]
+    fn mod_enable_and_disable_preserves_source_files() {
+        let base = std::env::temp_dir().join(format!(
+            "dopamine_mod_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let mod_src = base.join("build/mods/test-mod");
+        fs::create_dir_all(&mod_src).expect("create mod dir");
+        let marker = mod_src.join("marker.txt");
+        fs::write(&marker, "keep-me").expect("write marker");
+
+        let entry = ModEntry {
+            name: "test-mod".to_string(),
+            path: mod_src.clone(),
+            enabled: false,
+            file_count: 1,
+        };
+        set_mod_enabled(&base, &entry, true).expect("enable mod");
+        assert!(base.join("build/mods-active/test-mod/marker.txt").is_file());
+
+        set_mod_enabled(&base, &entry, false).expect("disable mod");
+        assert!(!base.join("build/mods-active/test-mod").exists());
+        assert!(marker.is_file(), "source mod files must remain intact");
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

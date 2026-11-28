@@ -170,6 +170,8 @@ def staged_text_cache(root: Path):
         key = key_of(self)
         if key is not None and newline is None and key in cache:
             return cache[key]
+        if newline is None:
+            return original_read(self, encoding=encoding, errors=errors)
         return original_read(self, encoding=encoding, errors=errors, newline=newline)
 
     def write_text(self, data, encoding=None, errors=None, newline=None):

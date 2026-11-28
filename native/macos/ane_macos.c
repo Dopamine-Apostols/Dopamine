@@ -301,6 +301,9 @@ const char *dopamine_platform_gpu_adapter_name(void) {
     return "Apple Silicon GPU (OpenGL/Metal)";
 }
 
+int dopamine_platform_gpu_trim(void *driver) { (void)driver; return 0; }
+int dopamine_platform_gpu_flush(void *driver) { (void)driver; return 0; }
+
 int dopamine_platform_screen_width(void) {
     return (int)CGDisplayPixelsWide(CGMainDisplayID());
 }

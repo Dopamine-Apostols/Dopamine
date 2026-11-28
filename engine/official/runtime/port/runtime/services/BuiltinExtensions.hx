@@ -42,10 +42,20 @@ class BuiltinExtensions {
         var started = false;
         var fired = false;
 
+        var offlineMode = #if sys (Sys.getEnv("BH_PORT_OFFLINE") == "1" || Sys.getEnv("DOPAMINE_OFFLINE") == "1") #else false #end;
+
         var start = (_:Array<Dynamic>) -> {
             if (!started) {
                 started = true;
-                if (!NcSteamAir.start()) {
+                if (offlineMode) {
+                    Pump.add(() -> {
+                        if (!fired) {
+                            impl.status("1", "1");
+                            fired = true;
+                        }
+                        return false;
+                    });
+                } else if (!NcSteamAir.start()) {
                     Pump.add(() -> {
                         if (!fired) {
                             impl.status("1", "2");

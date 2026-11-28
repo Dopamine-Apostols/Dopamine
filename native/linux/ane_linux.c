@@ -302,6 +302,9 @@ const char *dopamine_platform_gpu_adapter_name(void) {
     return "Native Linux GPU (OpenGL)";
 }
 
+int dopamine_platform_gpu_trim(void *driver) { (void)driver; return 0; }
+int dopamine_platform_gpu_flush(void *driver) { (void)driver; return 0; }
+
 int dopamine_platform_screen_width(void) { return 1920; }
 int dopamine_platform_screen_height(void) { return 1080; }
 
