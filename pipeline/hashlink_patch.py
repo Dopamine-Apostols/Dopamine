@@ -42,11 +42,89 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
     shutil.copytree(src_orig, staged)
 
     gc_c = staged / "src" / "gc.c"
+    hl_h = staged / "src" / "hl.h"
     alloc_c = staged / "src" / "allocator.c"
     sys_c = staged / "src" / "std" / "sys.c"
     file_c = staged / "src" / "std" / "file.c"
     rand_c = staged / "src" / "std" / "random.c"
+    thread_c = staged / "src" / "std" / "thread.c"
+    ui_win_c = staged / "libs" / "ui" / "ui_win.c"
     fmt_c = staged / "libs" / "fmt" / "fmt.c"
+
+    # 0. Allow Clang/LLVM on Windows (MSYS2 CLANG64) to use native Win32 wchar_t + <windows.h>
+    _replace_once(
+        hl_h,
+        "#if defined(HL_WIN) && !defined(HL_LLVM)",
+        "#if defined(HL_WIN)",
+        "hl_win_llvm_uchar",
+    )
+    _replace_once(
+        hl_h,
+        "#ifdef HL_64\n"
+        "#\tdefine HL_WSIZE 8\n"
+        "#\tdefine IS_64\t1\n"
+        "#\tifdef HL_VCC\n"
+        "#\t\tdefine _PTR_FMT\tL\"%IX\"\n"
+        "#\telse\n"
+        "#\t\tdefine _PTR_FMT\tu\"%lX\"\n"
+        "#\tendif\n"
+        "#else\n"
+        "#\tdefine HL_WSIZE 4\n"
+        "#\tdefine IS_64\t0\n"
+        "#\tifdef HL_VCC\n"
+        "#\t\tdefine _PTR_FMT\tL\"%IX\"\n"
+        "#\telse\n"
+        "#\t\tdefine _PTR_FMT\tu\"%X\"\n"
+        "#\tendif\n"
+        "#endif",
+        "#ifdef HL_64\n"
+        "#\tdefine HL_WSIZE 8\n"
+        "#\tdefine IS_64\t1\n"
+        "#\tif defined(HL_VCC) || defined(HL_WIN)\n"
+        "#\t\tdefine _PTR_FMT\tL\"%IX\"\n"
+        "#\telse\n"
+        "#\t\tdefine _PTR_FMT\tu\"%lX\"\n"
+        "#\tendif\n"
+        "#else\n"
+        "#\tdefine HL_WSIZE 4\n"
+        "#\tdefine IS_64\t0\n"
+        "#\tif defined(HL_VCC) || defined(HL_WIN)\n"
+        "#\t\tdefine _PTR_FMT\tL\"%IX\"\n"
+        "#\telse\n"
+        "#\t\tdefine _PTR_FMT\tu\"%X\"\n"
+        "#\tendif\n"
+        "#endif",
+        "hl_win_ptr_fmt",
+    )
+
+    # 0b. Guard MSVC SEH __try/__except in thread.c and lvalue cast in ui_win.c for Windows Clang
+    _replace_once(
+        thread_c,
+        "    __try{\n"
+        "        RaiseException(MS_VC_EXCEPTION, 0, sizeof(info) / sizeof(ULONG_PTR), (ULONG_PTR*)&info);\n"
+        "    }\n"
+        "    __except (EXCEPTION_EXECUTE_HANDLER){\n"
+        "    }",
+        "#ifdef HL_VCC\n"
+        "    __try{\n"
+        "        RaiseException(MS_VC_EXCEPTION, 0, sizeof(info) / sizeof(ULONG_PTR), (ULONG_PTR*)&info);\n"
+        "    }\n"
+        "    __except (EXCEPTION_EXECUTE_HANDLER){\n"
+        "    }\n"
+        "#else\n"
+        "    (void)info;\n"
+        "#endif",
+        "thread_win_seh",
+    )
+    if ui_win_c.exists():
+        _replace_once(
+            ui_win_c,
+            "\t\t\t\t*--(int_val*)regs.Rsp = regs.Rip;\n"
+            "\t\t\t\t*--(int_val*)regs.Rsp = regs.Rsp;",
+            "\t\t\t\tregs.Rsp -= sizeof(int_val); *(int_val*)regs.Rsp = regs.Rip;\n"
+            "\t\t\t\tregs.Rsp -= sizeof(int_val); *(int_val*)regs.Rsp = regs.Rsp;",
+            "ui_win_rsp_cast",
+        )
 
     # 1. Cross-platform GC mark telemetry headers + monotonic timer
     _replace_once(
@@ -333,8 +411,8 @@ def build_native_hl_static(src_orig: Path, out_dir: Path, arch: str | None = Non
         staged / "src" / "std" / "ucs2.c",
     ]
 
-    # 2. Extension libs: sdl, fmt, ssl (static mbedtls), uv, ui_stub
-    sdl_sources = [staged / "libs" / "sdl" / "sdl.c", staged / "libs" / "sdl" / "gl.c"]
+    # 2. Extension libs: platform driver (sdl or directx), fmt, ssl (static mbedtls), uv, ui
+    driver_jobs = plat.hashlink_driver_sources(staged)
     fmt_sources = [
         staged / "libs" / "fmt" / "fmt.c",
         staged / "libs" / "fmt" / "sha1.c",
@@ -345,7 +423,7 @@ def build_native_hl_static(src_orig: Path, out_dir: Path, arch: str | None = Non
     mbed_dir = staged / "include" / "mbedtls" / "library"
     ssl_sources = [staged / "libs" / "ssl" / "ssl.c"] + sorted(mbed_dir.glob("*.c"))
     uv_sources = [staged / "libs" / "uv" / "uv.c"]
-    ui_sources = [staged / "libs" / "ui" / "ui_stub.c"]
+    ui_sources = plat.hashlink_ui_sources(staged)
     heaps_c_sources = [staged / "libs" / "heaps" / "mikkt.c"]
     heaps_cpp_sources = [
         staged / "libs" / "heaps" / "meshoptimizer.cpp",
@@ -381,12 +459,11 @@ def build_native_hl_static(src_orig: Path, out_dir: Path, arch: str | None = Non
     for s in pcre_sources:
         add_job("libhl", s, pcre_extra)
     for s in std_sources:
-        add_job("libhl", s, ["-DPCRE2_CODE_UNIT_WIDTH=16", "-w"])
+        add_job("libhl", s, [f"-I{staged / 'include' / 'pcre'}", "-DPCRE2_CODE_UNIT_WIDTH=16", "-w"])
 
     # Note: In HL/C static linking, hdll libs compile directly with LIBHL_STATIC so HL_PRIM symbols link directly
-    sdl_extra = plat.sdl2_cflags() + ["-w"]
-    for s in sdl_sources:
-        add_job("libs", s, sdl_extra)
+    for s, is_cpp, extra in driver_jobs:
+        add_job("libs", s, extra, compiler=cxx if is_cpp else cc, is_cpp=is_cpp)
 
     fmt_extra = [f"-I{staged / 'include' / 'mikktspace'}", f"-I{staged / 'include' / 'minimp3'}", "-DDOPAMINE_NO_VORBIS", "-w"]
     for s in fmt_sources:
@@ -419,18 +496,23 @@ def build_native_hl_static(src_orig: Path, out_dir: Path, arch: str | None = Non
     print(f"Building patched HashLink 1.15 ({arch}, {len(jobs)} translation units)...", flush=True)
     libhl_objs: list[Path] = []
     libs_objs: list[Path] = []
+    failures: list[str] = []
     with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
         futs = [(group, obj, cmd, pool.submit(_compile_one, cmd)) for group, obj, cmd in jobs]
         for group, obj, cmd, fut in futs:
             rc, out = fut.result()
             if rc != 0:
-                raise RuntimeError(f"Failed compiling {cmd[2]}:\n{out}")
-            (libhl_objs if group == "libhl" else libs_objs).append(obj)
+                failures.append(f"Failed compiling {cmd[2]}:\n{out}")
+            else:
+                (libhl_objs if group == "libhl" else libs_objs).append(obj)
+    if failures:
+        raise RuntimeError("\n".join(failures[:8]))
 
+    ar = plat.archiver()
     for archive, objs in ((libhl_a, libhl_objs), (libs_a, libs_objs)):
         if archive.exists():
             archive.unlink()
-        subprocess.run(["ar", "rcs", str(archive)] + [str(o) for o in objs], check=True)
+        subprocess.run([ar, "rcs", str(archive)] + [str(o) for o in objs], check=True)
 
     print(f"Built {libhl_a} and {libs_a}", flush=True)
     return {"src": staged, "libhl": libhl_a, "libs": libs_a}

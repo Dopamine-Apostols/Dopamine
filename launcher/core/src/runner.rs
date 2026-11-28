@@ -1,8 +1,112 @@
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
+
+#[cfg(windows)]
+fn resolve_windows_python(fallback: &str) -> String {
+    if let Ok(explicit) = std::env::var("DOPAMINE_PYTHON") {
+        let p = PathBuf::from(explicit.trim());
+        if p.is_file() {
+            return p.to_string_lossy().to_string();
+        }
+    }
+    if fallback.contains('\\') || fallback.contains('/') {
+        return fallback.to_string();
+    }
+    // Prefer a real python.exe already on PATH (skipping WindowsApps Microsoft Store stub).
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in path_var.split(';') {
+            if dir.is_empty() || dir.to_ascii_lowercase().contains("windowsapps") {
+                continue;
+            }
+            let cand = PathBuf::from(dir).join("python.exe");
+            if cand.is_file() {
+                return cand.to_string_lossy().to_string();
+            }
+        }
+    }
+    // Fall back to standard user/machine Python 3.11+ install directories.
+    let mut roots = Vec::new();
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        roots.push(PathBuf::from(local).join("Programs").join("Python"));
+    }
+    if let Ok(pf) = std::env::var("ProgramFiles") {
+        roots.push(PathBuf::from(pf));
+    }
+    roots.push(PathBuf::from(r"C:\"));
+    let mut best: Option<PathBuf> = None;
+    for root in roots {
+        if let Ok(rd) = std::fs::read_dir(&root) {
+            for entry in rd.flatten() {
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if name.starts_with("python3") {
+                    let cand = entry.path().join("python.exe");
+                    if cand.is_file() && best.as_ref().map(|b| cand > *b).unwrap_or(true) {
+                        best = Some(cand);
+                    }
+                }
+            }
+        }
+    }
+    best.map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+#[cfg(not(windows))]
+fn resolve_windows_python(fallback: &str) -> String {
+    fallback.to_string()
+}
+
+#[cfg(windows)]
+fn apply_windows_spawn_extras(cmd: &mut Command, py_exe: &str) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    // Ensure freshly-installed Python and MSYS2 CLANG64 are visible even if Explorer's PATH wasn't reloaded.
+    let mut prepend: Vec<String> = Vec::new();
+    if let Some(parent) = PathBuf::from(py_exe).parent() {
+        if parent.is_dir() {
+            prepend.push(parent.to_string_lossy().to_string());
+        }
+    }
+    let clang_bin = PathBuf::from(r"C:\msys64\clang64\bin");
+    if clang_bin.is_dir() {
+        prepend.push(clang_bin.to_string_lossy().to_string());
+    }
+    if !prepend.is_empty() {
+        let cur = std::env::var("PATH").unwrap_or_default();
+        let combined = if cur.is_empty() {
+            prepend.join(";")
+        } else {
+            format!("{};{cur}", prepend.join(";"))
+        };
+        cmd.env("PATH", combined);
+    }
+}
+
+#[cfg(not(windows))]
+fn apply_windows_spawn_extras(_cmd: &mut Command, _py_exe: &str) {}
+
+fn read_lossy_lines<R: Read, F: FnMut(String)>(reader: R, mut on_line: F) {
+    let mut br = BufReader::new(reader);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match br.read_until(b'\n', &mut buf) {
+            Ok(0) => break,
+            Ok(_) => {
+                while matches!(buf.last(), Some(b'\n' | b'\r')) {
+                    buf.pop();
+                }
+                on_line(String::from_utf8_lossy(&buf).into_owned());
+            }
+            Err(_) => break,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum TaskEvent {
@@ -48,7 +152,7 @@ impl TaskRunner {
         self.active_name = Some(label.to_string());
         self.rx = Some(rx);
         let label_owned = label.to_string();
-        let py = python_cmd.to_string();
+        let py = resolve_windows_python(python_cmd);
 
         thread::spawn(move || {
             let mut cmd = Command::new(&py);
@@ -56,8 +160,11 @@ impl TaskRunner {
                 .arg(root.join("dopamine.py"))
                 .args(&args)
                 .current_dir(&root)
+                .env("PYTHONUTF8", "1")
+                .env("PYTHONIOENCODING", "utf-8:replace")
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
+            apply_windows_spawn_extras(&mut cmd, &py);
 
             let _ = tx.send(TaskEvent::Line(format!(
                 "$ {py} dopamine.py {}",
@@ -79,14 +186,14 @@ impl TaskRunner {
 
                     let err_thread = stderr.map(|se| {
                         thread::spawn(move || {
-                            for line in BufReader::new(se).lines().map_while(Result::ok) {
+                            read_lossy_lines(se, |line| {
                                 let _ = tx_err.send(TaskEvent::Line(format!("[err] {line}")));
-                            }
+                            });
                         })
                     });
 
                     if let Some(so) = stdout {
-                        for line in BufReader::new(so).lines().map_while(Result::ok) {
+                        read_lossy_lines(so, |line| {
                             if let Some((cur, tot, msg)) = parse_step(&line) {
                                 let _ = tx.send(TaskEvent::Progress {
                                     current: cur,
@@ -95,7 +202,7 @@ impl TaskRunner {
                                 });
                             }
                             let _ = tx.send(TaskEvent::Line(line));
-                        }
+                        });
                     }
 
                     if let Some(t) = err_thread {
@@ -163,5 +270,17 @@ mod tests {
         let parsed = parse_step("step 4/8: Bridging version symbols").expect("step");
         assert_eq!(parsed, (4, 8, "Bridging version symbols".to_string()));
         assert!(parse_step("normal log line").is_none());
+    }
+
+    #[test]
+    fn read_lossy_lines_survives_non_utf8_bytes() {
+        // Windows cp1252 encodes '§' as 0xA7, which is invalid UTF-8 and must not close the pipe early.
+        let raw: &[u8] = b"line1\r\n20 contain \xa7\xa7 pseudo-ops\r\nline3\n";
+        let mut out = Vec::new();
+        read_lossy_lines(raw, |l| out.push(l));
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0], "line1");
+        assert!(out[1].contains("pseudo-ops"));
+        assert_eq!(out[2], "line3");
     }
 }

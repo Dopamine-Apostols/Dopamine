@@ -51,6 +51,18 @@ REQUIRED_LINUX_SYMBOLS = [
     "Steam_GetAPICallResult",
 ]
 
+REQUIRED_WINDOWS_SYMBOLS = [
+    "SteamAPI_Shutdown",
+    "SteamAPI_SteamApps_v008",
+    "SteamAPI_SteamFriends_v017",
+    "SteamAPI_ISteamUser_RequestEncryptedAppTicket",
+    "SteamAPI_ISteamUser_GetEncryptedAppTicket",
+    "SteamAPI_ISteamUser_GetSteamID",
+    "SteamAPI_ISteamApps_GetAppOwner",
+    "SteamAPI_ISteamFriends_GetPersonaName",
+    "SteamAPI_ISteamApps_GetCurrentGameLanguage",
+]
+
 _VM_OUIS = {
     (0x00, 0x50, 0x56), (0x00, 0x05, 0x69), (0x00, 0x0C, 0x29),
     (0x00, 0x1C, 0x14), (0x00, 0x03, 0xFF), (0x00, 0x0F, 0x4B),
@@ -93,7 +105,11 @@ def find_lib(resources_dir: Path, kind: str | None = None) -> Path | None:
                 return cand
         return None
 
-    env_so = os.environ.get("DOPAMINE_BH_STEAM_SO") or os.environ.get("DOPAMINE_BH_STEAM_DYLIB")
+    env_so = (
+        os.environ.get("DOPAMINE_BH_STEAM_DLL")
+        or os.environ.get("DOPAMINE_BH_STEAM_SO")
+        or os.environ.get("DOPAMINE_BH_STEAM_DYLIB")
+    )
     if env_so and Path(env_so).is_file():
         return Path(env_so)
     if platforms.current().name == "linux":
@@ -107,8 +123,16 @@ def find_lib(resources_dir: Path, kind: str | None = None) -> Path | None:
         for cand in cands:
             if cand.is_file():
                 return cand
-    win_lib = resources_dir / "steam_api64.dll"
-    return win_lib if win_lib.is_file() else None
+    win_cands = [
+        resources_dir / "steam_api64.dll",
+        resources_dir / "META-INF" / "AIR" / "extensions" / "SteamAir" / "META-INF" / "ANE" / "Windows-x86-64" / "steam_api64.dll",
+    ]
+    if platforms.current().name == "windows":
+        win_cands.extend(r / "steamclient64.dll" for r in platforms.current().steam_roots())
+    for cand in win_cands:
+        if cand.is_file():
+            return cand
+    return None
 
 
 # -------------------------------------------------------------- manifest decode
@@ -299,6 +323,84 @@ def detect_linux_mac() -> str:
     return ""
 
 
+def _valid_mac_bytes(raw: tuple[int, ...]) -> bool:
+    if len(raw) != 6 or not any(raw):
+        return False
+    if (raw[0] & 3) != 0 or raw[:3] in _VM_OUIS:
+        return False
+    return True
+
+
+def detect_windows_mac() -> str:
+    env_mac = os.environ.get("DOPAMINE_STEAM_MAC")
+    if env_mac is not None:
+        return env_mac[:12]
+    if sys.platform != "win32":
+        return ""
+
+    import ctypes
+    from ctypes import wintypes
+
+    iphlpapi = ctypes.WinDLL("iphlpapi")
+
+    # Stage 1 (matches SteamAir.dll 0x180002240): GetBestInterface(8.8.8.8) -> GetIfEntry.
+    best_if = wintypes.DWORD(0)
+    if iphlpapi.GetBestInterface(wintypes.DWORD(0x08080808), ctypes.byref(best_if)) == 0:
+        # MIB_IFROW: wszName[256] (512B), dwIndex (+0x200), ..., dwPhysAddrLen (+0x210), bPhysAddr[8] (+0x214)
+        row = ctypes.create_string_buffer(0x360)
+        struct.pack_into("<I", row, 0x200, best_if.value)
+        if iphlpapi.GetIfEntry(row) == 0:
+            phys_len = struct.unpack_from("<I", row.raw, 0x210)[0]
+            if phys_len == 6:
+                mac_raw = tuple(row.raw[0x214:0x21A])
+                if any(mac_raw):
+                    return "".join(f"{b:02x}" for b in mac_raw)
+
+    # Stage 2 (matches SteamAir.dll 0x180002100): GetAdaptersAddresses + VM OUI filter.
+    GAA_FLAGS = 0x0002 | 0x0004 | 0x0010  # SKIP_ANYCAST | SKIP_MULTICAST | SKIP_DNS_SERVER
+    buf_len = wintypes.ULONG(16384)
+    buf = ctypes.create_string_buffer(buf_len.value)
+    rc = iphlpapi.GetAdaptersAddresses(0, GAA_FLAGS, None, buf, ctypes.byref(buf_len))
+    if rc == 111:  # ERROR_BUFFER_OVERFLOW
+        buf = ctypes.create_string_buffer(buf_len.value)
+        rc = iphlpapi.GetAdaptersAddresses(0, GAA_FLAGS, None, buf, ctypes.byref(buf_len))
+    if rc != 0:
+        return ""
+
+    raw_mem = buf.raw
+    base_addr = ctypes.addressof(buf)
+    # 64-bit IP_ADAPTER_ADDRESSES_LH offsets (verified against SteamAir.dll 0x180002180):
+    #   +0x08 Next (u64), +0x50 PhysicalAddress[8], +0x58 PhysicalAddressLength (u32),
+    #   +0x68 IfType (u32), +0x6c OperStatus (u32)
+    adapters: list[tuple[int, tuple[int, ...]]] = []
+    off = 0
+    visited: set[int] = set()
+    while 0 <= off <= len(raw_mem) - 0x74 and off not in visited:
+        visited.add(off)
+        next_ptr = struct.unpack_from("<Q", raw_mem, off + 0x08)[0]
+        mac_len = struct.unpack_from("<I", raw_mem, off + 0x58)[0]
+        if_type = struct.unpack_from("<I", raw_mem, off + 0x68)[0]
+        oper_status = struct.unpack_from("<I", raw_mem, off + 0x6C)[0]
+        if mac_len == 6 and if_type != 24:  # 24 = IF_TYPE_SOFTWARE_LOOPBACK
+            mac_raw = tuple(raw_mem[off + 0x50:off + 0x56])
+            adapters.append((oper_status, mac_raw))
+        if not next_ptr:
+            break
+        off = next_ptr - base_addr
+
+    for pass_idx in range(2):
+        for oper_status, mac_raw in adapters:
+            if pass_idx == 0 and oper_status != 1:  # IfOperStatusUp
+                continue
+            if _valid_mac_bytes(mac_raw):
+                return "".join(f"{b:02x}" for b in mac_raw)
+    return ""
+
+
+def detect_host_mac() -> str:
+    return detect_windows_mac() if sys.platform == "win32" else detect_linux_mac()
+
+
 def build_userdata(base_dir: Path, files: list[str], kind: str = "macos", mac: str | None = None) -> bytes:
     header = b"\x65\x57" if kind == "windows" else b"\x65\x6d"
     ud = bytearray(header)
@@ -310,7 +412,7 @@ def build_userdata(base_dir: Path, files: list[str], kind: str = "macos", mac: s
         ud += sha256_word_reversed(target)
     ud += b"\x00"
     if kind == "windows":
-        mac_str = detect_linux_mac() if mac is None else mac
+        mac_str = detect_host_mac() if mac is None else mac
         mac_bytes = mac_str.encode("ascii")
         ud += struct.pack(">H", len(mac_bytes))
         ud += mac_bytes
@@ -360,22 +462,83 @@ def rewrite_c_manifest(files: list[str], c_path: Path = C_MANIFEST, kind: str = 
 
 # ------------------------------------------------------------------- checks
 
+def _pe_exports(dll_path: Path) -> set[str]:
+    blob = dll_path.read_bytes()
+    if len(blob) < 0x40 or blob[:2] != b"MZ":
+        return set()
+    pe = struct.unpack_from("<I", blob, 0x3C)[0]
+    if pe + 24 > len(blob) or blob[pe:pe + 4] != b"PE\x00\x00":
+        return set()
+    _mach, nsec = struct.unpack_from("<HH", blob, pe + 4)
+    opt_sz = struct.unpack_from("<H", blob, pe + 20)[0]
+    opt = pe + 24
+    magic = struct.unpack_from("<H", blob, opt)[0]
+    dd = opt + (112 if magic == 0x20B else 96)
+    exp_rva, _exp_sz = struct.unpack_from("<II", blob, dd)
+    if not exp_rva:
+        return set()
+    secs: list[tuple[int, int, int]] = []
+    soff = opt + opt_sz
+    for i in range(nsec):
+        _name, vsz, vrva, rsz, rptr = struct.unpack_from("<8sIIII", blob, soff + i * 40)
+        secs.append((vrva, max(vsz, rsz), rptr))
+
+    def r2o(rva: int) -> int | None:
+        for vrva, sz, rptr in secs:
+            if vrva <= rva < vrva + sz:
+                return rptr + (rva - vrva)
+        return None
+
+    eo = r2o(exp_rva)
+    if eo is None or eo + 40 > len(blob):
+        return set()
+    nnames, = struct.unpack_from("<I", blob, eo + 24)
+    names_rva, = struct.unpack_from("<I", blob, eo + 32)
+    no = r2o(names_rva)
+    if no is None:
+        return set()
+    out: set[str] = set()
+    for i in range(nnames):
+        if no + i * 4 + 4 > len(blob):
+            break
+        nrva, = struct.unpack_from("<I", blob, no + i * 4)
+        off = r2o(nrva)
+        if off is None:
+            continue
+        end = blob.find(b"\x00", off)
+        if end > off:
+            out.add(blob[off:end].decode("ascii", "replace"))
+    return out
+
+
 def check_symbols(lib: Path) -> tuple[list[str], list[str]]:
-    if lib.suffix == ".so":
+    suf = lib.suffix.lower()
+    if suf == ".dll":
+        exported = _pe_exports(lib)
+        if lib.name.lower() == "steamclient64.dll":
+            missing = [s for s in REQUIRED_LINUX_SYMBOLS if s not in exported]
+        else:
+            missing = [s for s in REQUIRED_WINDOWS_SYMBOLS if s not in exported]
+            if not any(s in exported for s in ("SteamAPI_InitFlat", "SteamAPI_InitSafe", "SteamAPI_Init")):
+                missing.append("SteamAPI_InitFlat|SteamAPI_InitSafe|SteamAPI_Init")
+            if not any(s in exported for s in ("SteamAPI_SteamUser_v023", "SteamAPI_SteamUser_v021")):
+                missing.append("SteamAPI_SteamUser_v023|SteamAPI_SteamUser_v021")
+        return sorted(exported), missing
+    if suf == ".so":
         out = subprocess.run(["nm", "-D", str(lib)], capture_output=True, text=True, check=False)
         required = REQUIRED_LINUX_SYMBOLS
-    elif lib.suffix == ".dylib":
+    elif suf == ".dylib":
         out = subprocess.run(["nm", "-gU", str(lib)], capture_output=True, text=True, check=False)
         required = REQUIRED_SYMBOLS
     else:
         return [], []
-    exported: set[str] = set()
+    exported = set()
     for line in out.stdout.splitlines():
         parts = line.split()
         if not parts:
             continue
         name = parts[-1]
-        if lib.suffix == ".dylib" and name.startswith("_"):
+        if suf == ".dylib" and name.startswith("_"):
             name = name[1:]
         exported.add(name)
     missing = [s for s in required if s not in exported]
@@ -409,17 +572,22 @@ def sync_install(info, write: bool = True) -> dict:
 
 
 def compile_tool(out: Path | None = None) -> Path:
-    out = out or (ROOT / "build" / "steam_ticket")
+    plat = platforms.current()
+    out = out or (ROOT / "build" / f"steam_ticket{plat.exe_suffix}")
     out.parent.mkdir(parents=True, exist_ok=True)
     native = ROOT / "native"
-    cc = platforms.current().c_compiler()
+    cc = plat.c_compiler()
     cmd = [
         cc, "-O2", "-Wall", "-Wextra",
         f"-I{native / 'common'}",
         str(native / "common" / "dopamine_steam.c"),
         str(native / "tools" / "steam_ticket.c"),
-        "-o", str(out), "-ldl",
+        "-o", str(out),
     ]
+    if plat.name == "windows":
+        cmd += ["-liphlpapi", "-lws2_32", "-ladvapi32"]
+    else:
+        cmd.append("-ldl")
     subprocess.run(cmd, check=True)
     return out
 
@@ -509,7 +677,9 @@ def doctor(game: Path | None = None, write: bool = False, ticket: bool = False,
 
     lib = find_lib(info.resources_dir, kind=kind)
     if lib is None:
-        want = "libsteam_api.dylib" if kind == "macos" else "steamclient.so"
+        want = "libsteam_api.dylib" if kind == "macos" else (
+            "steam_api64.dll" if platforms.current().name == "windows" else "steamclient.so"
+        )
         print(f"FAIL: {want} not found", file=sys.stderr)
         return 1
     _, missing = check_symbols(lib)

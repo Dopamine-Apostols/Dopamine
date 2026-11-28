@@ -367,6 +367,25 @@ class TestPlatformIsolation(unittest.TestCase):
                 offline=True, seconds=None, shots=None, log_file=d / "boot.txt", plat=win,
             )
             self.assertEqual(win_env.get("HL_GC_THREAD_PRIORITY"), "1")
+            self.assertIn(str(d / "client"), win_env.get("PATH", ""))
+
+            win_online = dopamine.build_launch_env(
+                info, d / "storage", d / "client", dict(dopamine.DEFAULT_CONFIG, offlineMode=False),
+                offline=False, seconds=None, shots=None, log_file=d / "boot.txt", plat=win,
+            )
+            self.assertEqual(win_online.get("SteamAppId"), "291550")
+            self.assertEqual(win_online.get("SteamGameId"), "291550")
+            self.assertNotIn("DOPAMINE_OFFLINE", win_online)
+
+            win_link = win.link_flags(d / "client")
+            self.assertIn("-ld3d11", win_link)
+            self.assertIn("-ldxgi", win_link)
+            self.assertIn("-ld3dcompiler", win_link)
+            self.assertIn("-lsynchronization", win_link)
+            self.assertIn("-municode", win.link_prefix_flags())
+            self.assertEqual(win.hxml_driver_haxelib(), "hldx")
+            drv_names = [p.name for p, _, _ in win.hashlink_driver_sources(Path("/tmp/hl"))]
+            self.assertEqual(drv_names, ["directx.cpp", "gamecontroller.c", "window.c"])
 
 
 class TestToolchainDoctor(unittest.TestCase):
@@ -380,8 +399,17 @@ class TestToolchainDoctor(unittest.TestCase):
 
     def test_hashlink_native_builder_symbol_and_sdl2_flags(self) -> None:
         self.assertTrue(callable(hashlink_patch.build_native_hl_static))
-        flags = hashlink_patch._sdl2_cflags()
-        self.assertTrue(any(f.startswith("-I") for f in flags))
+        plat = platforms.current()
+        if plat.heaps_driver == "sdl":
+            flags = hashlink_patch._sdl2_cflags()
+            self.assertTrue(any(f.startswith("-I") for f in flags))
+        else:
+            drv = plat.hashlink_driver_sources(Path("/tmp/hl"))
+            names = [p.name for p, _, _ in drv]
+            self.assertIn("directx.cpp", names)
+            self.assertIn("window.c", names)
+            self.assertIn("gamecontroller.c", names)
+            self.assertEqual(plat.hxml_driver_haxelib(), "hldx")
 
 
 class TestSpriteAndRenderFixes(unittest.TestCase):
@@ -711,6 +739,128 @@ class TestSteamAttest(unittest.TestCase):
             rev0 = b"".join(h0[i:i + 4][::-1] for i in range(0, 32, 4))
             self.assertEqual(ud[3:35], rev0)
             self.assertEqual(ud[-15:], b"\x00\x00\x0c08bfb81498e1")
+
+    def test_windows_pe_export_parser_and_symlink_fallback(self) -> None:
+        import struct
+        from pipeline import build_client, steam_attest
+
+        # Build a minimal valid PE32+ image with 1 section (.edata) exporting two Steam symbols.
+        names = [b"SteamAPI_InitFlat\x00", b"SteamAPI_Shutdown\x00"]
+        sec_rva = 0x1000
+        sec_raw = 0x200
+        edata = bytearray(0x200)
+        # IMAGE_EXPORT_DIRECTORY (40 bytes at offset 0): NumberOfNames (+24), AddressOfNames (+32)
+        struct.pack_into("<I", edata, 24, len(names))
+        struct.pack_into("<I", edata, 32, sec_rva + 0x40)
+        str_off = 0x60
+        for idx, nm in enumerate(names):
+            struct.pack_into("<I", edata, 0x40 + idx * 4, sec_rva + str_off)
+            edata[str_off:str_off + len(nm)] = nm
+            str_off += len(nm)
+
+        pe = bytearray(sec_raw + len(edata))
+        pe[0:2] = b"MZ"
+        pe_off = 0x80
+        struct.pack_into("<I", pe, 0x3C, pe_off)
+        pe[pe_off:pe_off + 4] = b"PE\x00\x00"
+        # COFF header: Machine=AMD64, NumberOfSections=1, SizeOfOptionalHeader=0xF0
+        struct.pack_into("<HH", pe, pe_off + 4, 0x8664, 1)
+        struct.pack_into("<H", pe, pe_off + 20, 0xF0)
+        opt_off = pe_off + 24
+        struct.pack_into("<H", pe, opt_off, 0x20B)  # PE32+
+        struct.pack_into("<II", pe, opt_off + 112, sec_rva, len(edata))  # Export Directory RVA/Size
+        sec_off = opt_off + 0xF0
+        pe[sec_off:sec_off + 6] = b".edata"
+        struct.pack_into("<IIII", pe, sec_off + 8, len(edata), sec_rva, len(edata), sec_raw)
+        pe[sec_raw:sec_raw + len(edata)] = edata
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            fake_dll = d / "steam_api64.dll"
+            fake_dll.write_bytes(bytes(pe))
+            exports = steam_attest._pe_exports(fake_dll)
+            self.assertIn("SteamAPI_InitFlat", exports)
+            self.assertIn("SteamAPI_Shutdown", exports)
+
+            # Verify _symlink_force works cleanly without admin/Developer Mode (junction or symlink).
+            src_dir = d / "src_dir"
+            src_dir.mkdir()
+            (src_dir / "probe.txt").write_text("ok", encoding="utf-8")
+            dst_link = d / "link_dir"
+            build_client._symlink_force(dst_link, src_dir)
+            self.assertEqual((dst_link / "probe.txt").read_text(encoding="utf-8"), "ok")
+            # Re-linking over an existing junction/symlink must not delete src_dir contents.
+            build_client._symlink_force(dst_link, src_dir)
+            self.assertEqual((src_dir / "probe.txt").read_text(encoding="utf-8"), "ok")
+
+
+class TestWindowsInstaller(unittest.TestCase):
+    def test_collect_payload_and_pack_dbh1_roundtrip(self) -> None:
+        import gzip
+        import struct
+        from pipeline import installer_windows
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            fake_studio = d / "dopamine-studio-windows.exe"
+            fake_studio.write_bytes(b"MZ_FAKE_STUDIO")
+
+            files = installer_windows.collect_payload_files(ROOT, fake_studio)
+            rels = {rel for rel, _ in files}
+            self.assertIn("dopamine-studio-windows.exe", rels)
+            self.assertIn("dopamine.py", rels)
+            self.assertIn("pipeline/build_client.py", rels)
+            self.assertIn("pipeline/platforms/windows.py", rels)
+            self.assertIn("native/common/dopamine_ane.c", rels)
+            self.assertTrue(any(r.startswith("engine/") for r in rels))
+            # No compiled caches or proprietary assets may be bundled.
+            for rel in rels:
+                self.assertNotIn("__pycache__", rel)
+                if rel != "dopamine-studio-windows.exe":
+                    self.assertNotIn(Path(rel).suffix.lower(), installer_windows.FORBIDDEN_EXTENSIONS)
+
+            out_gz = d / "payload.dbh1.gz"
+            stats = installer_windows.pack_dbh1_bundle(files[:5], out_gz)
+            self.assertEqual(stats["file_count"], 5)
+            self.assertGreater(stats["compressed_bytes"], 0)
+
+            with gzip.open(out_gz, "rb") as gz:
+                self.assertEqual(gz.read(4), b"DBH1")
+                (count,) = struct.unpack("<I", gz.read(4))
+                self.assertEqual(count, 5)
+                decoded = []
+                for _ in range(count):
+                    (plen,) = struct.unpack("<I", gz.read(4))
+                    rel = gz.read(plen).decode("utf-8")
+                    (flen,) = struct.unpack("<Q", gz.read(8))
+                    data = gz.read(flen)
+                    decoded.append((rel, len(data)))
+                self.assertEqual(len(decoded), 5)
+                self.assertEqual([r for r, _ in decoded], [r for r, _ in files[:5]])
+
+    def test_collect_payload_rejects_proprietary_and_binary_files(self) -> None:
+        from pipeline import installer_windows
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "dopamine.py").write_text("# cli\n", encoding="utf-8")
+            (root / "pipeline").mkdir()
+            (root / "pipeline" / "ok.py").write_text("# ok\n", encoding="utf-8")
+            studio = root / "studio.exe"
+            studio.write_bytes(b"MZ")
+
+            # Clean tree succeeds.
+            ok_files = installer_windows.collect_payload_files(root, studio)
+            self.assertEqual([r for r, _ in ok_files], ["dopamine-studio-windows.exe", "dopamine.py", "pipeline/ok.py"])
+
+            # Dropping a proprietary .swf or .dll inside engine/ or pipeline/ must fail loudly.
+            for bad_name in ("BrawlhallaAir.swf", "SoundEngineExtension.dll", "Init.bnk", "rogue.exe"):
+                bad_path = root / "engine" / bad_name
+                bad_path.parent.mkdir(parents=True, exist_ok=True)
+                bad_path.write_bytes(b"BAD")
+                with self.assertRaises(ValueError):
+                    installer_windows.collect_payload_files(root, studio)
+                bad_path.unlink()
 
 
 if __name__ == "__main__":

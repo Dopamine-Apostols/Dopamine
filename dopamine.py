@@ -319,6 +319,20 @@ def cmd_launcher(args: argparse.Namespace) -> int:
     return subprocess.call([str(bin_path)], cwd=ROOT)
 
 
+def cmd_installer(args: argparse.Namespace) -> int:
+    from pipeline import installer_windows
+    try:
+        installer_windows.build_windows_installer(
+            ROOT,
+            out_exe=args.out,
+            rebuild_launcher=not args.no_rebuild_launcher,
+        )
+        return 0
+    except Exception as e:
+        print(f"INSTALLER BUILD FAILED: {e}", file=sys.stderr)
+        return 1
+
+
 def cmd_clean(args: argparse.Namespace) -> int:
     targets = [ROOT / "build" / "work", ROOT / "build" / "client"]
     if args.all:
@@ -331,6 +345,14 @@ def cmd_clean(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Ensure piped stdout/stderr on Windows always emit UTF-8 (avoiding cp1252 bytes like 0xA7 for '§'
+    # or UnicodeEncodeError when launched from DopamineBH Studio or redirected logs).
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            try:
+                _stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     ap = argparse.ArgumentParser(prog="dopamine", description="DopamineBH high-performance native Brawlhalla client")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -385,6 +407,11 @@ def main(argv: list[str] | None = None) -> int:
     p_lch.add_argument("--build-only", action="store_true", help="Compile launcher binary without opening GUI")
     p_lch.add_argument("--rebuild", action="store_true", help="Force cargo release rebuild before launching")
 
+    p_inst = sub.add_parser("installer", help="Build self-contained Windows Setup .exe (dist/DopamineBH-Setup-x64.exe)")
+    p_inst.add_argument("--out", type=Path, default=None, help="Output .exe path (default: dist/DopamineBH-Setup-x64.exe)")
+    p_inst.add_argument("--no-rebuild-launcher", action="store_true",
+                        help="Reuse existing release dopamine-studio-windows.exe instead of rebuilding")
+
     p_cln = sub.add_parser("clean", help="Remove local build work artifacts")
     p_cln.add_argument("--all", action="store_true")
 
@@ -399,6 +426,7 @@ def main(argv: list[str] | None = None) -> int:
         "bench": cmd_bench,
         "test": cmd_test,
         "launcher": cmd_launcher,
+        "installer": cmd_installer,
         "clean": cmd_clean,
     }
     return dispatch[args.cmd](args)

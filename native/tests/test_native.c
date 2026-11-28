@@ -4,9 +4,10 @@
  * Verifies:
  *   1. Cross-platform FRE ABI shim (types, ByteArray, async events, arena reset)
  *   2. Shared audio helper IPC codec & sync classification (dopamine_ipc.h)
- *   3. Monotonic precision frame pacer accuracy @ 120Hz (target p95 jitter < 100us)
- *   4. Dedicated non-blocking UDP ringbuffer I/O thread + socket QoS tuning
- *   5. Optional live load of user's SteamAir and SoundEngineExtension via helper
+ *   3. Native system metrics (CPU %, GPU %, process RAM)
+ *   4. Monotonic precision frame pacer accuracy @ 120Hz (target p95 jitter < 100us)
+ *   5. Dedicated non-blocking UDP ringbuffer I/O thread + socket QoS tuning
+ *   6. Optional live load of user's SteamAir and SoundEngineExtension (in-process on Windows, helper on macOS/Linux)
  */
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
@@ -18,12 +19,26 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <objbase.h>
+#include <io.h>
+#define test_access(p, m) _access((p), (m))
+#ifndef R_OK
+#define R_OK 4
+#endif
+static void test_sleep_ms(unsigned int ms) { Sleep(ms); }
+#else
 #include <unistd.h>
 #include <dlfcn.h>
 #include <sys/wait.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <poll.h>
+#define test_access(p, m) access((p), (m))
+static void test_sleep_ms(unsigned int ms) { usleep(ms * 1000u); }
+#endif
 #include "../common/bhfre.h"
 #include "../common/dopamine_perf.h"
 #include "../common/dopamine_ipc.h"
@@ -157,12 +172,14 @@ static void test_udp_ringbuffer(void) {
         char msg[32];
         int len = snprintf(msg, sizeof(msg), "rollback-frame-%d", i);
         int sent = dopamine_udp_send(a, loopback, port_b, (const uint8_t *)msg, len);
+#ifndef _WIN32
         if (sent < 0 && (errno == EPERM || errno == EACCES)) {
             printf("[SKIP] UDP loopback blocked by sandbox (errno=%d), socket open+QoS+thread verified\n", errno);
             dopamine_udp_close(a);
             dopamine_udp_close(b);
             return;
         }
+#endif
         assert(sent == len);
     }
 
@@ -178,7 +195,7 @@ static void test_udp_ringbuffer(void) {
             assert(ip == loopback && port == port_a && ts > 0);
             got++;
         } else {
-            usleep(500);
+            test_sleep_ms(1);
         }
     }
     assert(got == 32);
@@ -193,6 +210,37 @@ static void test_udp_ringbuffer(void) {
 }
 
 static void test_live_anes(const char *steam_fw, const char *helper_bin, const char *sound_fw) {
+#ifdef _WIN32
+    (void)helper_bin;
+    const char *sound_dll = sound_fw ? sound_fw : (steam_fw && strstr(steam_fw, "SoundEngineExtension") ? steam_fw : NULL);
+    if (sound_dll && test_access(sound_dll, R_OK) == 0) {
+        CoInitializeEx(NULL, COINIT_MULTITHREADED);
+        HMODULE m = LoadLibraryA(sound_dll);
+        if (!m) {
+            fprintf(stderr, "[FAIL] LoadLibraryA(%s) failed: Win32 error %lu\n",
+                    sound_dll, (unsigned long)GetLastError());
+            exit(1);
+        }
+        FREInitializer init = (FREInitializer)(void *)GetProcAddress(m, "SoundEngineExtInitializer");
+        FREFinalizer ext_fin = (FREFinalizer)(void *)GetProcAddress(m, "SoundEngineExtFinalizer");
+        assert(init != NULL);
+        void *data = NULL;
+        FREContextInitializer ctx_init = NULL;
+        FREContextFinalizer ctx_fin = NULL;
+        init(&data, &ctx_init, &ctx_fin);
+        assert(ctx_init != NULL);
+        int tok = 1;
+        uint32_t count = 0;
+        const FRENamedFunction *fns = NULL;
+        ctx_init(data, (const uint8_t *)"", &tok, &count, &fns);
+        assert(count >= 5);
+        printf("[PASS] In-process Windows Wwise SoundEngineExtension.dll loaded (%u FRE functions)\n", count);
+        if (ctx_fin) ctx_fin(&tok);
+        if (ext_fin) ext_fin(data);
+        FreeLibrary(m);
+        ncfre_reset();
+    }
+#else
     if (steam_fw && access(steam_fw, R_OK) == 0) {
         void *m = dlopen(steam_fw, RTLD_NOW | RTLD_LOCAL);
         if (!m) {
@@ -283,13 +331,15 @@ static void test_live_anes(const char *steam_fw, const char *helper_bin, const c
         waitpid(pid, NULL, 0);
         printf("[PASS] Out-of-process Wwise SoundEngineExtension loaded via helper (%.0f FRE functions)\n", cnt);
     }
+#endif
 }
 
 static void test_system_metrics(void) {
     double mem = dopamine_memory_mb();
     assert(mem > 0.1 && mem < 65536.0);
     (void)dopamine_cpu_percent(); /* prime baseline */
-    usleep(20000);
+    (void)dopamine_gpu_percent(); /* prime baseline */
+    test_sleep_ms(20);
     double cpu = dopamine_cpu_percent();
     assert(cpu >= 0.0 && cpu <= 100.0);
     double gpu = dopamine_gpu_percent();

@@ -42,6 +42,22 @@ class PlatformBackend(ABC):
     def hxml_extra_defines(self) -> list[str]:
         return []
 
+    def hxml_driver_haxelib(self) -> str:
+        return "hldx" if self.heaps_driver == "dx" else "hlsdl"
+
+    def archiver(self) -> str:
+        return "ar"
+
+    def hashlink_driver_sources(self, staged: Path) -> list[tuple[Path, bool, list[str]]]:
+        extra = self.sdl2_cflags() + ["-w"]
+        return [
+            (staged / "libs" / "sdl" / "sdl.c", False, extra),
+            (staged / "libs" / "sdl" / "gl.c", False, extra),
+        ]
+
+    def hashlink_ui_sources(self, staged: Path) -> list[Path]:
+        return [staged / "libs" / "ui" / "ui_stub.c"]
+
     @abstractmethod
     def c_compiler(self) -> str:
         ...

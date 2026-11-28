@@ -8,7 +8,14 @@
  */
 #include <stdio.h>
 #include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+static void st_sleep_ms(unsigned int ms) { Sleep(ms); }
+#else
 #include <unistd.h>
+static void st_sleep_ms(unsigned int ms) { usleep(ms * 1000u); }
+#endif
 
 #include "dopamine_steam.h"
 
@@ -40,7 +47,7 @@ int main(void) {
     }
     for (int i = 0; i < 600; i++) {
         if (dopamine_steam_pump()) break;
-        usleep(50 * 1000);
+        st_sleep_ms(50);
     }
     if (!dopamine_steam_ticket(&ticket, &len)) {
         fprintf(stderr, "FAIL: no ticket (state=%d)\n", dopamine_steam_state());

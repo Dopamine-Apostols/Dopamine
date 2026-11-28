@@ -43,10 +43,13 @@ def step(n: int, msg: str) -> None:
 def run_cmd(cmd: list[str], *, cwd: Path, env: dict[str, str] | None = None, log: Path | None = None) -> None:
     if log is not None:
         log.parent.mkdir(parents=True, exist_ok=True)
+    child_env = dict(os.environ if env is None else env)
+    child_env.setdefault("PYTHONUTF8", "1")
+    child_env.setdefault("PYTHONIOENCODING", "utf-8:replace")
     proc = subprocess.Popen(
         cmd,
         cwd=cwd,
-        env=env,
+        env=child_env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         stdin=subprocess.DEVNULL,
@@ -76,14 +79,47 @@ def run_cmd(cmd: list[str], *, cwd: Path, env: dict[str, str] | None = None, log
         raise BuildError(f"Command failed (exit {code}): {' '.join(cmd[:4])}\n" + "\n".join(tail[-25:]))
 
 
+def _is_reparse_link(p: Path) -> bool:
+    if p.is_symlink():
+        return True
+    is_junc = getattr(p, "is_junction", None)
+    if is_junc is not None:
+        try:
+            return bool(is_junc())
+        except OSError:
+            return False
+    return False
+
+
 def _symlink_force(link: Path, target: Path) -> None:
     link.parent.mkdir(parents=True, exist_ok=True)
-    if link.is_symlink() or link.exists():
-        if link.is_symlink() or link.is_file():
+    if link.is_symlink():
+        link.unlink()
+    elif _is_reparse_link(link):
+        link.rmdir()
+    elif link.exists():
+        if link.is_file():
             link.unlink()
         else:
             shutil.rmtree(link)
-    link.symlink_to(target, target_is_directory=target.is_dir())
+    try:
+        link.symlink_to(target, target_is_directory=target.is_dir())
+    except OSError:
+        if platform.system() != "Windows":
+            raise
+        if target.is_dir():
+            link_str = str(link).replace("/", "\\")
+            target_str = str(target.resolve()).replace("/", "\\")
+            res = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", link_str, target_str],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            if res.returncode != 0:
+                shutil.copytree(target, link)
+        else:
+            shutil.copy2(target, link)
 
 
 def build_native_helpers(out_dir: Path, plat: platforms.PlatformBackend | None = None) -> dict[str, Path]:
@@ -95,12 +131,16 @@ def build_native_helpers(out_dir: Path, plat: platforms.PlatformBackend | None =
 def ensure_hashlink_libs() -> tuple[Path, Path, Path]:
     """Return (hl_patched_src_dir, libhl.a, libhl_libs.a)."""
     plat = platforms.current()
+    hl_src = ROOT / ".tools" / "hashlink-src"
+    if not (hl_src / "src" / "hl.h").is_file():
+        print("  | .tools/hashlink-src missing; bootstrapping portable toolchain automatically...", flush=True)
+        toolchain.ensure_toolchain()
     out = ROOT / "build" / f"hashlink-{plat.arch_tag}"
     libhl = out / "libhl.a"
     libhl_libs = out / "libhl_libs.a"
     patched = out / "hl-src-patched"
     if not (libhl.exists() and libhl_libs.exists() and (patched / "src" / "hl.h").exists()):
-        hashlink_patch.build_native_hl_static(ROOT / ".tools" / "hashlink-src", out)
+        hashlink_patch.build_native_hl_static(hl_src, out)
     return patched, libhl, libhl_libs
 
 
@@ -557,7 +597,8 @@ def compile_hlc_and_link(
     plat = platforms.current()
     heaps_clean = prepare_clean_heaps_lib(work, heaps_patched, overlay_dir)
     format_dir = toolchain.haxelib_dir("format")
-    hlsdl_dir = toolchain.haxelib_dir("hlsdl")
+    driver_lib = plat.hxml_driver_haxelib()
+    driver_dir = toolchain.haxelib_dir(driver_lib)
 
     hxml_path = out_dir / "dopamine-hlc.hxml"
     hxml_lines = [
@@ -570,7 +611,7 @@ def compile_hlc_and_link(
         "--main port.engine.HeapsMain",
         f"--hl {(hlc_dir / 'main.c').as_posix()}",
         "-D hl-ver=1.15.0",
-        "-D hlsdl=1.15.0",
+        f"-D {driver_lib}=1.15.0",
         "-D heaps=2.1.0",
         "-D format=3.7.1",
         "-D bh_port_gc_marks",
@@ -578,7 +619,7 @@ def compile_hlc_and_link(
         *[f"-D {d}" for d in plat.hxml_extra_defines()],
         f"--class-path {heaps_clean.as_posix()}",
         f"--class-path {format_dir.as_posix()}",
-        f"--class-path {hlsdl_dir.as_posix()}",
+        f"--class-path {driver_dir.as_posix()}",
         f"--class-path {heaps_patched.as_posix()}",
         f"--class-path {overlay_dir.as_posix()}",
     ]
@@ -648,7 +689,7 @@ def build_all(
     print(f"  | Found Brawlhalla {info.game_version} ({info.platform_kind}) at {info.resources_dir}", flush=True)
     print(f"  | SWF SHA-256: {info.swf_sha256[:16]}... ({info.swf_size:,} bytes)", flush=True)
 
-    if platforms.current().name in ("macos", "linux") and info.has_steam_air:
+    if platforms.current().name in ("macos", "linux", "windows") and info.has_steam_air:
         from pipeline import steam_attest
         try:
             rep = steam_attest.sync_install(info, write=True)

@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use dopamine_launcher_core::{
     run_launcher,
     theme::setting_row,
@@ -36,10 +38,7 @@ impl PlatformLauncher for WindowsLauncher {
     }
 
     fn supported_renderers(&self) -> &'static [(&'static str, &'static str)] {
-        &[
-            ("dx11", "Direct3D 11 (Recommended)"),
-            ("dx12", "Direct3D 12"),
-        ]
+        &[("dx11", "Direct3D 11")]
     }
 
     fn default_audio_mode(&self) -> &'static str {
@@ -150,7 +149,7 @@ mod tests {
         assert_eq!(l.default_audio_mode(), "native");
         assert_eq!(l.client_binary_name(), "DopamineBH.exe");
         assert!(l.supported_renderers().iter().any(|(id, _)| *id == "dx11"));
-        assert!(l.supported_renderers().iter().any(|(id, _)| *id == "dx12"));
+        assert!(!l.supported_renderers().iter().any(|(id, _)| *id == "dx12"));
         assert!(!l.supported_renderers().iter().any(|(id, _)| *id == "metal"));
     }
 }

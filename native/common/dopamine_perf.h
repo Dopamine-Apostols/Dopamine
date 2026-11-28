@@ -24,12 +24,10 @@ double dopamine_cpu_percent(void);
 double dopamine_gpu_percent(void);
 double dopamine_memory_mb(void);
 
-#ifndef _WIN32
 int dopamine_udp_open(const char *bind_ip, int bind_port, int *out_bound_port);
 int dopamine_udp_send(int handle, uint32_t ip_host_order, int port, const uint8_t *data, int len);
 int dopamine_udp_pop(int handle, uint8_t *out_buf, int max_len, uint32_t *out_ip, int *out_port, uint64_t *out_ns);
 void dopamine_udp_stats(int handle, double *jitter_ms, double *max_gap_ms, uint64_t *packets_in, uint64_t *dropped);
 void dopamine_udp_close(int handle);
-#endif
 
 #endif

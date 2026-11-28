@@ -16,11 +16,6 @@
 #include <math.h>
 #include "dopamine_perf.h"
 
-#ifdef DOPAMINE_HL_NATIVE
-#define HL_NAME(n) dopamine_##n
-#include <hl.h>
-#endif
-
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
@@ -36,6 +31,11 @@
 #include <unistd.h>
 #include <poll.h>
 #include <errno.h>
+#endif
+
+#ifdef DOPAMINE_HL_NATIVE
+#define HL_NAME(n) dopamine_##n
+#include <hl.h>
 #endif
 
 static inline void cpu_relax(void) {
@@ -140,7 +140,6 @@ int dopamine_tune_socket_fd(int fd, int is_tcp, int buf_bytes) {
 
 /* ---- Dedicated Low-Latency Non-Blocking UDP Match Socket Ringbuffer ---- */
 
-#ifndef _WIN32
 #define UDP_RING_SLOTS 256
 #define UDP_MAX_PKT    2048
 
@@ -153,9 +152,14 @@ typedef struct {
 } DopamineUdpSlot;
 
 typedef struct {
+#ifdef _WIN32
+    SOCKET fd;
+    HANDLE thread;
+#else
     int fd;
-    volatile int running;
     pthread_t thread;
+#endif
+    volatile int running;
     uint32_t head;
     uint32_t tail;
     uint64_t packets_in;
@@ -169,6 +173,104 @@ typedef struct {
 #define MAX_UDP_CHANNELS 8
 static DopamineUdpChannel *g_udp_channels[MAX_UDP_CHANNELS] = {0};
 
+static inline uint32_t udp_atomic_load_acq(const uint32_t *p) {
+#ifdef _MSC_VER
+    uint32_t v = *(const volatile uint32_t *)p;
+    _ReadWriteBarrier();
+    return v;
+#else
+    return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+#endif
+}
+
+static inline uint32_t udp_atomic_load_rlx(const uint32_t *p) {
+#ifdef _MSC_VER
+    return *(const volatile uint32_t *)p;
+#else
+    return __atomic_load_n(p, __ATOMIC_RELAXED);
+#endif
+}
+
+static inline void udp_atomic_store_rel(uint32_t *p, uint32_t v) {
+#ifdef _MSC_VER
+    _ReadWriteBarrier();
+    *(volatile uint32_t *)p = v;
+#else
+    __atomic_store_n(p, v, __ATOMIC_RELEASE);
+#endif
+}
+
+#ifdef _WIN32
+static void udp_ensure_wsa(void) {
+    static volatile LONG wsa_init = 0;
+    if (InterlockedCompareExchange(&wsa_init, 1, 0) == 0) {
+        WSADATA wsa;
+        if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+            InterlockedExchange(&wsa_init, 0);
+        } else {
+            InterlockedExchange(&wsa_init, 2);
+        }
+    } else {
+        while (InterlockedCompareExchange(&wsa_init, 2, 2) == 1) {
+            SwitchToThread();
+        }
+    }
+}
+
+static DWORD WINAPI udp_io_loop(LPVOID arg) {
+    DopamineUdpChannel *ch = (DopamineUdpChannel *)arg;
+    dopamine_boost_thread(0);
+
+    WSAPOLLFD pfd;
+    pfd.fd = ch->fd;
+    pfd.events = POLLRDNORM;
+    pfd.revents = 0;
+
+    while (ch->running) {
+        pfd.revents = 0;
+        int pr = WSAPoll(&pfd, 1, 20);
+        if (pr <= 0 || !(pfd.revents & POLLRDNORM)) continue;
+
+        for (;;) {
+            uint32_t h = udp_atomic_load_rlx(&ch->head);
+            uint32_t t = udp_atomic_load_acq(&ch->tail);
+            struct sockaddr_in from;
+            int from_len = (int)sizeof(from);
+            uint8_t tmp[UDP_MAX_PKT];
+
+            if ((h - t) >= UDP_RING_SLOTS) {
+                int n = recvfrom(ch->fd, (char *)tmp, (int)sizeof(tmp), 0, (struct sockaddr *)&from, &from_len);
+                if (n < 0) break;
+                ch->packets_dropped++;
+                continue;
+            }
+
+            DopamineUdpSlot *slot = &ch->slots[h & (UDP_RING_SLOTS - 1)];
+            int n = recvfrom(ch->fd, (char *)slot->data, UDP_MAX_PKT, 0, (struct sockaddr *)&from, &from_len);
+            if (n < 0) {
+                int err = WSAGetLastError();
+                if (err == WSAEWOULDBLOCK) break;
+                break;
+            }
+            uint64_t now = dopamine_now_ns();
+            if (ch->last_recv_ns != 0) {
+                double gap_ms = (double)(now - ch->last_recv_ns) * 1e-6;
+                if (gap_ms > ch->max_gap_ms) ch->max_gap_ms = gap_ms;
+                double dev = fabs(gap_ms - 16.6667);
+                ch->jitter_ema_ms += (dev - ch->jitter_ema_ms) * 0.0625;
+            }
+            ch->last_recv_ns = now;
+            slot->len = (uint16_t)n;
+            slot->src_ip = ntohl(from.sin_addr.s_addr);
+            slot->src_port = ntohs(from.sin_port);
+            slot->recv_ns = now;
+            ch->packets_in++;
+            udp_atomic_store_rel(&ch->head, h + 1);
+        }
+    }
+    return 0;
+}
+#else
 static void *udp_io_loop(void *arg) {
     DopamineUdpChannel *ch = (DopamineUdpChannel *)arg;
     dopamine_boost_thread(0);
@@ -182,8 +284,8 @@ static void *udp_io_loop(void *arg) {
         if (pr <= 0 || !(pfd.revents & POLLIN)) continue;
 
         for (;;) {
-            uint32_t h = __atomic_load_n(&ch->head, __ATOMIC_RELAXED);
-            uint32_t t = __atomic_load_n(&ch->tail, __ATOMIC_ACQUIRE);
+            uint32_t h = udp_atomic_load_rlx(&ch->head);
+            uint32_t t = udp_atomic_load_acq(&ch->tail);
             struct sockaddr_in from;
             socklen_t from_len = sizeof(from);
             uint8_t tmp[UDP_MAX_PKT];
@@ -214,11 +316,12 @@ static void *udp_io_loop(void *arg) {
             slot->src_port = ntohs(from.sin_port);
             slot->recv_ns = now;
             ch->packets_in++;
-            __atomic_store_n(&ch->head, h + 1, __ATOMIC_RELEASE);
+            udp_atomic_store_rel(&ch->head, h + 1);
         }
     }
     return NULL;
 }
+#endif
 
 int dopamine_udp_open(const char *bind_ip, int bind_port, int *out_bound_port) {
     int slot_idx = -1;
@@ -227,6 +330,48 @@ int dopamine_udp_open(const char *bind_ip, int bind_port, int *out_bound_port) {
     }
     if (slot_idx < 0) return -1;
 
+#ifdef _WIN32
+    udp_ensure_wsa();
+    SOCKET fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (fd == INVALID_SOCKET) return -2;
+
+    u_long nb = 1;
+    ioctlsocket(fd, FIONBIO, &nb);
+    /* Suppress WSAECONNRESET on unreachable UDP peers (classic Windows ICMP port-unreachable quirk) */
+    {
+        BOOL new_behavior = FALSE;
+        DWORD bytes_returned = 0;
+        WSAIoctl(fd, (DWORD)0x9800000C, &new_behavior, sizeof(new_behavior), NULL, 0, &bytes_returned, NULL, NULL);
+    }
+    dopamine_tune_socket_fd((int)fd, 0, 512 * 1024);
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)(bind_port > 0 ? bind_port : 0));
+    addr.sin_addr.s_addr = (bind_ip && bind_ip[0]) ? inet_addr(bind_ip) : INADDR_ANY;
+
+    if (bind(fd, (struct sockaddr *)&addr, (int)sizeof(addr)) != 0) {
+        closesocket(fd);
+        return -3;
+    }
+
+    int alen = (int)sizeof(addr);
+    if (getsockname(fd, (struct sockaddr *)&addr, &alen) == 0 && out_bound_port) {
+        *out_bound_port = (int)ntohs(addr.sin_port);
+    }
+
+    DopamineUdpChannel *ch = (DopamineUdpChannel *)calloc(1, sizeof(DopamineUdpChannel));
+    if (!ch) { closesocket(fd); return -4; }
+    ch->fd = fd;
+    ch->running = 1;
+    ch->thread = CreateThread(NULL, 0, udp_io_loop, ch, 0, NULL);
+    if (!ch->thread) {
+        closesocket(fd);
+        free(ch);
+        return -5;
+    }
+#else
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) return -2;
 
@@ -259,6 +404,7 @@ int dopamine_udp_open(const char *bind_ip, int bind_port, int *out_bound_port) {
         free(ch);
         return -5;
     }
+#endif
     g_udp_channels[slot_idx] = ch;
     return slot_idx;
 }
@@ -270,14 +416,18 @@ int dopamine_udp_send(int handle, uint32_t ip_host_order, int port, const uint8_
     to.sin_family = AF_INET;
     to.sin_port = htons((uint16_t)port);
     to.sin_addr.s_addr = htonl(ip_host_order);
+#ifdef _WIN32
+    return sendto(g_udp_channels[handle]->fd, (const char *)data, len, 0, (struct sockaddr *)&to, (int)sizeof(to));
+#else
     return (int)sendto(g_udp_channels[handle]->fd, data, (size_t)len, 0, (struct sockaddr *)&to, sizeof(to));
+#endif
 }
 
 int dopamine_udp_pop(int handle, uint8_t *out_buf, int max_len, uint32_t *out_ip, int *out_port, uint64_t *out_ns) {
     if (handle < 0 || handle >= MAX_UDP_CHANNELS || !g_udp_channels[handle]) return 0;
     DopamineUdpChannel *ch = g_udp_channels[handle];
-    uint32_t t = __atomic_load_n(&ch->tail, __ATOMIC_RELAXED);
-    uint32_t h = __atomic_load_n(&ch->head, __ATOMIC_ACQUIRE);
+    uint32_t t = udp_atomic_load_rlx(&ch->tail);
+    uint32_t h = udp_atomic_load_acq(&ch->head);
     if (t == h) return 0;
     DopamineUdpSlot *slot = &ch->slots[t & (UDP_RING_SLOTS - 1)];
     int n = slot->len < max_len ? slot->len : max_len;
@@ -285,7 +435,7 @@ int dopamine_udp_pop(int handle, uint8_t *out_buf, int max_len, uint32_t *out_ip
     if (out_ip) *out_ip = slot->src_ip;
     if (out_port) *out_port = slot->src_port;
     if (out_ns) *out_ns = slot->recv_ns;
-    __atomic_store_n(&ch->tail, t + 1, __ATOMIC_RELEASE);
+    udp_atomic_store_rel(&ch->tail, t + 1);
     return n;
 }
 
@@ -304,11 +454,16 @@ void dopamine_udp_close(int handle) {
     DopamineUdpChannel *ch = g_udp_channels[handle];
     g_udp_channels[handle] = NULL;
     ch->running = 0;
+#ifdef _WIN32
+    WaitForSingleObject(ch->thread, 2000);
+    CloseHandle(ch->thread);
+    closesocket(ch->fd);
+#else
     pthread_join(ch->thread, NULL);
     close(ch->fd);
+#endif
     free(ch);
 }
-#endif
 
 /* ---- HashLink Native Bindings ---- */
 
@@ -328,26 +483,15 @@ HL_PRIM int HL_NAME(arch_tag)(void) {
 }
 
 HL_PRIM int HL_NAME(net_udp_open)(vbyte *bind_ip, int bind_port, int *out_port) {
-#ifndef _WIN32
     return dopamine_udp_open((const char *)bind_ip, bind_port, out_port);
-#else
-    (void)bind_ip; (void)bind_port; (void)out_port;
-    return -1;
-#endif
 }
 
 HL_PRIM int HL_NAME(net_udp_send)(int handle, int ip_host, int port, vbyte *data, int offset, int len) {
-#ifndef _WIN32
     if (!data || offset < 0 || len <= 0) return -1;
     return dopamine_udp_send(handle, (uint32_t)ip_host, port, (const uint8_t *)data + offset, len);
-#else
-    (void)handle; (void)ip_host; (void)port; (void)data; (void)offset; (void)len;
-    return -1;
-#endif
 }
 
 HL_PRIM int HL_NAME(net_udp_pop)(int handle, vbyte *out_buf, int max_len, int *out_ip, int *out_port) {
-#ifndef _WIN32
     uint32_t ip = 0;
     int port = 0;
     int n = dopamine_udp_pop(handle, (uint8_t *)out_buf, max_len, &ip, &port, NULL);
@@ -356,18 +500,10 @@ HL_PRIM int HL_NAME(net_udp_pop)(int handle, vbyte *out_buf, int max_len, int *o
         if (out_port) *out_port = port;
     }
     return n;
-#else
-    (void)handle; (void)out_buf; (void)max_len; (void)out_ip; (void)out_port;
-    return 0;
-#endif
 }
 
 HL_PRIM void HL_NAME(net_udp_close)(int handle) {
-#ifndef _WIN32
     dopamine_udp_close(handle);
-#else
-    (void)handle;
-#endif
 }
 
 DEFINE_PRIM(_F64, now_seconds, _NO_ARG);
