@@ -86,6 +86,7 @@ DopamineBH/
     linux/               # Linux launcher (dopamine-studio-linux): Wayland/X11, GameMode, Wine64 Wwise settings
     macos/               # macOS launcher (dopamine-studio-macos): Apple Metal HUD, P-Core QoS, Rosetta Wwise settings
     windows/             # Windows launcher (dopamine-studio-windows): Direct3D 11, Win32 1ms timer, GC priority
+    installer-linux/     # Self-contained Linux GUI/CLI Setup binary (DopamineBH-Setup-linux-x86_64)
     installer-windows/   # Self-contained Windows GUI/CLI Setup .exe (DopamineBH-Setup-x64.exe)
   THIRD_PARTY_LICENSES.md
 ```
@@ -115,11 +116,13 @@ To prevent changes on one OS from breaking another:
     3. Add `C:\msys64\clang64\bin` to your User `PATH`.
     4. For building `DopamineBH Studio` from source, install Rust (`rustup`) with the matching LLVM target: `rustup default stable-x86_64-pc-windows-gnullvm`.
     5. DirectX 11 (`d3d11`, `dxgi`, `d3dcompiler`) and Windows SDK import libraries are bundled with MSYS2 CLANG64; `DopamineBH.exe` links `libpng`, `libturbojpeg`, `libuv`, `zlib`, and `libc++` statically so it runs standalone alongside `Adobe AIR.dll`.
-- **Linux system packages**:
-  - **Arch / CachyOS**: `clang gcc pkgconf python git rust sdl2 libglvnd libpng libjpeg-turbo libuv zlib libxkbcommon openssl fontconfig libxcb ttf-dejavu` (+ optional `wine` for Wwise game audio)
-  - **Debian / Ubuntu**: `clang gcc g++ pkg-config python3 git cargo libsdl2-dev libgl-dev libpng-dev libturbojpeg0-dev libuv1-dev zlib1g-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libfontconfig1-dev fonts-dejavu-core` (+ optional `wine wine64-tools` for Wwise game audio)
-  - **Fedora**: `clang gcc gcc-c++ pkgconf-pkg-config python3 git cargo SDL2-devel mesa-libGL-devel libpng-devel turbojpeg-devel libuv-devel zlib-devel libxcb-devel libxkbcommon-devel openssl-devel fontconfig-devel dejavu-sans-fonts` (+ optional `wine wine-devel` for Wwise game audio)
-  - Note: Native Wayland OpenGL works out of the box; if a compositor has SDL2/Wayland context issues, run with `SDL_VIDEODRIVER=x11`.
+- **Linux (`x86_64`)**:
+  - **One-Click Installer**: Build or run `dist/DopamineBH-Setup-linux-x86_64` (`python3 dopamine.py installer`). The self-contained Setup wizard installs **DopamineBH Studio** into `$XDG_DATA_HOME/DopamineBH` (default `~/.local/share/DopamineBH`), detects your distro (`pacman` / `apt-get` / `dnf`) and installs missing C/C++/SDL2/HashLink packages (plus optional Wine for Wwise game audio) via `pkexec`/`sudo`, bootstraps the portable `.tools/` toolchain (`dopamine.py setup`), installs `~/.local/bin/dopamine-studio`, Application Menu & Desktop `.desktop` entries, and writes `<install_dir>/uninstall-dopaminebh.sh`. Supports headless CLI flags (`./dist/DopamineBH-Setup-linux-x86_64 --silent --dir <path>`).
+  - **Manual System Packages**:
+    - **Arch / CachyOS**: `clang gcc pkgconf python git rust sdl2 libglvnd libpng libjpeg-turbo libuv zlib libxkbcommon openssl fontconfig libxcb ttf-dejavu` (+ optional `wine` for Wwise game audio)
+    - **Debian / Ubuntu**: `clang gcc g++ pkg-config python3 git cargo libsdl2-dev libgl-dev libpng-dev libturbojpeg0-dev libuv1-dev zlib1g-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libfontconfig1-dev fonts-dejavu-core` (+ optional `wine wine64-tools` for Wwise game audio)
+    - **Fedora**: `clang gcc gcc-c++ pkgconf-pkg-config python3 git cargo SDL2-devel mesa-libGL-devel libpng-devel turbojpeg-devel libuv-devel zlib-devel libxcb-devel libxkbcommon-devel openssl-devel fontconfig-devel dejavu-sans-fonts` (+ optional `wine wine-devel` for Wwise game audio)
+    - Note: Native Wayland OpenGL works out of the box; if a compositor has SDL2/Wayland context issues, run with `SDL_VIDEODRIVER=x11`.
 - **macOS (Homebrew)**: `sdl2-compat` (or `sdl2`), `libpng`, `jpeg-turbo`, `libuv`, `zlib`.
 
 ## Quickstart
@@ -141,8 +144,8 @@ python3 dopamine.py run
 # 5. Build and launch the OS-specific DopamineBH Studio GUI
 python3 dopamine.py launcher
 
-# 6. (Windows) Package the self-contained Setup executable into dist/DopamineBH-Setup-x64.exe
-python dopamine.py installer
+# 6. Package the self-contained OS installer (Linux: dist/DopamineBH-Setup-linux-x86_64, Windows: dist/DopamineBH-Setup-x64.exe)
+python3 dopamine.py installer
 
 # 7. Run C, Python, and Rust test suites
 python3 dopamine.py test

@@ -5,7 +5,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
 #[cfg(windows)]
-fn resolve_windows_python(fallback: &str) -> String {
+fn resolve_python(fallback: &str) -> String {
     if let Ok(explicit) = std::env::var("DOPAMINE_PYTHON") {
         let p = PathBuf::from(explicit.trim());
         if p.is_file() {
@@ -55,12 +55,39 @@ fn resolve_windows_python(fallback: &str) -> String {
 }
 
 #[cfg(not(windows))]
-fn resolve_windows_python(fallback: &str) -> String {
+fn resolve_python(fallback: &str) -> String {
+    if let Ok(explicit) = std::env::var("DOPAMINE_PYTHON") {
+        let p = PathBuf::from(explicit.trim());
+        if p.is_file() {
+            return p.to_string_lossy().to_string();
+        }
+    }
+    if fallback.contains('/') {
+        return fallback.to_string();
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let cand = dir.join(fallback);
+            if cand.is_file() {
+                return cand.to_string_lossy().to_string();
+            }
+        }
+    }
+    for standard in [
+        "/usr/bin/python3",
+        "/usr/local/bin/python3",
+        "/opt/homebrew/bin/python3",
+    ] {
+        let cand = PathBuf::from(standard);
+        if cand.is_file() {
+            return standard.to_string();
+        }
+    }
     fallback.to_string()
 }
 
 #[cfg(windows)]
-fn apply_windows_spawn_extras(cmd: &mut Command, py_exe: &str) {
+fn apply_spawn_extras(cmd: &mut Command, py_exe: &str) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     cmd.creation_flags(CREATE_NO_WINDOW);
@@ -88,7 +115,31 @@ fn apply_windows_spawn_extras(cmd: &mut Command, py_exe: &str) {
 }
 
 #[cfg(not(windows))]
-fn apply_windows_spawn_extras(_cmd: &mut Command, _py_exe: &str) {}
+fn apply_spawn_extras(cmd: &mut Command, py_exe: &str) {
+    // Desktop (.desktop) launches can inherit a minimal PATH; append missing standard bin dirs.
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    let mut extras = Vec::new();
+    if let Some(parent) = PathBuf::from(py_exe).parent() {
+        if parent.is_dir() {
+            extras.push(parent.to_path_buf());
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        extras.push(PathBuf::from(home).join(".local").join("bin"));
+    }
+    extras.push(PathBuf::from("/usr/local/bin"));
+    extras.push(PathBuf::from("/usr/bin"));
+    for extra in extras {
+        if extra.is_dir() && !dirs.iter().any(|d| d == &extra) {
+            dirs.push(extra);
+        }
+    }
+    if let Ok(joined) = std::env::join_paths(&dirs) {
+        cmd.env("PATH", joined);
+    }
+}
 
 fn read_lossy_lines<R: Read, F: FnMut(String)>(reader: R, mut on_line: F) {
     let mut br = BufReader::new(reader);
@@ -152,7 +203,7 @@ impl TaskRunner {
         self.active_name = Some(label.to_string());
         self.rx = Some(rx);
         let label_owned = label.to_string();
-        let py = resolve_windows_python(python_cmd);
+        let py = resolve_python(python_cmd);
 
         thread::spawn(move || {
             let mut cmd = Command::new(&py);
@@ -164,7 +215,7 @@ impl TaskRunner {
                 .env("PYTHONIOENCODING", "utf-8:replace")
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
-            apply_windows_spawn_extras(&mut cmd, &py);
+            apply_spawn_extras(&mut cmd, &py);
 
             let _ = tx.send(TaskEvent::Line(format!(
                 "$ {py} dopamine.py {}",
@@ -282,5 +333,12 @@ mod tests {
         assert_eq!(out[0], "line1");
         assert!(out[1].contains("pseudo-ops"));
         assert_eq!(out[2], "line3");
+    }
+
+    #[test]
+    fn resolve_python_returns_non_empty_executable() {
+        let resolved = resolve_python("python3");
+        assert!(!resolved.is_empty());
+        assert_eq!(resolve_python("/custom/bin/python3"), "/custom/bin/python3");
     }
 }
