@@ -1,8 +1,26 @@
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
+
+fn read_lossy_lines<R: Read, F: FnMut(String)>(reader: R, mut on_line: F) {
+    let mut br = BufReader::new(reader);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match br.read_until(b'\n', &mut buf) {
+            Ok(0) => break,
+            Ok(_) => {
+                while matches!(buf.last(), Some(b'\n' | b'\r')) {
+                    buf.pop();
+                }
+                on_line(String::from_utf8_lossy(&buf).into_owned());
+            }
+            Err(_) => break,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum TaskEvent {
@@ -56,6 +74,8 @@ impl TaskRunner {
                 .arg(root.join("dopamine.py"))
                 .args(&args)
                 .current_dir(&root)
+                .env("PYTHONUTF8", "1")
+                .env("PYTHONIOENCODING", "utf-8:replace")
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
 
@@ -79,14 +99,14 @@ impl TaskRunner {
 
                     let err_thread = stderr.map(|se| {
                         thread::spawn(move || {
-                            for line in BufReader::new(se).lines().map_while(Result::ok) {
+                            read_lossy_lines(se, |line| {
                                 let _ = tx_err.send(TaskEvent::Line(format!("[err] {line}")));
-                            }
+                            });
                         })
                     });
 
                     if let Some(so) = stdout {
-                        for line in BufReader::new(so).lines().map_while(Result::ok) {
+                        read_lossy_lines(so, |line| {
                             if let Some((cur, tot, msg)) = parse_step(&line) {
                                 let _ = tx.send(TaskEvent::Progress {
                                     current: cur,
@@ -95,7 +115,7 @@ impl TaskRunner {
                                 });
                             }
                             let _ = tx.send(TaskEvent::Line(line));
-                        }
+                        });
                     }
 
                     if let Some(t) = err_thread {
@@ -163,5 +183,17 @@ mod tests {
         let parsed = parse_step("step 4/8: Bridging version symbols").expect("step");
         assert_eq!(parsed, (4, 8, "Bridging version symbols".to_string()));
         assert!(parse_step("normal log line").is_none());
+    }
+
+    #[test]
+    fn read_lossy_lines_survives_non_utf8_bytes() {
+        // Windows cp1252 encodes '§' as 0xA7, which is invalid UTF-8 and must not close the pipe early.
+        let raw: &[u8] = b"line1\r\n20 contain \xa7\xa7 pseudo-ops\r\nline3\n";
+        let mut out = Vec::new();
+        read_lossy_lines(raw, |l| out.push(l));
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0], "line1");
+        assert!(out[1].contains("pseudo-ops"));
+        assert_eq!(out[2], "line3");
     }
 }

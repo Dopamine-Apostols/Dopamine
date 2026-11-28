@@ -331,6 +331,14 @@ def cmd_clean(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Ensure piped stdout/stderr on Windows always emit UTF-8 (avoiding cp1252 bytes like 0xA7 for '§'
+    # or UnicodeEncodeError when launched from DopamineBH Studio or redirected logs).
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            try:
+                _stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     ap = argparse.ArgumentParser(prog="dopamine", description="DopamineBH high-performance native Brawlhalla client")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
