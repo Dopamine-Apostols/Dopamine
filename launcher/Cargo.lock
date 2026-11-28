@@ -844,6 +844,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dopamine-updater"
+version = "0.2.0"
+dependencies = [
+ "dopamine-launcher-core",
+ "flate2",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "downcast-rs"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

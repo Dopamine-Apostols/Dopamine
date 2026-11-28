@@ -31,6 +31,9 @@ pub trait PlatformLauncher {
     /// Expected built native client executable filename inside `build/client/`.
     fn client_binary_name(&self) -> &'static str;
 
+    /// Expected GitHub Release updater binary asset name for this OS/architecture.
+    fn updater_asset_name(&self) -> String;
+
     /// Python command used to invoke `dopamine.py`.
     fn python_command(&self) -> &'static str;
 

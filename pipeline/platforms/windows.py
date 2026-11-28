@@ -48,6 +48,10 @@ class WindowsPlatform(PlatformBackend):
     def default_audio_mode(self) -> str:
         return "native"
 
+    @property
+    def updater_asset_name(self) -> str:
+        return "DopamineBH-Updater-windows-x64.exe"
+
     def c_compiler(self) -> str:
         return _find_tool("CC", ("clang",), "clang")
 

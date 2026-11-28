@@ -56,6 +56,10 @@ impl PlatformLauncher for WindowsLauncher {
         "DopamineBH.exe"
     }
 
+    fn updater_asset_name(&self) -> String {
+        dopamine_launcher_core::updater::updater_asset_name_for("windows", std::env::consts::ARCH)
+    }
+
     fn python_command(&self) -> &'static str {
         "python"
     }

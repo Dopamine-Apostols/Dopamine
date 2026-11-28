@@ -258,6 +258,34 @@ class TestPlatformIsolation(unittest.TestCase):
             self.assertTrue((launcher_dir / inst_name / "build.rs").is_file())
             self.assertTrue((launcher_dir / inst_name / "src" / "main.rs").is_file())
 
+        # Standalone cross-platform updater crate and per-OS dependency backends
+        updater_dir = launcher_dir / "updater"
+        for rel in (
+            "Cargo.toml",
+            "src/main.rs",
+            "src/source.rs",
+            "src/build.rs",
+            "src/deps/mod.rs",
+            "src/deps/linux.rs",
+            "src/deps/macos.rs",
+            "src/deps/windows.rs",
+        ):
+            self.assertTrue((updater_dir / rel).is_file(), f"missing updater file {rel}")
+
+        self.assertEqual(platforms.get_platform("Linux", "x86_64").updater_asset_name, "DopamineBH-Updater-linux-x86_64")
+        self.assertEqual(platforms.get_platform("Darwin", "arm64").updater_asset_name, "DopamineBH-Updater-macos-arm64")
+        self.assertEqual(platforms.get_platform("Darwin", "x86_64").updater_asset_name, "DopamineBH-Updater-macos-x86_64")
+        self.assertEqual(platforms.get_platform("Windows", "AMD64").updater_asset_name, "DopamineBH-Updater-windows-x64.exe")
+
+        rel_ci = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        for expected in (
+            "DopamineBH-Updater-windows-x64.exe",
+            "DopamineBH-Updater-linux-x86_64",
+            "DopamineBH-Updater-macos-arm64",
+            "sha256sum DopamineBH-Setup-* DopamineBH-Updater-* > SHA256SUMS.txt",
+        ):
+            self.assertIn(expected, rel_ci)
+
         # Ensure OS-specific conditionals stay out of native/common/dopamine_ane.c
         common_ane = (native_dir / "common" / "dopamine_ane.c").read_text(encoding="utf-8")
         self.assertNotIn("__APPLE__", common_ane)

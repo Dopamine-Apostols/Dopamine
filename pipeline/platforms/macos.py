@@ -39,6 +39,10 @@ class MacOSPlatform(PlatformBackend):
     def default_audio_mode(self) -> str:
         return "async-helper" if self.clang_arch == "arm64" else "native"
 
+    @property
+    def updater_asset_name(self) -> str:
+        return f"DopamineBH-Updater-macos-{self.clang_arch}"
+
     def hxml_extra_defines(self) -> list[str]:
         return ["dopamine_metal"]
 

@@ -1,7 +1,7 @@
 use std::io::{BufRead, BufReader, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
 #[cfg(windows)]
@@ -396,6 +396,19 @@ impl TaskRunner {
         });
     }
 
+    pub fn start_task<F>(&mut self, label: &str, task: F)
+    where
+        F: FnOnce(Sender<TaskEvent>) + Send + 'static,
+    {
+        if self.is_busy() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.active_name = Some(label.to_string());
+        self.rx = Some(rx);
+        thread::spawn(move || task(tx));
+    }
+
     pub fn poll(&mut self) -> Vec<TaskEvent> {
         let mut events = Vec::new();
         let mut done = false;
@@ -413,6 +426,69 @@ impl TaskRunner {
         }
         events
     }
+}
+
+pub fn stream_command(
+    program: &Path,
+    args: &[String],
+    cwd: &Path,
+    tx: &Sender<TaskEvent>,
+) -> Result<i32, String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let _ = tx.send(TaskEvent::Line(format!(
+        "$ {} {}",
+        program.display(),
+        args.join(" ")
+    )));
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("failed to launch {}: {e}", program.display()))?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let tx_err = tx.clone();
+
+    let err_thread = stderr.map(|se| {
+        thread::spawn(move || {
+            read_lossy_lines(se, |line| {
+                let _ = tx_err.send(TaskEvent::Line(format!("[err] {line}")));
+            });
+        })
+    });
+
+    if let Some(so) = stdout {
+        read_lossy_lines(so, |line| {
+            if let Some((cur, tot, msg)) = parse_step(&line) {
+                let _ = tx.send(TaskEvent::Progress {
+                    current: cur,
+                    total: tot,
+                    label: msg,
+                });
+            }
+            let _ = tx.send(TaskEvent::Line(line));
+        });
+    }
+
+    if let Some(t) = err_thread {
+        let _ = t.join();
+    }
+
+    let status = child
+        .wait()
+        .map_err(|e| format!("wait failed for {}: {e}", program.display()))?;
+    Ok(status.code().unwrap_or(-1))
 }
 
 pub fn parse_step(line: &str) -> Option<(u32, u32, String)> {

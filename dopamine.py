@@ -354,6 +354,43 @@ def cmd_installer(args: argparse.Namespace) -> int:
         return 1
 
 
+def cmd_updater(args: argparse.Namespace) -> int:
+    launcher_dir = ROOT / "launcher"
+    if not (launcher_dir / "updater" / "Cargo.toml").exists():
+        print(f"Updater crate not found at {launcher_dir / 'updater'}", file=sys.stderr)
+        return 1
+    cargo = shutil.which("cargo")
+    if not cargo:
+        print("cargo not found; install Rust to build DopamineBH Updater.", file=sys.stderr)
+        return 1
+    plat = platforms.current()
+    print(f"Building dopamine-updater (release) for {plat.name}/{plat.arch_tag}...", flush=True)
+    rc = subprocess.call([cargo, "build", "--release", "-p", "dopamine-updater"], cwd=launcher_dir)
+    if rc != 0:
+        return rc
+    built = launcher_dir / "target" / "release" / f"dopamine-updater{plat.exe_suffix}"
+    if not built.is_file():
+        print(f"Expected updater binary not found at {built}", file=sys.stderr)
+        return 1
+    dest = (args.out or (ROOT / "dist" / plat.updater_asset_name)).resolve()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(built, dest)
+    if platform.system() != "Windows":
+        dest.chmod(0o755)
+    if platform.system() == "Darwin":
+        codesign = shutil.which("codesign")
+        if not codesign:
+            print("codesign not found; Xcode Command Line Tools required on macOS.", file=sys.stderr)
+            return 1
+        if subprocess.call([codesign, "--force", "--sign", "-", str(dest)]) != 0:
+            return 1
+        if subprocess.call([codesign, "--verify", "--strict", str(dest)]) != 0:
+            return 1
+    size_mb = dest.stat().st_size / (1024 * 1024)
+    print(f"Updater ready: {dest} ({size_mb:.2f} MB)", flush=True)
+    return 0
+
+
 def cmd_clean(args: argparse.Namespace) -> int:
     targets = [ROOT / "build" / "work", ROOT / "build" / "client"]
     if args.all:
@@ -444,6 +481,17 @@ def main(argv: list[str] | None = None) -> int:
         help="Reuse existing release Studio binary instead of rebuilding",
     )
 
+    p_upd = sub.add_parser(
+        "updater",
+        help="Build standalone OS updater binary (Linux: dist/DopamineBH-Updater-linux-x86_64, macOS: dist/DopamineBH-Updater-macos-<arch>, Windows: dist/DopamineBH-Updater-windows-x64.exe)",
+    )
+    p_upd.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="Output updater binary path (defaults to dist/<OS updater asset name>)",
+    )
+
     p_cln = sub.add_parser("clean", help="Remove local build work artifacts")
     p_cln.add_argument("--all", action="store_true")
 
@@ -459,6 +507,7 @@ def main(argv: list[str] | None = None) -> int:
         "test": cmd_test,
         "launcher": cmd_launcher,
         "installer": cmd_installer,
+        "updater": cmd_updater,
         "clean": cmd_clean,
     }
     return dispatch[args.cmd](args)

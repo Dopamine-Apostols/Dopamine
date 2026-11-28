@@ -73,6 +73,10 @@ impl PlatformLauncher for LinuxLauncher {
         "DopamineBH"
     }
 
+    fn updater_asset_name(&self) -> String {
+        dopamine_launcher_core::updater::updater_asset_name_for("linux", std::env::consts::ARCH)
+    }
+
     fn python_command(&self) -> &'static str {
         "python3"
     }
