@@ -253,6 +253,10 @@ class TestPlatformIsolation(unittest.TestCase):
             self.assertTrue((launcher_dir / os_name / "src" / "main.rs").is_file())
             plat = platforms.get_platform({"linux": "Linux", "macos": "Darwin", "windows": "Windows"}[os_name], "x86_64")
             self.assertEqual(plat.launcher_crate_name, f"dopamine-studio-{os_name}")
+        for inst_name in ("installer-linux", "installer-windows"):
+            self.assertTrue((launcher_dir / inst_name / "Cargo.toml").is_file())
+            self.assertTrue((launcher_dir / inst_name / "build.rs").is_file())
+            self.assertTrue((launcher_dir / inst_name / "src" / "main.rs").is_file())
 
         # Ensure OS-specific conditionals stay out of native/common/dopamine_ane.c
         common_ane = (native_dir / "common" / "dopamine_ane.c").read_text(encoding="utf-8")
@@ -987,6 +991,81 @@ class TestMacosInstaller(unittest.TestCase):
                 self.assertTrue(os.access(bin_path, os.X_OK))
             self.assertEqual(plistlib.loads(plist_path.read_bytes())["CFBundleExecutable"], "DopamineBH-Setup-macos")
 
+
+class TestLinuxInstaller(unittest.TestCase):
+    def test_collect_payload_and_pack_dbh1_roundtrip(self) -> None:
+        import gzip
+        import struct
+        from pipeline import installer_linux
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            fake_studio = d / "dopamine-studio-linux"
+            fake_studio.write_bytes(b"\x7fELF_FAKE_STUDIO")
+
+            files = installer_linux.collect_payload_files(ROOT, fake_studio)
+            rels = {rel for rel, _ in files}
+            self.assertIn("dopamine-studio-linux", rels)
+            self.assertIn("dopamine.py", rels)
+            self.assertIn("pipeline/build_client.py", rels)
+            self.assertIn("pipeline/platforms/linux.py", rels)
+            self.assertIn("native/common/dopamine_ane.c", rels)
+            self.assertTrue(any(r.startswith("engine/") for r in rels))
+            for rel in rels:
+                self.assertNotIn("__pycache__", rel)
+                if rel != "dopamine-studio-linux":
+                    self.assertNotIn(Path(rel).suffix.lower(), installer_linux.FORBIDDEN_EXTENSIONS)
+
+            out_gz = d / "payload-linux.dbh1.gz"
+            stats = installer_linux.pack_dbh1_bundle(files[:5], out_gz)
+            self.assertEqual(stats["file_count"], 5)
+            self.assertGreater(stats["compressed_bytes"], 0)
+
+            with gzip.open(out_gz, "rb") as gz:
+                self.assertEqual(gz.read(4), b"DBH1")
+                (count,) = struct.unpack("<I", gz.read(4))
+                self.assertEqual(count, 5)
+                decoded = []
+                for _ in range(count):
+                    (plen,) = struct.unpack("<I", gz.read(4))
+                    rel = gz.read(plen).decode("utf-8")
+                    (flen,) = struct.unpack("<Q", gz.read(8))
+                    data = gz.read(flen)
+                    decoded.append((rel, len(data)))
+                self.assertEqual([r for r, _ in decoded], [r for r, _ in files[:5]])
+
+    def test_collect_payload_rejects_proprietary_and_binary_files(self) -> None:
+        from pipeline import installer_linux
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "dopamine.py").write_text("# cli\n", encoding="utf-8")
+            (root / "pipeline").mkdir()
+            (root / "pipeline" / "ok.py").write_text("# ok\n", encoding="utf-8")
+            studio = root / "dopamine-studio-linux"
+            studio.write_bytes(b"\x7fELF")
+
+            ok_files = installer_linux.collect_payload_files(root, studio)
+            self.assertEqual([r for r, _ in ok_files], ["dopamine-studio-linux", "dopamine.py", "pipeline/ok.py"])
+
+            for bad_name in (
+                "BrawlhallaAir.swf",
+                "Game.swz",
+                "Init.bnk",
+                "sfx.wem",
+                "libAdobeAIR.so",
+                "SoundEngineExtension.dll",
+                "client.hl",
+                "obj.o",
+                "libhl.a",
+                "rogue.exe",
+            ):
+                bad_path = root / "engine" / bad_name
+                bad_path.parent.mkdir(parents=True, exist_ok=True)
+                bad_path.write_bytes(b"BAD")
+                with self.assertRaises(ValueError):
+                    installer_linux.collect_payload_files(root, studio)
+                bad_path.unlink()
 
 if __name__ == "__main__":
     unittest.main()

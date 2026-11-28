@@ -1,0 +1,15 @@
+[package]
+name = "dopamine-installer-linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "DopamineBH-Setup-linux-x86_64"
+path = "src/main.rs"
+
+[dependencies]
+dopamine-launcher-core = { path = "../core" }
+eframe.workspace = true
+flate2 = "1.1"

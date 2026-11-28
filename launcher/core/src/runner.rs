@@ -5,7 +5,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
 #[cfg(windows)]
-fn resolve_windows_python(fallback: &str) -> String {
+fn resolve_python(fallback: &str) -> String {
     if let Ok(explicit) = std::env::var("DOPAMINE_PYTHON") {
         let p = PathBuf::from(explicit.trim());
         if p.is_file() {
@@ -73,7 +73,7 @@ fn is_python_311_or_newer(exe: &PathBuf) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn resolve_macos_python(fallback: &str) -> String {
+fn resolve_python(fallback: &str) -> String {
     if let Ok(explicit) = std::env::var("DOPAMINE_PYTHON") {
         let p = PathBuf::from(explicit.trim());
         if p.is_file() {
@@ -81,10 +81,7 @@ fn resolve_macos_python(fallback: &str) -> String {
         }
     }
     if fallback.contains('/') {
-        let p = PathBuf::from(fallback);
-        if p.is_file() {
-            return fallback.to_string();
-        }
+        return fallback.to_string();
     }
 
     let mut candidates: Vec<PathBuf> = vec![
@@ -131,8 +128,40 @@ fn resolve_macos_python(fallback: &str) -> String {
     fallback.to_string()
 }
 
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn resolve_python(fallback: &str) -> String {
+    if let Ok(explicit) = std::env::var("DOPAMINE_PYTHON") {
+        let p = PathBuf::from(explicit.trim());
+        if p.is_file() {
+            return p.to_string_lossy().to_string();
+        }
+    }
+    if fallback.contains('/') {
+        return fallback.to_string();
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let cand = dir.join(fallback);
+            if cand.is_file() {
+                return cand.to_string_lossy().to_string();
+            }
+        }
+    }
+    for standard in [
+        "/usr/bin/python3",
+        "/usr/local/bin/python3",
+        "/opt/homebrew/bin/python3",
+    ] {
+        let cand = PathBuf::from(standard);
+        if cand.is_file() {
+            return standard.to_string();
+        }
+    }
+    fallback.to_string()
+}
+
 #[cfg(windows)]
-fn apply_windows_spawn_extras(cmd: &mut Command, py_exe: &str) {
+fn apply_spawn_extras(cmd: &mut Command, py_exe: &str) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     cmd.creation_flags(CREATE_NO_WINDOW);
@@ -193,33 +222,36 @@ fn build_macos_env_path(existing: &str, py_exe: &str) -> String {
 }
 
 #[cfg(target_os = "macos")]
-fn apply_macos_spawn_extras(cmd: &mut Command, py_exe: &str) {
+fn apply_spawn_extras(cmd: &mut Command, py_exe: &str) {
     let cur = std::env::var("PATH").unwrap_or_default();
     cmd.env("PATH", build_macos_env_path(&cur, py_exe));
 }
 
-fn resolve_python(fallback: &str) -> String {
-    #[cfg(windows)]
-    {
-        return resolve_windows_python(fallback);
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn apply_spawn_extras(cmd: &mut Command, py_exe: &str) {
+    // Desktop (.desktop) launches can inherit a minimal PATH; append missing standard bin dirs.
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    let mut extras = Vec::new();
+    if let Some(parent) = PathBuf::from(py_exe).parent() {
+        if parent.is_dir() {
+            extras.push(parent.to_path_buf());
+        }
     }
-    #[cfg(target_os = "macos")]
-    {
-        return resolve_macos_python(fallback);
+    if let Ok(home) = std::env::var("HOME") {
+        extras.push(PathBuf::from(home).join(".local").join("bin"));
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        fallback.to_string()
+    extras.push(PathBuf::from("/usr/local/bin"));
+    extras.push(PathBuf::from("/usr/bin"));
+    for extra in extras {
+        if extra.is_dir() && !dirs.iter().any(|d| d == &extra) {
+            dirs.push(extra);
+        }
     }
-}
-
-fn apply_platform_spawn_extras(cmd: &mut Command, py_exe: &str) {
-    #[cfg(windows)]
-    apply_windows_spawn_extras(cmd, py_exe);
-    #[cfg(target_os = "macos")]
-    apply_macos_spawn_extras(cmd, py_exe);
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let _ = (cmd, py_exe);
+    if let Ok(joined) = std::env::join_paths(&dirs) {
+        cmd.env("PATH", joined);
+    }
 }
 
 fn read_lossy_lines<R: Read, F: FnMut(String)>(reader: R, mut on_line: F) {
@@ -297,7 +329,7 @@ impl TaskRunner {
                 .env("PYTHONDONTWRITEBYTECODE", "1")
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
-            apply_platform_spawn_extras(&mut cmd, &py);
+            apply_spawn_extras(&mut cmd, &py);
 
             let _ = tx.send(TaskEvent::Line(format!(
                 "$ {py} dopamine.py {}",
@@ -438,5 +470,12 @@ mod tests {
             dedup.split(':').filter(|p| *p == "/opt/homebrew/bin").count(),
             1
         );
+    }
+
+    #[test]
+    fn resolve_python_returns_non_empty_executable() {
+        let resolved = resolve_python("python3");
+        assert!(!resolved.is_empty());
+        assert_eq!(resolve_python("/custom/bin/python3"), "/custom/bin/python3");
     }
 }

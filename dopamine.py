@@ -320,29 +320,35 @@ def cmd_launcher(args: argparse.Namespace) -> int:
 
 
 def cmd_installer(args: argparse.Namespace) -> int:
-    sys_name = platform.system()
+    plat = platforms.current()
     try:
-        if sys_name == "Windows":
-            from pipeline import installer_windows
-            installer_windows.build_windows_installer(
+        if plat.name == "linux":
+            from pipeline import installer_linux
+            installer_linux.build_linux_installer(
                 ROOT,
-                out_exe=args.out,
+                out_bin=args.out,
                 rebuild_launcher=not args.no_rebuild_launcher,
             )
-            return 0
-        if sys_name == "Darwin":
+        elif plat.name == "macos":
             from pipeline import installer_macos
             installer_macos.build_macos_installer(
                 ROOT,
                 out_dmg=args.out,
                 rebuild_launcher=not args.no_rebuild_launcher,
             )
-            return 0
-        print(
-            f"INSTALLER BUILD FAILED: Native installer packaging is supported on Windows and macOS (host: {sys_name}).",
-            file=sys.stderr,
-        )
-        return 1
+        elif plat.name == "windows":
+            from pipeline import installer_windows
+            installer_windows.build_windows_installer(
+                ROOT,
+                out_exe=args.out,
+                rebuild_launcher=not args.no_rebuild_launcher,
+            )
+        else:
+            raise RuntimeError(
+                f"Self-contained installer packaging is not implemented for {plat.name} yet "
+                "(supported hosts: Linux, macOS, Windows)."
+            )
+        return 0
     except Exception as e:
         print(f"INSTALLER BUILD FAILED: {e}", file=sys.stderr)
         return 1
@@ -424,13 +430,13 @@ def main(argv: list[str] | None = None) -> int:
 
     p_inst = sub.add_parser(
         "installer",
-        help="Build self-contained native installer (Windows Setup .exe or macOS .dmg)",
+        help="Build self-contained OS installer (Linux: dist/DopamineBH-Setup-linux-x86_64, macOS: dist/DopamineBH-Setup-macos-<arch>.dmg, Windows: dist/DopamineBH-Setup-x64.exe)",
     )
     p_inst.add_argument(
         "--out",
         type=Path,
         default=None,
-        help="Output installer path (default: dist/DopamineBH-Setup-x64.exe or dist/DopamineBH-Setup-macos-<arch>.dmg)",
+        help="Output installer path (default: dist/DopamineBH-Setup-linux-x86_64 on Linux, dist/DopamineBH-Setup-macos-<arch>.dmg on macOS, dist/DopamineBH-Setup-x64.exe on Windows)",
     )
     p_inst.add_argument(
         "--no-rebuild-launcher",
