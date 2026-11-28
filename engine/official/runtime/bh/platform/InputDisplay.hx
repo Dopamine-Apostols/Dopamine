@@ -225,14 +225,17 @@ class InputDisplay {
             var count = players != null ? port.runtime.As3.toInt(players.length) : 0;
             for (i in 0...count) {
                 var ent:Dynamic = port.runtime.As3.index(players, i);
-                var body:Dynamic = ent != null && ent.mGfx != null ? ent.mGfx.mTheDO3D : null;
-                if (body != null && port.runtime.As3.toBool(body.isActive) && body.parent != null) {
-                    var feet:Point = body.localToGlobal(new Point(0, 0));
-                    var head:Point = body.localToGlobal(new Point(0, -160));
-                    var side:Point = body.localToGlobal(new Point(55, 0));
-                    var half = Math.abs(side.x - feet.x);
-                    if (feet.y > head.y && half > 0) {
-                        bodies.push(new Rectangle(feet.x - half, head.y, half * 2, feet.y - head.y));
+                var bodyObj:Dynamic = ent != null && ent.mGfx != null ? ent.mGfx.mTheDO3D : null;
+                if (bodyObj != null && Std.isOfType(bodyObj, DisplayObject3D)) {
+                    var body:DisplayObject3D = cast bodyObj;
+                    if (port.runtime.As3.toBool(body.isActive) && body.parent != null) {
+                        var feet:Point = body.localToGlobal(new Point(0, 0), null);
+                        var head:Point = body.localToGlobal(new Point(0, -160), null);
+                        var side:Point = body.localToGlobal(new Point(55, 0), null);
+                        var half = Math.abs(side.x - feet.x);
+                        if (feet.y > head.y && half > 0) {
+                            bodies.push(new Rectangle(feet.x - half, head.y, half * 2, feet.y - head.y));
+                        }
                     }
                 }
             }

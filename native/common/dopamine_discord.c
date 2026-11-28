@@ -157,9 +157,13 @@ static int drain_incoming(intptr_t h) {
     for (;;) {
         uint32_t op = 0;
         char buf[512];
+        buf[0] = '\0';
         int r = read_frame(h, &op, buf, sizeof(buf), 0);
         if (r == 0) return 1;
         if (r < 0 || op == DISCORD_OP_CLOSE) return 0;
+        if (strstr(buf, "\"evt\":\"ERROR\"") != NULL) {
+            fprintf(stderr, "dopamine discord ipc error: %.300s\n", buf);
+        }
     }
 }
 

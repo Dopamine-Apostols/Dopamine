@@ -114,8 +114,9 @@ class TrainingMenu {
         return null;
     }
 
-    static function build(screen:Dynamic):Void {
+    static function build(screenObj:Dynamic):Void {
         try {
+            var screen:ScreenTrainingMenu = cast screenObj;
             registerNames();
             for (d in defs()) {
                 if (d.enumValue == null) {
@@ -132,18 +133,20 @@ class TrainingMenu {
         }
     }
 
-    static function state(screen:Dynamic, row:Dynamic):Bool {
-        if (find(row) == null) return false;
-        row.method_5161(true, false);
+    static function state(screen:Dynamic, rowObj:Dynamic):Bool {
+        if (find(rowObj) == null) return false;
+        var row:Class_704 = cast rowObj;
+        row.method_5161(true, false, false);
         return true;
     }
 
-    static function value(screen:Dynamic, row:Dynamic):Bool {
-        var d = find(row);
+    static function value(screen:Dynamic, rowObj:Dynamic):Bool {
+        var d = find(rowObj);
         if (d == null) return false;
         var i = d.get();
         if (i < 0 || i >= d.values.length) i = 0;
-        row.method_834(valueKey(d, i));
+        var row:Class_704 = cast rowObj;
+        row.method_834(valueKey(d, i), null, null);
         return true;
     }
 

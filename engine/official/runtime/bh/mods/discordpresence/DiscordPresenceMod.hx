@@ -120,10 +120,11 @@ class DiscordPresenceMod {
         }
     }
 
-    static function addSettings(screen:Dynamic):Void {
-        if (!Std.isOfType(screen, ScreenSystemSettings)) return;
+    static function addSettings(screenObj:Dynamic):Void {
+        if (!Std.isOfType(screenObj, ScreenSystemSettings)) return;
+        var screen:ScreenSystemSettings = cast screenObj;
         if (Class_262.var_6052 != null) addStrings(Class_262.var_6052);
-        var list:Dynamic = screen.var_4901;
+        var list:Class_722 = screen.var_4901;
         if (list == null) return;
 
         // Options -> PREFERENCES: Discord Rich Presence (on by default)
@@ -133,9 +134,10 @@ class DiscordPresenceMod {
                 setEnabled(!enabled);
                 screen.UpdateTooltips(index);
             },
-            function(e:MouseEvent, index:UInt):Void screen.OverButton(e, index),
-            function(index:UInt):Void list.method_796(index, enabled ? "UI_On" : "UI_Off"),
-            "a_SocialHubBtnArrows"
+            screen.OverButton,
+            function(index:UInt):Void list.method_796(index, enabled ? "UI_On" : "UI_Off", 0.0),
+            "a_SocialHubBtnArrows",
+            false
         );
 
         // Options -> PREFERENCES: Input Display controls
@@ -147,9 +149,10 @@ class DiscordPresenceMod {
                 InputDisplay.position = (InputDisplay.position + dir + n) % n;
                 screen.UpdateTooltips(index);
             },
-            function(e:MouseEvent, index:UInt):Void screen.OverButton(e, index),
-            function(index:UInt):Void list.method_796(index, "UI_Dopamine_IDPos_" + InputDisplay.position),
-            "a_SocialHubBtnArrows"
+            screen.OverButton,
+            function(index:UInt):Void list.method_796(index, "UI_Dopamine_IDPos_" + InputDisplay.position, 0.0),
+            "a_SocialHubBtnArrows",
+            false
         );
 
         list.method_8036(
@@ -162,12 +165,13 @@ class DiscordPresenceMod {
                 InputDisplay.size = sizes[(cur + dir + sizes.length) % sizes.length];
                 screen.UpdateTooltips(index);
             },
-            function(e:MouseEvent, index:UInt):Void screen.OverButton(e, index),
+            screen.OverButton,
             function(index:UInt):Void {
                 var idx = InputDisplay.SIZES.indexOf(InputDisplay.size);
-                list.method_796(index, "UI_Dopamine_IDSize_" + (idx >= 0 ? idx : 1));
+                list.method_796(index, "UI_Dopamine_IDSize_" + (idx >= 0 ? idx : 1), 0.0);
             },
-            "a_SocialHubBtnArrows"
+            "a_SocialHubBtnArrows",
+            false
         );
 
         list.method_8036(
@@ -178,19 +182,40 @@ class DiscordPresenceMod {
                 InputDisplay.others = (InputDisplay.others + dir + n) % n;
                 screen.UpdateTooltips(index);
             },
-            function(e:MouseEvent, index:UInt):Void screen.OverButton(e, index),
-            function(index:UInt):Void list.method_796(index, "UI_Dopamine_IDOthers_" + InputDisplay.others),
-            "a_SocialHubBtnArrows"
+            screen.OverButton,
+            function(index:UInt):Void list.method_796(index, "UI_Dopamine_IDOthers_" + InputDisplay.others, 0.0),
+            "a_SocialHubBtnArrows",
+            false
         );
 
         list.method_5453();
-        if (screen.var_10783 != null && list.var_5148 != null) {
-            screen.var_10783.y = port.runtime.As3.toFloat(list.var_5148.y) + port.runtime.As3.toFloat(list.var_2881);
+        var tip = screen.var_10783;
+        if (list.var_5148 != null) {
+            var tipH = tip != null ? tip.height : 0.0;
+            var totalH = list.var_2881 + tipH;
+            var sc = 1.0;
+            if (list.var_5148.y + totalH > 748.0) {
+                list.var_5148.y = 24.0;
+                if (24.0 + totalH > 748.0 && totalH > 0.0) {
+                    sc = (748.0 - 24.0) / totalH;
+                    list.SetScale(sc, sc);
+                }
+            }
+            if (tip != null) {
+                tip.scaleX = sc;
+                tip.scaleY = sc;
+                tip.x = list.var_5148.x;
+                tip.y = list.var_5148.y + list.var_2881 * sc;
+            }
         }
     }
 
+    static function tagDetails(text:String):String {
+        return port.runtime.NcPresence.usesCustomApp() ? shorten(text) : shorten(text + " · (Dopamined)");
+    }
+
     public static function buildActivity():Dynamic {
-        var activity:Dynamic = {details: "In the menus", instance: false};
+        var activity:Dynamic = {details: tagDetails("In the menus"), instance: false};
         if (GameApp.mainInstance == null) return activity;
         try {
             var core:Dynamic = GameApp.mainInstance.game;
@@ -218,7 +243,7 @@ class DiscordPresenceMod {
             } else {
                 activity.details = "In lobby · " + lobbyName + withText;
             }
-            activity.details = shorten(Std.string(activity.details));
+            activity.details = tagDetails(Std.string(activity.details));
 
             var mode:UInt = port.runtime.As3.toUInt(lobby.mScreenMode);
             if (mode != 4 && mode != 32 && opponents.length > 0 && !searching) {
@@ -347,6 +372,7 @@ class DiscordPresenceMod {
     }
 
     static function artKey(kind:String, id:UInt, fallback:String):String {
+        if (port.runtime.NcPresence.usesCustomApp()) return fallback;
         var key = kind + "_" + id;
         return ART_KEYS.exists(key) ? key : fallback;
     }
