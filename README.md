@@ -86,6 +86,7 @@ DopamineBH/
     linux/               # Linux launcher (dopamine-studio-linux): Wayland/X11, GameMode, Wine64 Wwise settings
     macos/               # macOS launcher (dopamine-studio-macos): Apple Metal HUD, P-Core QoS, Rosetta Wwise settings
     windows/             # Windows launcher (dopamine-studio-windows): Direct3D 11, Win32 1ms timer, GC priority
+    installer-macos/     # Self-contained macOS GUI/CLI Setup .dmg (DopamineBH-Setup-macos-arm64.dmg)
     installer-windows/   # Self-contained Windows GUI/CLI Setup .exe (DopamineBH-Setup-x64.exe)
   THIRD_PARTY_LICENSES.md
 ```
@@ -120,7 +121,9 @@ To prevent changes on one OS from breaking another:
   - **Debian / Ubuntu**: `clang gcc g++ pkg-config python3 git cargo libsdl2-dev libgl-dev libpng-dev libturbojpeg0-dev libuv1-dev zlib1g-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libfontconfig1-dev fonts-dejavu-core` (+ optional `wine wine64-tools` for Wwise game audio)
   - **Fedora**: `clang gcc gcc-c++ pkgconf-pkg-config python3 git cargo SDL2-devel mesa-libGL-devel libpng-devel turbojpeg-devel libuv-devel zlib-devel libxcb-devel libxkbcommon-devel openssl-devel fontconfig-devel dejavu-sans-fonts` (+ optional `wine wine-devel` for Wwise game audio)
   - Note: Native Wayland OpenGL works out of the box; if a compositor has SDL2/Wayland context issues, run with `SDL_VIDEODRIVER=x11`.
-- **macOS (Homebrew)**: `sdl2-compat` (or `sdl2`), `libpng`, `jpeg-turbo`, `libuv`, `zlib`.
+- **macOS (`arm64` Apple Silicon / `x86_64` Intel — no admin required)**:
+  - **One-Click Installer**: Build or open `dist/DopamineBH-Setup-macos-arm64.dmg` (`python3 dopamine.py installer`) and run `Install DopamineBH Studio.app`. The self-contained Setup wizard installs **DopamineBH Studio.app** into `~/Applications/DopamineBH Studio.app` (or `/Applications`), ad-hoc signs the bundle, verifies Xcode CLT / Homebrew / Python 3.11+ / native HashLink libraries (`sdl2-compat`, `libpng`, `jpeg-turbo`, `libuv`, `zlib`) and optional Rosetta 2 (for the out-of-process `x86_64` Wwise audio helper), and bootstraps the portable `.tools/` toolchain (`dopamine.py setup`). Supports headless CLI flags (`DopamineBH-Setup-macos --silent --dir <path>`).
+  - **Manual Setup (Homebrew)**: `brew install python@3.12 sdl2-compat libpng jpeg-turbo libuv zlib` (plus Xcode Command Line Tools via `xcode-select --install`, and optional Rosetta 2 via `softwareupdate --install-rosetta` on Apple Silicon for Wwise audio).
 
 ## Quickstart
 
@@ -141,8 +144,10 @@ python3 dopamine.py run
 # 5. Build and launch the OS-specific DopamineBH Studio GUI
 python3 dopamine.py launcher
 
-# 6. (Windows) Package the self-contained Setup executable into dist/DopamineBH-Setup-x64.exe
-python dopamine.py installer
+# 6. (Windows / macOS) Package the self-contained native installer into dist/
+#    Windows -> dist/DopamineBH-Setup-x64.exe
+#    macOS   -> dist/DopamineBH-Setup-macos-arm64.dmg (or -x86_64.dmg on Intel)
+python3 dopamine.py installer
 
 # 7. Run C, Python, and Rust test suites
 python3 dopamine.py test
