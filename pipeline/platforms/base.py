@@ -95,15 +95,19 @@ class PlatformBackend(ABC):
             native_dir / "common" / "dopamine_perf.c",
             native_dir / "common" / "dopamine_ane.c",
             native_dir / "common" / "dopamine_steam.c",
+            native_dir / "common" / "dopamine_discord.c",
             native_dir / self.name / f"perf_{self.name}.c",
             native_dir / self.name / f"ane_{self.name}.c",
+            native_dir / self.name / f"discord_{self.name}.c",
         ]
 
     def native_test_sources(self, native_dir: Path) -> list[Path]:
         return [
             native_dir / "common" / "dopamine_fre.c",
             native_dir / "common" / "dopamine_perf.c",
+            native_dir / "common" / "dopamine_discord.c",
             native_dir / self.name / f"perf_{self.name}.c",
+            native_dir / self.name / f"discord_{self.name}.c",
             native_dir / "tests" / "test_native.c",
         ]
 

@@ -221,6 +221,7 @@ class NcOverlay {
 
     public static function frame(e:h3d.Engine):Void {
         NcWindow.tick();
+        NcPresence.tick();
         initConfig();
         if (hxd.Key.isPressed(hxd.Key.F10)) {
             mode = (mode + 1) % 3;
