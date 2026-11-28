@@ -4,17 +4,25 @@ use crate::config::{
     TelemetrySnapshot,
 };
 use crate::platform::PlatformLauncher;
-use crate::runner::{TaskEvent, TaskRunner};
+use crate::runner::{stream_command, TaskEvent, TaskRunner};
 use crate::theme::{
     self, accent_card, apply_theme, card, draw_area_chart, kpi_tile, nav_button, pill,
     primary_button, secondary_button, section_header, setting_row, status_dot_pill, BG_CANVAS,
     BG_CARD, BG_SIDEBAR, BG_TERMINAL, BORDER_SUBTLE, STATUS_ERR, STATUS_OK, STATUS_WARN,
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
+use crate::updater::{
+    check_for_updates, cleanup_stale_old_binary, detect_installed_version, https_download_file,
+    https_get_text, is_installer_asset_name, parse_sha256sums, set_executable_0755, sha256_file,
+    update_repo, UpdateCheckResult,
+};
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
 use std::collections::VecDeque;
 use std::fs;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,12 +31,14 @@ enum Tab {
     Settings,
     Mods,
     Telemetry,
+    Updates,
     Diagnostics,
 }
 
 pub struct StudioApp<P: PlatformLauncher> {
     platform: P,
     root: PathBuf,
+    launcher_exe: Option<PathBuf>,
     game_dir: String,
     tab: Tab,
     cfg: DopamineConfig,
@@ -44,11 +54,24 @@ pub struct StudioApp<P: PlatformLauncher> {
     logs: VecDeque<String>,
     last_refresh: Instant,
     extra_args_buf: String,
+    installed_version: String,
+    install_mode: String,
+    update_check_rx: Option<Receiver<Result<UpdateCheckResult, String>>>,
+    update_check: Option<UpdateCheckResult>,
+    update_check_error: Option<String>,
+    update_deps_opt: bool,
+    update_rebuild_client_opt: bool,
+    update_ready_to_restart: bool,
+    active_is_update: bool,
 }
 
 impl<P: PlatformLauncher> StudioApp<P> {
     pub fn new(platform: P) -> Self {
         let root = find_workspace_root();
+        let launcher_exe = std::env::current_exe().ok();
+        if let Some(ref exe) = launcher_exe {
+            cleanup_stale_old_binary(exe);
+        }
         let mut cfg = load_config(
             &root,
             platform.default_renderer(),
@@ -68,10 +91,12 @@ impl<P: PlatformLauncher> StudioApp<P> {
         let manifest = load_manifest(&root);
         let telemetry = load_telemetry(&root);
         let mods = scan_mods(&root);
+        let (installed_version, install_mode) = detect_installed_version(&root);
 
         Self {
             platform,
             root,
+            launcher_exe,
             game_dir,
             tab: Tab::Dashboard,
             cfg,
@@ -87,6 +112,15 @@ impl<P: PlatformLauncher> StudioApp<P> {
             logs: VecDeque::with_capacity(600),
             last_refresh: Instant::now(),
             extra_args_buf,
+            installed_version,
+            install_mode,
+            update_check_rx: None,
+            update_check: None,
+            update_check_error: None,
+            update_deps_opt: true,
+            update_rebuild_client_opt: false,
+            update_ready_to_restart: false,
+            active_is_update: false,
         }
     }
 
@@ -115,6 +149,9 @@ impl<P: PlatformLauncher> StudioApp<P> {
             self.telemetry = Some(snap);
         }
         self.mods = scan_mods(&self.root);
+        let (ver, mode) = detect_installed_version(&self.root);
+        self.installed_version = ver;
+        self.install_mode = mode;
     }
 
     fn sync_extra_args(&mut self) {
@@ -170,6 +207,242 @@ impl<P: PlatformLauncher> StudioApp<P> {
             .join(self.platform.client_binary_name())
             .is_file()
     }
+
+    fn start_update_check(&mut self) {
+        if self.update_check_rx.is_some() {
+            return;
+        }
+        self.update_check_error = None;
+        self.status_banner = "Checking GitHub Releases for updates...".to_string();
+        let root = self.root.clone();
+        let asset_name = self.platform.updater_asset_name();
+        let (tx, rx) = mpsc::channel();
+        self.update_check_rx = Some(rx);
+        thread::spawn(move || {
+            let _ = tx.send(check_for_updates(&root, &asset_name));
+        });
+    }
+
+    fn start_updater_run(&mut self, check: UpdateCheckResult) {
+        if self.runner.is_busy() {
+            return;
+        }
+        let Some(asset) = check.updater_asset.clone() else {
+            self.status_banner = format!(
+                "Release {} does not contain {}",
+                check.latest_tag, check.expected_asset_name
+            );
+            return;
+        };
+        if is_installer_asset_name(&asset.name) {
+            self.status_banner = format!(
+                "Refused to download installer asset {}; expected updater binary",
+                asset.name
+            );
+            return;
+        }
+
+        self.persist_config();
+        self.progress = None;
+        self.update_ready_to_restart = false;
+        self.active_is_update = true;
+        self.status_banner = format!("Downloading {} ({})...", asset.name, check.latest_tag);
+
+        let root = self.root.clone();
+        let launcher_exe = self.launcher_exe.clone();
+        let game_dir = self.game_dir.trim().to_string();
+        let update_deps = self.update_deps_opt;
+        let rebuild_client = self.update_rebuild_client_opt;
+        let checksums_asset = check.checksums_asset.clone();
+        let latest_tag = check.latest_tag.clone();
+        let repo = check.repo.clone();
+
+        self.runner.start_task("Update", move |tx| {
+            let updater_path = if let Ok(local_override) = std::env::var("DOPAMINE_UPDATER_BIN") {
+                let p = PathBuf::from(local_override.trim());
+                if p.is_file() {
+                    let _ = tx.send(TaskEvent::Line(format!(
+                        "Using local updater override: {}",
+                        p.display()
+                    )));
+                    p
+                } else {
+                    let _ = tx.send(TaskEvent::Finished {
+                        ok: false,
+                        summary: format!("DOPAMINE_UPDATER_BIN not found: {}", p.display()),
+                    });
+                    return;
+                }
+            } else {
+                let dst = root.join("build").join("updater").join(&asset.name);
+                let _ = tx.send(TaskEvent::Line(format!(
+                    "Downloading updater binary {} from {} (skipping Setup installers)...",
+                    asset.name, latest_tag
+                )));
+                match https_download_file(&asset.browser_download_url, &dst) {
+                    Ok(sz) => {
+                        let _ = tx.send(TaskEvent::Line(format!(
+                            "Downloaded {} ({:.2} MB) -> {}",
+                            asset.name,
+                            sz as f64 / (1024.0 * 1024.0),
+                            dst.display()
+                        )));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(TaskEvent::Line(format!("[err] {e}")));
+                        let _ = tx.send(TaskEvent::Finished {
+                            ok: false,
+                            summary: format!("Failed to download updater: {e}"),
+                        });
+                        return;
+                    }
+                }
+
+                if let Some(ref sums_asset) = checksums_asset {
+                    match https_get_text(&sums_asset.browser_download_url, None) {
+                        Ok(body) => {
+                            let map = parse_sha256sums(&body);
+                            if let Some(expected_hash) = map.get(&asset.name) {
+                                match sha256_file(&dst) {
+                                    Ok(actual) if actual == *expected_hash => {
+                                        let _ = tx.send(TaskEvent::Line(format!(
+                                            "Verified SHA-256 ({}) [PASS]",
+                                            &actual[..16]
+                                        )));
+                                    }
+                                    Ok(actual) => {
+                                        let _ = fs::remove_file(&dst);
+                                        let msg = format!(
+                                            "SHA-256 mismatch for {}: expected {expected_hash}, got {actual}",
+                                            asset.name
+                                        );
+                                        let _ = tx.send(TaskEvent::Line(format!("[err] {msg}")));
+                                        let _ = tx.send(TaskEvent::Finished {
+                                            ok: false,
+                                            summary: msg,
+                                        });
+                                        return;
+                                    }
+                                    Err(e) => {
+                                        let _ = tx.send(TaskEvent::Line(format!("[err] {e}")));
+                                        let _ = tx.send(TaskEvent::Finished {
+                                            ok: false,
+                                            summary: format!("Failed to hash updater: {e}"),
+                                        });
+                                        return;
+                                    }
+                                }
+                            } else {
+                                let _ = tx.send(TaskEvent::Line(format!(
+                                    "Note: SHA256SUMS.txt had no entry for {}; continuing.",
+                                    asset.name
+                                )));
+                            }
+                        }
+                        Err(e) => {
+                            let _ = tx.send(TaskEvent::Line(format!(
+                                "Note: could not fetch SHA256SUMS.txt ({e}); continuing."
+                            )));
+                        }
+                    }
+                }
+
+                if let Err(e) = set_executable_0755(&dst) {
+                    let _ = tx.send(TaskEvent::Finished {
+                        ok: false,
+                        summary: format!("chmod +x failed on {}: {e}", dst.display()),
+                    });
+                    return;
+                }
+                dst
+            };
+
+            let mut args = vec![
+                "--root".to_string(),
+                root.to_string_lossy().to_string(),
+                "--tag".to_string(),
+                latest_tag.clone(),
+                "--repo".to_string(),
+                repo,
+            ];
+            if let Some(ref exe) = launcher_exe {
+                args.push("--launcher-bin".to_string());
+                args.push(exe.to_string_lossy().to_string());
+            }
+            if !update_deps {
+                args.push("--skip-deps".to_string());
+            }
+            if rebuild_client {
+                args.push("--rebuild-client".to_string());
+                if !game_dir.is_empty() {
+                    args.push("--game".to_string());
+                    args.push(game_dir);
+                }
+            }
+
+            match stream_command(&updater_path, &args, &root, &tx) {
+                Ok(0) => {
+                    let _ = tx.send(TaskEvent::Finished {
+                        ok: true,
+                        summary: format!(
+                            "Update to {latest_tag} complete — click Restart DopamineBH Studio"
+                        ),
+                    });
+                }
+                Ok(code) => {
+                    let _ = tx.send(TaskEvent::Finished {
+                        ok: false,
+                        summary: format!("Updater exited with code {code}"),
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(TaskEvent::Line(format!("[err] {e}")));
+                    let _ = tx.send(TaskEvent::Finished {
+                        ok: false,
+                        summary: format!("Updater failed to start: {e}"),
+                    });
+                }
+            }
+        });
+    }
+
+    fn restart_launcher(&self) -> Result<(), String> {
+        let exe = self
+            .launcher_exe
+            .as_deref()
+            .ok_or_else(|| "Could not determine current launcher executable path.".to_string())?;
+
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(app_bundle) = exe
+                .parent()
+                .and_then(|p| p.parent())
+                .and_then(|p| p.parent())
+            {
+                if app_bundle.extension().and_then(|e| e.to_str()) == Some("app") {
+                    Command::new("open")
+                        .arg("-n")
+                        .arg(app_bundle)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                        .map_err(|e| format!("failed to relaunch {}: {e}", app_bundle.display()))?;
+                    return Ok(());
+                }
+            }
+        }
+
+        Command::new(exe)
+            .current_dir(&self.root)
+            .env("DOPAMINE_ROOT", &self.root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("failed to relaunch {}: {e}", exe.display()))?;
+        Ok(())
+    }
 }
 
 impl<P: PlatformLauncher + 'static> eframe::App for StudioApp<P> {
@@ -187,9 +460,35 @@ impl<P: PlatformLauncher + 'static> eframe::App for StudioApp<P> {
                 }
                 TaskEvent::Finished { ok, summary } => {
                     self.status_banner = summary;
+                    let was_update = self.active_is_update;
+                    self.active_is_update = false;
                     if ok {
                         self.progress = None;
                         self.refresh_disk_state();
+                        if was_update {
+                            self.update_ready_to_restart = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(rx) = &self.update_check_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.update_check_rx = None;
+                match res {
+                    Ok(info) => {
+                        self.status_banner = if info.update_available {
+                            format!("Update available: {} -> {}", info.installed_version, info.latest_tag)
+                        } else {
+                            format!("Up to date ({})", info.latest_tag)
+                        };
+                        self.update_check = Some(info);
+                        self.update_check_error = None;
+                    }
+                    Err(e) => {
+                        self.status_banner = format!("Update check failed: {e}");
+                        self.update_check_error = Some(e);
                     }
                 }
             }
@@ -199,7 +498,7 @@ impl<P: PlatformLauncher + 'static> eframe::App for StudioApp<P> {
             self.last_refresh = Instant::now();
             self.refresh_disk_state();
         }
-        if self.runner.is_busy() {
+        if self.runner.is_busy() || self.update_check_rx.is_some() {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
 
@@ -246,6 +545,7 @@ impl<P: PlatformLauncher + 'static> eframe::App for StudioApp<P> {
                     (Tab::Settings, "Settings"),
                     (Tab::Mods, "Mods"),
                     (Tab::Telemetry, "Telemetry"),
+                    (Tab::Updates, "Updates"),
                     (Tab::Diagnostics, "Diagnostics"),
                 ] {
                     if nav_button(ui, label, self.tab == tab, accent).clicked() {
@@ -359,6 +659,7 @@ impl<P: PlatformLauncher + 'static> eframe::App for StudioApp<P> {
                         Tab::Settings => self.ui_settings(ui),
                         Tab::Mods => self.ui_mods(ui),
                         Tab::Telemetry => self.ui_telemetry(ui),
+                        Tab::Updates => self.ui_updates(ui, ctx),
                         Tab::Diagnostics => self.ui_diagnostics(ui),
                     });
             });
@@ -1119,6 +1420,273 @@ impl<P: PlatformLauncher> StudioApp<P> {
         }
     }
 
+    fn ui_updates(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let accent = self.platform.accent_color();
+        let busy = self.runner.is_busy();
+        let checking = self.update_check_rx.is_some();
+        let expected_asset = self.platform.updater_asset_name();
+
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new("Updates")
+                        .size(22.0)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                ui.label(
+                    RichText::new(
+                        "Pull the latest OS updater binary from GitHub Releases to update dependencies, pull modifications, and rebuild DopamineBH Studio.",
+                    )
+                    .size(12.5)
+                    .color(TEXT_MUTED),
+                );
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.update_ready_to_restart {
+                    pill(ui, "RESTART REQUIRED", STATUS_OK);
+                } else if busy && self.active_is_update {
+                    pill(ui, "UPDATING", accent);
+                } else if checking {
+                    pill(ui, "CHECKING", accent);
+                } else if let Some(ref info) = self.update_check {
+                    if info.update_available {
+                        pill(ui, "UPDATE AVAILABLE", STATUS_WARN);
+                    } else {
+                        pill(ui, "UP TO DATE", STATUS_OK);
+                    }
+                } else {
+                    pill(ui, "NOT CHECKED", TEXT_MUTED);
+                }
+            });
+        });
+
+        ui.add_space(14.0);
+
+        accent_card(ui, accent, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(format!("Installed: {}", self.installed_version))
+                            .size(16.0)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "{}  |  Repo: {}  |  Updater asset: {}",
+                            self.install_mode,
+                            update_repo(),
+                            expected_asset
+                        ))
+                        .monospace()
+                        .size(11.5)
+                        .color(TEXT_SECONDARY),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if secondary_button(
+                        ui,
+                        if checking {
+                            "Checking..."
+                        } else {
+                            "Check for Updates"
+                        },
+                        Vec2::new(152.0, 34.0),
+                        !checking && !busy,
+                    )
+                    .clicked()
+                    {
+                        self.start_update_check();
+                    }
+                });
+            });
+
+            if let Some(ref err) = self.update_check_error {
+                ui.add_space(10.0);
+                ui.label(RichText::new(err).size(12.0).color(STATUS_ERR));
+            }
+
+            if let Some(info) = self.update_check.clone() {
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(8.0);
+
+                ui.horizontal(|ui| {
+                    let heading = if info.release_name.trim().is_empty() {
+                        format!("Latest Release: {}", info.latest_tag)
+                    } else {
+                        format!("Latest Release: {} ({})", info.latest_tag, info.release_name)
+                    };
+                    ui.label(RichText::new(heading).size(14.5).strong().color(TEXT_PRIMARY));
+                    if !info.published_at.is_empty() {
+                        ui.label(
+                            RichText::new(format!("published {}", info.published_at))
+                                .monospace()
+                                .size(11.0)
+                                .color(TEXT_MUTED),
+                        );
+                    }
+                });
+
+                ui.add_space(6.0);
+                match &info.updater_asset {
+                    Some(asset) => {
+                        let mb = asset.size as f64 / (1024.0 * 1024.0);
+                        let sha_note = if info.checksums_asset.is_some() {
+                            "SHA256SUMS.txt verification enabled"
+                        } else {
+                            "no SHA256SUMS.txt in release"
+                        };
+                        ui.label(
+                            RichText::new(format!(
+                                "Matched updater: {} ({:.2} MB)  |  {}",
+                                asset.name, mb, sha_note
+                            ))
+                            .monospace()
+                            .size(11.5)
+                            .color(STATUS_OK),
+                        );
+                    }
+                    None => {
+                        ui.label(
+                            RichText::new(format!(
+                                "Release {} does not contain {}. Wait for a release built with the updater CI job.",
+                                info.latest_tag, info.expected_asset_name
+                            ))
+                            .size(12.0)
+                            .color(STATUS_WARN),
+                        );
+                    }
+                }
+
+                if !info.skipped_installers.is_empty() {
+                    ui.label(
+                        RichText::new(format!(
+                            "Ignored {} Setup installer asset(s): {}",
+                            info.skipped_installers.len(),
+                            info.skipped_installers.join(", ")
+                        ))
+                        .size(11.5)
+                        .color(TEXT_MUTED),
+                    );
+                }
+
+                if !info.notes.trim().is_empty() {
+                    ui.add_space(8.0);
+                    egui::Frame::new()
+                        .fill(BG_TERMINAL)
+                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            egui::ScrollArea::vertical()
+                                .id_salt("release_notes_scroll")
+                                .max_height(110.0)
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(info.notes.trim())
+                                            .size(11.5)
+                                            .color(TEXT_SECONDARY),
+                                    );
+                                });
+                        });
+                }
+
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    let has_updater = info.updater_asset.is_some();
+                    let btn_lbl = if info.update_available {
+                        format!("Download & Update to {}", info.latest_tag)
+                    } else {
+                        format!("Re-run Updater ({})", info.latest_tag)
+                    };
+                    if primary_button(
+                        ui,
+                        &btn_lbl,
+                        accent,
+                        Vec2::new(230.0, 38.0),
+                        !busy && !checking && has_updater,
+                    )
+                    .clicked()
+                    {
+                        self.start_updater_run(info);
+                    }
+
+                    if self.update_ready_to_restart
+                        && primary_button(
+                            ui,
+                            "Restart DopamineBH Studio",
+                            STATUS_OK,
+                            Vec2::new(210.0, 38.0),
+                            !busy,
+                        )
+                        .clicked()
+                    {
+                        match self.restart_launcher() {
+                            Ok(()) => {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                            Err(e) => {
+                                self.status_banner = format!("Restart failed: {e}");
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        ui.add_space(14.0);
+
+        card(ui, |ui| {
+            section_header(
+                ui,
+                "Update Process Options",
+                "Passed directly to the downloaded release updater binary.",
+                None,
+            );
+            setting_row(
+                ui,
+                "Update Dependencies If Needed",
+                "Checks system libraries, auto-installs Rust/cargo via rustup if missing, and syncs .tools/ via dopamine.py setup.",
+                |ui| {
+                    ui.checkbox(&mut self.update_deps_opt, "");
+                },
+            );
+            ui.separator();
+            setting_row(
+                ui,
+                "Also Rebuild Native Brawlhalla Client",
+                "Runs `dopamine.py build` after rebuilding the launcher so game runtime changes take effect immediately.",
+                |ui| {
+                    ui.checkbox(&mut self.update_rebuild_client_opt, "");
+                },
+            );
+        });
+
+        ui.add_space(14.0);
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Updater Output")
+                        .size(14.5)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if secondary_button(ui, "Clear", Vec2::new(64.0, 24.0), !self.logs.is_empty())
+                        .clicked()
+                    {
+                        self.logs.clear();
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            render_console_box(ui, &self.logs, accent, 220.0);
+        });
+    }
+
     fn ui_diagnostics(&mut self, ui: &mut egui::Ui) {
         let accent = self.platform.accent_color();
         let busy = self.runner.is_busy();
@@ -1245,6 +1813,7 @@ mod tests {
             &[("async-helper", "Helper"), ("muted", "Muted")]
         }
         fn client_binary_name(&self) -> &'static str { "DopamineBH" }
+        fn updater_asset_name(&self) -> String { "DopamineBH-Updater-linux-x86_64".to_string() }
         fn python_command(&self) -> &'static str { "python3" }
         fn steam_game_candidates(&self) -> Vec<PathBuf> { Vec::new() }
         fn exclusive_section_title(&self) -> &'static str { "Test Exclusive" }
@@ -1286,6 +1855,7 @@ mod tests {
             Tab::Settings,
             Tab::Mods,
             Tab::Telemetry,
+            Tab::Updates,
             Tab::Diagnostics,
         ] {
             app.tab = tab;
@@ -1302,6 +1872,7 @@ mod tests {
                     Tab::Settings => app.ui_settings(ui),
                     Tab::Mods => app.ui_mods(ui),
                     Tab::Telemetry => app.ui_telemetry(ui),
+                    Tab::Updates => app.ui_updates(ui, ctx),
                     Tab::Diagnostics => app.ui_diagnostics(ui),
                 });
             });

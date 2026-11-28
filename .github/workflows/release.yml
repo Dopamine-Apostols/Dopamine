@@ -1,4 +1,4 @@
-name: Release Installers
+name: Release Installers & Updaters
 
 on:
   push:
@@ -59,6 +59,30 @@ jobs:
           path: dist/DopamineBH-Setup-x64.exe
           if-no-files-found: error
 
+      - name: Build DopamineBH-Updater-windows-x64.exe
+        shell: pwsh
+        run: python -u dopamine.py updater
+
+      - name: Smoke-test Windows updater
+        shell: pwsh
+        run: |
+          python -u -c "
+          import json, pathlib, subprocess
+          exe = pathlib.Path('dist/DopamineBH-Updater-windows-x64.exe').resolve()
+          r = subprocess.run([str(exe), '--help'], capture_output=True, text=True)
+          assert r.returncode == 0 and 'DopamineBH Studio Updater' in r.stdout, r
+          r2 = subprocess.run([str(exe), '--check-deps'], capture_output=True, text=True)
+          assert r2.returncode == 0, r2
+          info = json.loads(r2.stdout)
+          assert info['os'] == 'windows', info
+          "
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: updater-windows
+          path: dist/DopamineBH-Updater-windows-x64.exe
+          if-no-files-found: error
+
   build-linux:
     name: Build Linux x86_64 Installer
     runs-on: ubuntu-latest
@@ -98,6 +122,20 @@ jobs:
         with:
           name: installer-linux
           path: dist/DopamineBH-Setup-linux-x86_64
+          if-no-files-found: error
+
+      - name: Build DopamineBH-Updater-linux-x86_64
+        run: python3 -u dopamine.py updater
+
+      - name: Smoke-test Linux updater
+        run: |
+          ./dist/DopamineBH-Updater-linux-x86_64 --help | grep -q "DopamineBH Studio Updater"
+          ./dist/DopamineBH-Updater-linux-x86_64 --check-deps | python3 -c "import json, sys; d = json.load(sys.stdin); assert d['os'] == 'linux', d"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: updater-linux
+          path: dist/DopamineBH-Updater-linux-x86_64
           if-no-files-found: error
 
   build-macos:
@@ -141,6 +179,22 @@ jobs:
           path: dist/DopamineBH-Setup-macos-arm64.dmg
           if-no-files-found: error
 
+      - name: Build DopamineBH-Updater-macos-arm64
+        run: python3 -u dopamine.py updater
+
+      - name: Smoke-test macOS updater
+        run: |
+          test -x dist/DopamineBH-Updater-macos-arm64
+          codesign --verify --strict dist/DopamineBH-Updater-macos-arm64
+          ./dist/DopamineBH-Updater-macos-arm64 --help | grep -q "DopamineBH Studio Updater"
+          ./dist/DopamineBH-Updater-macos-arm64 --check-deps | python3 -c "import json, sys; d = json.load(sys.stdin); assert d['os'] == 'macos', d"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: updater-macos
+          path: dist/DopamineBH-Updater-macos-arm64
+          if-no-files-found: error
+
   release:
     name: Publish GitHub Release
     needs: [build-windows, build-linux, build-macos]
@@ -156,8 +210,8 @@ jobs:
       - name: Generate SHA-256 checksums
         working-directory: release-assets
         run: |
-          chmod +x DopamineBH-Setup-linux-x86_64
-          sha256sum DopamineBH-Setup-* > SHA256SUMS.txt
+          chmod +x DopamineBH-Setup-linux-x86_64 DopamineBH-Updater-linux-x86_64 DopamineBH-Updater-macos-arm64
+          sha256sum DopamineBH-Setup-* DopamineBH-Updater-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Write release notes
@@ -166,7 +220,7 @@ jobs:
           cat <<EOF > release-notes.md
           # DopamineBH Studio ${TAG}
 
-          Self-contained native installers for **Windows (`x86_64`)**, **Linux (`x86_64`)**, and **macOS (`Apple Silicon arm64`)**.
+          Self-contained native installers and standalone updaters for **Windows (`x86_64`)**, **Linux (`x86_64`)**, and **macOS (`Apple Silicon arm64`)**.
 
           Each installer bundles **only open-source DopamineBH files** and the compiled **DopamineBH Studio** desktop launcher (zero proprietary game assets). You still need a legal Steam installation of **Brawlhalla** on your machine.
 
@@ -174,12 +228,12 @@ jobs:
 
           ## Downloads
 
-          | Platform | Installer |
-          | --- | --- |
-          | **Windows (`x86_64`)** | `DopamineBH-Setup-x64.exe` |
-          | **Linux (`x86_64`)** | `DopamineBH-Setup-linux-x86_64` |
-          | **macOS (`Apple Silicon arm64`)** | `DopamineBH-Setup-macos-arm64.dmg` |
-          | **Checksums** | `SHA256SUMS.txt` |
+          | Platform | First-Time Installer | Standalone Updater (used by Studio Updates tab) |
+          | --- | --- | --- |
+          | **Windows (`x86_64`)** | `DopamineBH-Setup-x64.exe` | `DopamineBH-Updater-windows-x64.exe` |
+          | **Linux (`x86_64`)** | `DopamineBH-Setup-linux-x86_64` | `DopamineBH-Updater-linux-x86_64` |
+          | **macOS (`Apple Silicon arm64`)** | `DopamineBH-Setup-macos-arm64.dmg` | `DopamineBH-Updater-macos-arm64` |
+          | **Checksums** | `SHA256SUMS.txt` | Verified automatically by DopamineBH Studio |
 
           ---
 

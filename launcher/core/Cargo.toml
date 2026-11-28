@@ -5,7 +5,11 @@ edition.workspace = true
 license.workspace = true
 description = "Shared UI shell, visual theme, config, and task runner for DopamineBH Studio OS launchers"
 
+[features]
+default = ["gui"]
+gui = ["dep:eframe"]
+
 [dependencies]
-eframe.workspace = true
+eframe = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true

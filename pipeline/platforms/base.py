@@ -36,6 +36,10 @@ class PlatformBackend(ABC):
         return f"{self.launcher_crate_name}{self.exe_suffix}"
 
     @property
+    def updater_asset_name(self) -> str:
+        return f"DopamineBH-Updater-{self.name}-{self.arch_tag}{self.exe_suffix}"
+
+    @property
     def default_audio_mode(self) -> str:
         return "native"
 
