@@ -5,6 +5,7 @@ members = [
     "linux",
     "macos",
     "windows",
+    "installer-windows",
 ]
 
 [workspace.package]

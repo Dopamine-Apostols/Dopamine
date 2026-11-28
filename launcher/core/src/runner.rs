@@ -4,6 +4,92 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
+#[cfg(windows)]
+fn resolve_windows_python(fallback: &str) -> String {
+    if let Ok(explicit) = std::env::var("DOPAMINE_PYTHON") {
+        let p = PathBuf::from(explicit.trim());
+        if p.is_file() {
+            return p.to_string_lossy().to_string();
+        }
+    }
+    if fallback.contains('\\') || fallback.contains('/') {
+        return fallback.to_string();
+    }
+    // Prefer a real python.exe already on PATH (skipping WindowsApps Microsoft Store stub).
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in path_var.split(';') {
+            if dir.is_empty() || dir.to_ascii_lowercase().contains("windowsapps") {
+                continue;
+            }
+            let cand = PathBuf::from(dir).join("python.exe");
+            if cand.is_file() {
+                return cand.to_string_lossy().to_string();
+            }
+        }
+    }
+    // Fall back to standard user/machine Python 3.11+ install directories.
+    let mut roots = Vec::new();
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        roots.push(PathBuf::from(local).join("Programs").join("Python"));
+    }
+    if let Ok(pf) = std::env::var("ProgramFiles") {
+        roots.push(PathBuf::from(pf));
+    }
+    roots.push(PathBuf::from(r"C:\"));
+    let mut best: Option<PathBuf> = None;
+    for root in roots {
+        if let Ok(rd) = std::fs::read_dir(&root) {
+            for entry in rd.flatten() {
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if name.starts_with("python3") {
+                    let cand = entry.path().join("python.exe");
+                    if cand.is_file() && best.as_ref().map(|b| cand > *b).unwrap_or(true) {
+                        best = Some(cand);
+                    }
+                }
+            }
+        }
+    }
+    best.map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+#[cfg(not(windows))]
+fn resolve_windows_python(fallback: &str) -> String {
+    fallback.to_string()
+}
+
+#[cfg(windows)]
+fn apply_windows_spawn_extras(cmd: &mut Command, py_exe: &str) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    // Ensure freshly-installed Python and MSYS2 CLANG64 are visible even if Explorer's PATH wasn't reloaded.
+    let mut prepend: Vec<String> = Vec::new();
+    if let Some(parent) = PathBuf::from(py_exe).parent() {
+        if parent.is_dir() {
+            prepend.push(parent.to_string_lossy().to_string());
+        }
+    }
+    let clang_bin = PathBuf::from(r"C:\msys64\clang64\bin");
+    if clang_bin.is_dir() {
+        prepend.push(clang_bin.to_string_lossy().to_string());
+    }
+    if !prepend.is_empty() {
+        let cur = std::env::var("PATH").unwrap_or_default();
+        let combined = if cur.is_empty() {
+            prepend.join(";")
+        } else {
+            format!("{};{cur}", prepend.join(";"))
+        };
+        cmd.env("PATH", combined);
+    }
+}
+
+#[cfg(not(windows))]
+fn apply_windows_spawn_extras(_cmd: &mut Command, _py_exe: &str) {}
+
 fn read_lossy_lines<R: Read, F: FnMut(String)>(reader: R, mut on_line: F) {
     let mut br = BufReader::new(reader);
     let mut buf = Vec::new();
@@ -66,7 +152,7 @@ impl TaskRunner {
         self.active_name = Some(label.to_string());
         self.rx = Some(rx);
         let label_owned = label.to_string();
-        let py = python_cmd.to_string();
+        let py = resolve_windows_python(python_cmd);
 
         thread::spawn(move || {
             let mut cmd = Command::new(&py);
@@ -78,6 +164,7 @@ impl TaskRunner {
                 .env("PYTHONIOENCODING", "utf-8:replace")
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
+            apply_windows_spawn_extras(&mut cmd, &py);
 
             let _ = tx.send(TaskEvent::Line(format!(
                 "$ {py} dopamine.py {}",

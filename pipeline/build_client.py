@@ -131,12 +131,16 @@ def build_native_helpers(out_dir: Path, plat: platforms.PlatformBackend | None =
 def ensure_hashlink_libs() -> tuple[Path, Path, Path]:
     """Return (hl_patched_src_dir, libhl.a, libhl_libs.a)."""
     plat = platforms.current()
+    hl_src = ROOT / ".tools" / "hashlink-src"
+    if not (hl_src / "src" / "hl.h").is_file():
+        print("  | .tools/hashlink-src missing; bootstrapping portable toolchain automatically...", flush=True)
+        toolchain.ensure_toolchain()
     out = ROOT / "build" / f"hashlink-{plat.arch_tag}"
     libhl = out / "libhl.a"
     libhl_libs = out / "libhl_libs.a"
     patched = out / "hl-src-patched"
     if not (libhl.exists() and libhl_libs.exists() and (patched / "src" / "hl.h").exists()):
-        hashlink_patch.build_native_hl_static(ROOT / ".tools" / "hashlink-src", out)
+        hashlink_patch.build_native_hl_static(hl_src, out)
     return patched, libhl, libhl_libs
 
 

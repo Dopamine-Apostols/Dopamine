@@ -1,0 +1,15 @@
+[package]
+name = "dopamine-installer-windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Self-contained native Windows x64 installer for DopamineBH Studio and build dependencies"
+
+[[bin]]
+name = "DopamineBH-Setup-x64"
+path = "src/main.rs"
+
+[dependencies]
+dopamine-launcher-core = { path = "../core" }
+eframe.workspace = true
+flate2 = "1.1"

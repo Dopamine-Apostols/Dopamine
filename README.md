@@ -86,6 +86,7 @@ DopamineBH/
     linux/               # Linux launcher (dopamine-studio-linux): Wayland/X11, GameMode, Wine64 Wwise settings
     macos/               # macOS launcher (dopamine-studio-macos): Apple Metal HUD, P-Core QoS, Rosetta Wwise settings
     windows/             # Windows launcher (dopamine-studio-windows): Direct3D 11, Win32 1ms timer, GC priority
+    installer-windows/   # Self-contained Windows GUI/CLI Setup .exe (DopamineBH-Setup-x64.exe)
   THIRD_PARTY_LICENSES.md
 ```
 
@@ -104,14 +105,16 @@ To prevent changes on one OS from breaking another:
 - A legal Steam installation of Brawlhalla (tested with `11.01.17529` on Windows Steam, Linux Steam, and macOS Steam).
 - Python 3.11+, Clang/LLVM (or GCC) C & C++ toolchain, and Rust (`cargo`) to build `DopamineBH Studio`.
 - **Windows (`x86_64`, MSYS2 CLANG64 — no admin required)**:
-  1. Install Python 3.11+ (`winget install Python.Python.3.12`) and MSYS2 (`winget install MSYS2.MSYS2`).
-  2. Install the CLANG64 LLVM toolchain and static HashLink dependencies in an MSYS2 shell (or `C:\msys64\usr\bin\bash.exe -lc`):
-     ```bash
-     pacman -S --needed --noconfirm mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-lld mingw-w64-clang-x86_64-llvm mingw-w64-clang-x86_64-libpng mingw-w64-clang-x86_64-libjpeg-turbo mingw-w64-clang-x86_64-libuv mingw-w64-clang-x86_64-zlib
-     ```
-  3. Add `C:\msys64\clang64\bin` to your User `PATH`.
-  4. For `DopamineBH Studio`, install Rust (`rustup`) with the matching LLVM target: `rustup default stable-x86_64-pc-windows-gnullvm`.
-  5. DirectX 11 (`d3d11`, `dxgi`, `d3dcompiler`) and Windows SDK import libraries are bundled with MSYS2 CLANG64; `DopamineBH.exe` links `libpng`, `libturbojpeg`, `libuv`, `zlib`, and `libc++` statically so it runs standalone alongside `Adobe AIR.dll`.
+  - **One-Click Installer**: Build or run `dist/DopamineBH-Setup-x64.exe` (`python dopamine.py installer`). The self-contained Setup wizard installs **DopamineBH Studio** into `%LOCALAPPDATA%\DopamineBH`, automatically installs Python 3.12 (user scope) and MSYS2 CLANG64 + static HashLink libraries if missing, bootstraps the portable `.tools/` toolchain (`dopamine.py setup`), creates Start Menu & Desktop shortcuts, and registers a per-user uninstaller — with zero administrator privileges required. Supports headless CLI flags (`DopamineBH-Setup-x64.exe --silent --dir <path>`).
+  - **Manual Setup**:
+    1. Install Python 3.11+ (`winget install Python.Python.3.12`) and MSYS2 (`winget install MSYS2.MSYS2`).
+    2. Install the CLANG64 LLVM toolchain and static HashLink dependencies in an MSYS2 shell (or `C:\msys64\usr\bin\bash.exe -lc`):
+       ```bash
+       pacman -S --needed --noconfirm mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-lld mingw-w64-clang-x86_64-llvm mingw-w64-clang-x86_64-libpng mingw-w64-clang-x86_64-libjpeg-turbo mingw-w64-clang-x86_64-libuv mingw-w64-clang-x86_64-zlib
+       ```
+    3. Add `C:\msys64\clang64\bin` to your User `PATH`.
+    4. For building `DopamineBH Studio` from source, install Rust (`rustup`) with the matching LLVM target: `rustup default stable-x86_64-pc-windows-gnullvm`.
+    5. DirectX 11 (`d3d11`, `dxgi`, `d3dcompiler`) and Windows SDK import libraries are bundled with MSYS2 CLANG64; `DopamineBH.exe` links `libpng`, `libturbojpeg`, `libuv`, `zlib`, and `libc++` statically so it runs standalone alongside `Adobe AIR.dll`.
 - **Linux system packages**:
   - **Arch / CachyOS**: `clang gcc pkgconf python git rust sdl2 libglvnd libpng libjpeg-turbo libuv zlib libxkbcommon openssl fontconfig libxcb ttf-dejavu` (+ optional `wine` for Wwise game audio)
   - **Debian / Ubuntu**: `clang gcc g++ pkg-config python3 git cargo libsdl2-dev libgl-dev libpng-dev libturbojpeg0-dev libuv1-dev zlib1g-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libfontconfig1-dev fonts-dejavu-core` (+ optional `wine wine64-tools` for Wwise game audio)
@@ -138,7 +141,10 @@ python3 dopamine.py run
 # 5. Build and launch the OS-specific DopamineBH Studio GUI
 python3 dopamine.py launcher
 
-# 6. Run C, Python, and Rust test suites
+# 6. (Windows) Package the self-contained Setup executable into dist/DopamineBH-Setup-x64.exe
+python dopamine.py installer
+
+# 7. Run C, Python, and Rust test suites
 python3 dopamine.py test
 ```
 
