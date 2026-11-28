@@ -1,0 +1,235 @@
+name: Release Installers
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create/update (e.g. v0.2.0)"
+        required: true
+        default: "v0.2.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows x64 Installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Run Python & Rust workspace tests
+        shell: pwsh
+        run: |
+          python -m unittest pipeline/tests/test_pipeline.py
+          cargo test --workspace --manifest-path launcher/Cargo.toml
+
+      - name: Build DopamineBH-Setup-x64.exe
+        shell: pwsh
+        run: python -u dopamine.py installer
+
+      - name: Smoke-test Windows installer
+        shell: pwsh
+        run: |
+          python -u -c "
+          import pathlib, shutil, subprocess
+          exe = pathlib.Path('dist/DopamineBH-Setup-x64.exe').resolve()
+          r = subprocess.run([str(exe), '--help'], capture_output=True, text=True)
+          assert r.returncode == 0 and 'DopamineBH Studio' in r.stdout, r
+          smoke = pathlib.Path('build/ci-smoke').resolve()
+          r2 = subprocess.run([str(exe), '--silent', '--dir', str(smoke), '--skip-deps', '--skip-toolchain', '--no-shortcuts', '--no-uninstall-entry'], capture_output=True, text=True)
+          assert r2.returncode == 0, f'{r2.stdout}\n{r2.stderr}'
+          assert (smoke / 'dopamine-studio-windows.exe').is_file()
+          assert (smoke / 'dopamine.py').is_file()
+          shutil.rmtree(smoke)
+          "
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-windows
+          path: dist/DopamineBH-Setup-x64.exe
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Linux x86_64 Installer
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libgl-dev libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libfontconfig1-dev libssl-dev
+
+      - name: Run Python & Rust workspace tests
+        run: |
+          python3 -m unittest pipeline/tests/test_pipeline.py
+          cargo test --workspace --manifest-path launcher/Cargo.toml
+
+      - name: Build DopamineBH-Setup-linux-x86_64
+        run: python3 -u dopamine.py installer
+
+      - name: Smoke-test Linux installer
+        run: |
+          ./dist/DopamineBH-Setup-linux-x86_64 --help
+          ./dist/DopamineBH-Setup-linux-x86_64 --silent --dir build/ci-smoke --skip-deps --skip-toolchain --no-shortcuts
+          test -x build/ci-smoke/dopamine-studio-linux
+          test -f build/ci-smoke/dopamine.py
+          rm -rf build/ci-smoke
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-linux
+          path: dist/DopamineBH-Setup-linux-x86_64
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS Apple Silicon Installer
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Run Python & Rust workspace tests
+        run: |
+          python3 -m unittest pipeline/tests/test_pipeline.py
+          cargo test --workspace --manifest-path launcher/Cargo.toml
+
+      - name: Build DopamineBH-Setup-macos-arm64.dmg
+        run: python3 -u dopamine.py installer
+
+      - name: Smoke-test macOS installer DMG
+        run: |
+          test -f dist/DopamineBH-Setup-macos-arm64.dmg
+          MOUNT_DIR="$(mktemp -d)"
+          hdiutil attach dist/DopamineBH-Setup-macos-arm64.dmg -nobrowse -mountpoint "$MOUNT_DIR"
+          APP="$MOUNT_DIR/Install DopamineBH Studio.app"
+          test -d "$APP"
+          codesign --verify --deep --strict "$APP"
+          "$APP/Contents/MacOS/DopamineBH-Setup-macos" --help
+          "$APP/Contents/MacOS/DopamineBH-Setup-macos" --silent --dir build/ci-smoke/DopamineBH\ Studio.app --skip-deps --skip-rosetta --skip-toolchain
+          test -x "build/ci-smoke/DopamineBH Studio.app/Contents/MacOS/dopamine-studio-macos"
+          test -f "build/ci-smoke/DopamineBH Studio.app/Contents/Resources/dopamine.py"
+          hdiutil detach "$MOUNT_DIR"
+          rm -rf build/ci-smoke "$MOUNT_DIR"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-macos
+          path: dist/DopamineBH-Setup-macos-arm64.dmg
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-linux, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        working-directory: release-assets
+        run: |
+          chmod +x DopamineBH-Setup-linux-x86_64
+          sha256sum DopamineBH-Setup-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Write release notes
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          cat <<EOF > release-notes.md
+          # DopamineBH Studio ${TAG}
+
+          Self-contained native installers for **Windows (`x86_64`)**, **Linux (`x86_64`)**, and **macOS (`Apple Silicon arm64`)**.
+
+          Each installer bundles **only open-source DopamineBH files** and the compiled **DopamineBH Studio** desktop launcher (zero proprietary game assets). You still need a legal Steam installation of **Brawlhalla** on your machine.
+
+          ---
+
+          ## Downloads
+
+          | Platform | Installer |
+          | --- | --- |
+          | **Windows (`x86_64`)** | `DopamineBH-Setup-x64.exe` |
+          | **Linux (`x86_64`)** | `DopamineBH-Setup-linux-x86_64` |
+          | **macOS (`Apple Silicon arm64`)** | `DopamineBH-Setup-macos-arm64.dmg` |
+          | **Checksums** | `SHA256SUMS.txt` |
+
+          ---
+
+          ## Quick Install Instructions
+
+          ### Windows (`x86_64` — Direct3D 11, No Admin Required)
+          1. Download and double-click **`DopamineBH-Setup-x64.exe`**.
+             - If Windows SmartScreen appears, click **More info -> Run anyway** (unsigned open-source build).
+          2. Click **Install DopamineBH Studio**. The wizard installs into `%LOCALAPPDATA%\DopamineBH`, automatically installs Python 3.12 and MSYS2 CLANG64 if missing, bootstraps the portable toolchain (`.tools/`), and creates Start Menu & Desktop shortcuts.
+          3. Click **Launch DopamineBH Studio**, then click **Build Native Client** -> **Play**.
+
+          ### Linux (`x86_64` — Native OpenGL + Optional Wine64 Wwise Audio)
+          1. Download **`DopamineBH-Setup-linux-x86_64`** and make it executable:
+             \`\`\`bash
+             chmod +x DopamineBH-Setup-linux-x86_64
+             ./DopamineBH-Setup-linux-x86_64
+             \`\`\`
+          2. Follow the setup wizard (installs into `~/.local/share/DopamineBH`, installs missing system packages via `pacman`/`apt`/`dnf`, bootstraps `.tools/`, and creates an application menu entry + `~/.local/bin/dopamine-studio`).
+          3. Launch **DopamineBH Studio**, then click **Build Native Client** -> **Play**.
+
+          ### macOS (`Apple Silicon arm64` — Native Metal / OpenGL + Rosetta Wwise Helper)
+          1. Download and open **`DopamineBH-Setup-macos-arm64.dmg`**, then open **`Install DopamineBH Studio.app`**.
+             - Because this build is ad-hoc signed, if macOS Gatekeeper blocks it, right-click the app -> **Open**, or run:
+               \`\`\`bash
+               xattr -dr com.apple.quarantine "/Volumes/DopamineBH Studio Setup/Install DopamineBH Studio.app"
+               \`\`\`
+          2. Follow the setup wizard (installs `~/Applications/DopamineBH Studio.app`, installs missing Homebrew libraries & optional Rosetta 2 for Wwise audio, and bootstraps `.tools/`).
+          3. Launch **DopamineBH Studio**, then click **Build Native Client** -> **Play**.
+
+          ---
+
+          ## Headless / CLI Mode
+          All three installers also support unattended installation:
+          - **Windows**: `DopamineBH-Setup-x64.exe --silent --dir <path>`
+          - **Linux**: `./DopamineBH-Setup-linux-x86_64 --silent --dir <path>`
+          - **macOS**: `"/Volumes/DopamineBH Studio Setup/Install DopamineBH Studio.app/Contents/MacOS/DopamineBH-Setup-macos" --silent`
+
+          Run with `--help` on any platform to see all available flags.
+          EOF
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "DopamineBH Studio $TAG" --notes-file release-notes.md
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "DopamineBH Studio $TAG" \
+              --notes-file release-notes.md
+          fi

@@ -475,8 +475,10 @@ pub fn build_refreshed_env_path(
         }
     }
     if let Some(prefix) = brew_prefix {
-        push_unique(&prefix.join("bin").to_string_lossy());
-        push_unique(&prefix.join("sbin").to_string_lossy());
+        let p = prefix.to_string_lossy().replace('\\', "/");
+        let p = p.trim_end_matches('/');
+        push_unique(&format!("{p}/bin"));
+        push_unique(&format!("{p}/sbin"));
     }
     push_unique("/opt/homebrew/bin");
     push_unique("/opt/homebrew/sbin");

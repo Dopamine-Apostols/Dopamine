@@ -690,7 +690,8 @@ fn escape_desktop_exec(path: &Path) -> String {
 }
 
 pub fn generate_desktop_entry(install_dir: &Path) -> String {
-    let studio_bin = install_dir.join("dopamine-studio-linux");
+    let dir_posix = install_dir.to_string_lossy().replace('\\', "/");
+    let studio_bin = format!("{}/dopamine-studio-linux", dir_posix.trim_end_matches('/'));
     format!(
         "[Desktop Entry]\n\
 Version=1.0\n\
@@ -703,8 +704,8 @@ Terminal=false\n\
 Categories=Game;Utility;\n\
 StartupNotify=true\n\
 StartupWMClass=dopamine-studio-linux\n",
-        escape_desktop_exec(&studio_bin),
-        install_dir.display()
+        escape_desktop_exec(Path::new(&studio_bin)),
+        dir_posix
     )
 }
 
