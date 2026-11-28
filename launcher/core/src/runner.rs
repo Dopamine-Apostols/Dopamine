@@ -54,7 +54,81 @@ fn resolve_python(fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn is_python_311_or_newer(exe: &PathBuf) -> bool {
+    if !exe.is_file() {
+        return false;
+    }
+    Command::new(exe)
+        .args([
+            "-c",
+            "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "macos")]
+fn resolve_python(fallback: &str) -> String {
+    if let Ok(explicit) = std::env::var("DOPAMINE_PYTHON") {
+        let p = PathBuf::from(explicit.trim());
+        if p.is_file() {
+            return p.to_string_lossy().to_string();
+        }
+    }
+    if fallback.contains('/') {
+        return fallback.to_string();
+    }
+
+    let mut candidates: Vec<PathBuf> = vec![
+        PathBuf::from("/opt/homebrew/bin/python3"),
+        PathBuf::from("/usr/local/bin/python3"),
+    ];
+    for prefix in ["/opt/homebrew/opt", "/usr/local/opt"] {
+        for minor in (11..=16).rev() {
+            candidates.push(PathBuf::from(format!(
+                "{prefix}/python@3.{minor}/bin/python3.{minor}"
+            )));
+        }
+    }
+    candidates.push(PathBuf::from(
+        "/Library/Frameworks/Python.framework/Versions/Current/bin/python3",
+    ));
+    if let Ok(rd) = std::fs::read_dir("/Library/Frameworks/Python.framework/Versions") {
+        let mut fw: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path().join("bin").join("python3"))
+            .collect();
+        fw.sort();
+        fw.reverse();
+        candidates.extend(fw);
+    }
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in path_var.split(':') {
+            if !dir.is_empty() {
+                candidates.push(PathBuf::from(dir).join("python3"));
+            }
+        }
+    }
+
+    let mut seen = Vec::new();
+    for cand in candidates {
+        if seen.contains(&cand) {
+            continue;
+        }
+        seen.push(cand.clone());
+        if is_python_311_or_newer(&cand) {
+            return cand.to_string_lossy().to_string();
+        }
+    }
+    fallback.to_string()
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 fn resolve_python(fallback: &str) -> String {
     if let Ok(explicit) = std::env::var("DOPAMINE_PYTHON") {
         let p = PathBuf::from(explicit.trim());
@@ -114,7 +188,46 @@ fn apply_spawn_extras(cmd: &mut Command, py_exe: &str) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn build_macos_env_path(existing: &str, py_exe: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut push_unique = |entry: &str| {
+        let clean = entry.trim().trim_end_matches('/');
+        if !clean.is_empty() && !parts.iter().any(|p| p == clean) {
+            parts.push(clean.to_string());
+        }
+    };
+
+    if let Some(parent) = std::path::Path::new(py_exe).parent() {
+        let s = parent.to_string_lossy();
+        if !s.is_empty() && s != "." {
+            push_unique(&s);
+        }
+    }
+    push_unique("/opt/homebrew/bin");
+    push_unique("/opt/homebrew/sbin");
+    push_unique("/usr/local/bin");
+    push_unique("/usr/local/sbin");
+
+    if existing.trim().is_empty() {
+        for fallback in ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
+            push_unique(fallback);
+        }
+    } else {
+        for entry in existing.split(':') {
+            push_unique(entry);
+        }
+    }
+    parts.join(":")
+}
+
+#[cfg(target_os = "macos")]
+fn apply_spawn_extras(cmd: &mut Command, py_exe: &str) {
+    let cur = std::env::var("PATH").unwrap_or_default();
+    cmd.env("PATH", build_macos_env_path(&cur, py_exe));
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 fn apply_spawn_extras(cmd: &mut Command, py_exe: &str) {
     // Desktop (.desktop) launches can inherit a minimal PATH; append missing standard bin dirs.
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
@@ -213,6 +326,7 @@ impl TaskRunner {
                 .current_dir(&root)
                 .env("PYTHONUTF8", "1")
                 .env("PYTHONIOENCODING", "utf-8:replace")
+                .env("PYTHONDONTWRITEBYTECODE", "1")
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
             apply_spawn_extras(&mut cmd, &py);
@@ -333,6 +447,29 @@ mod tests {
         assert_eq!(out[0], "line1");
         assert!(out[1].contains("pseudo-ops"));
         assert_eq!(out[2], "line3");
+    }
+
+    #[test]
+    fn macos_env_path_prepends_homebrew_and_python_without_duplicates() {
+        let minimal = "/usr/bin:/bin:/usr/sbin:/sbin";
+        let path = build_macos_env_path(
+            minimal,
+            "/Library/Frameworks/Python.framework/Versions/3.14/bin/python3",
+        );
+        let parts: Vec<&str> = path.split(':').collect();
+        assert_eq!(
+            parts[0],
+            "/Library/Frameworks/Python.framework/Versions/3.14/bin"
+        );
+        assert_eq!(parts[1], "/opt/homebrew/bin");
+        assert!(parts.contains(&"/usr/local/bin"));
+        assert!(parts.contains(&"/usr/bin"));
+
+        let dedup = build_macos_env_path("/opt/homebrew/bin:/usr/bin", "/opt/homebrew/bin/python3");
+        assert_eq!(
+            dedup.split(':').filter(|p| *p == "/opt/homebrew/bin").count(),
+            1
+        );
     }
 
     #[test]

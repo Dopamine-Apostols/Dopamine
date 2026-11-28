@@ -209,28 +209,73 @@ pub struct ModEntry {
     pub file_count: usize,
 }
 
-pub fn find_workspace_root() -> PathBuf {
-    if let Ok(env_root) = std::env::var("DOPAMINE_ROOT") {
-        let p = PathBuf::from(env_root);
-        if p.join("dopamine.py").exists() {
-            return p;
+fn resolve_workspace_root(
+    env_root: Option<&Path>,
+    cwd: Option<&Path>,
+    exe: Option<&Path>,
+    home: Option<&Path>,
+) -> PathBuf {
+    if let Some(p) = env_root {
+        if !p.as_os_str().is_empty() {
+            if p.join("dopamine.py").exists() {
+                return p.to_path_buf();
+            }
+            let app_res = p.join("Contents").join("Resources");
+            if app_res.join("dopamine.py").exists() {
+                return app_res;
+            }
         }
     }
-    if let Ok(cwd) = std::env::current_dir() {
-        for anc in cwd.ancestors() {
+    // Prefer an enclosing macOS .app bundle's Contents/Resources over an arbitrary cwd.
+    if let Some(exe_path) = exe {
+        for anc in exe_path.ancestors() {
+            let res = anc.join("Resources");
+            if res.join("dopamine.py").exists() {
+                return res;
+            }
+        }
+    }
+    if let Some(cwd_path) = cwd {
+        for anc in cwd_path.ancestors() {
             if anc.join("dopamine.py").exists() {
                 return anc.to_path_buf();
             }
         }
     }
-    if let Ok(exe) = std::env::current_exe() {
-        for anc in exe.ancestors() {
+    if let Some(exe_path) = exe {
+        for anc in exe_path.ancestors() {
             if anc.join("dopamine.py").exists() {
                 return anc.to_path_buf();
             }
+        }
+    }
+    if let Some(home_dir) = home {
+        let app_support = home_dir
+            .join("Library")
+            .join("Application Support")
+            .join("DopamineBH");
+        if app_support.join("dopamine.py").exists() {
+            return app_support;
         }
     }
     PathBuf::from(".")
+}
+
+pub fn find_workspace_root() -> PathBuf {
+    let env_root = std::env::var("DOPAMINE_ROOT")
+        .ok()
+        .map(|s| PathBuf::from(s.trim().to_string()));
+    let cwd = std::env::current_dir().ok();
+    let exe = std::env::current_exe().ok();
+    let home = std::env::var("HOME")
+        .ok()
+        .map(|s| PathBuf::from(s.trim().to_string()));
+    resolve_workspace_root(
+        env_root.as_deref(),
+        cwd.as_deref(),
+        exe.as_deref(),
+        home.as_deref(),
+    )
 }
 
 pub fn discover_game_dir(platform_candidates: Vec<PathBuf>) -> Option<PathBuf> {
@@ -501,6 +546,54 @@ mod tests {
         set_mod_enabled(&base, &entry, false).expect("disable mod");
         assert!(!base.join("build/mods-active/test-mod").exists());
         assert!(marker.is_file(), "source mod files must remain intact");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn workspace_root_discovers_macos_app_resources_and_env_override() {
+        let base = std::env::temp_dir().join(format!(
+            "dopamine_ws_root_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+
+        let app = base.join("DopamineBH Studio.app");
+        let exe = app.join("Contents/MacOS/dopamine-studio-macos");
+        let res = app.join("Contents/Resources");
+        fs::create_dir_all(exe.parent().unwrap()).expect("create MacOS dir");
+        fs::create_dir_all(&res).expect("create Resources dir");
+        fs::write(&exe, b"").expect("write fake exe");
+        fs::write(res.join("dopamine.py"), b"# cli\n").expect("write dopamine.py");
+
+        let other_repo = base.join("other-repo");
+        fs::create_dir_all(&other_repo).expect("create other repo");
+        fs::write(other_repo.join("dopamine.py"), b"# other\n").expect("write other dopamine.py");
+
+        // .app bundle discovers its own Contents/Resources even when cwd is root or another repo.
+        assert_eq!(
+            resolve_workspace_root(None, Some(Path::new("/")), Some(&exe), None),
+            res
+        );
+        assert_eq!(
+            resolve_workspace_root(None, Some(&other_repo), Some(&exe), None),
+            res
+        );
+        // Explicit DOPAMINE_ROOT overrides everything (direct path or .app path).
+        assert_eq!(
+            resolve_workspace_root(Some(&other_repo), Some(Path::new("/")), Some(&exe), None),
+            other_repo
+        );
+        assert_eq!(
+            resolve_workspace_root(Some(&app), Some(Path::new("/")), None, None),
+            res
+        );
+        // Non-bundle executable falls back to cwd / exe ancestors.
+        let dev_exe = other_repo.join("launcher/target/release/dopamine-studio-macos");
+        assert_eq!(
+            resolve_workspace_root(None, Some(Path::new("/")), Some(&dev_exe), None),
+            other_repo
+        );
 
         let _ = fs::remove_dir_all(&base);
     }
