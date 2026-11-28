@@ -1,6 +1,6 @@
 # Measured Performance
 
-End-to-end native compilation, C/Python/Rust test suites, live 120 FPS hardware-GPU execution, Wwise audio, and real Steam Online login have been verified on **Windows (`x86_64`, Direct3D 11 `hldx` + in-process Wwise `SoundEngineExtension.dll` + `steam_api64.dll`)**, **Linux (`x86_64`, OpenGL 4.6 on Wayland + Winelib Wine64 Wwise + `steamclient.so`)**, and **Apple Silicon macOS (`arm64`, Metal/OpenGL 4.1 + out-of-process Wwise helper + `libsteam_api.dylib`)**.
+End-to-end native compilation, C/Python/Rust test suites, live 120 FPS hardware-GPU execution, Wwise audio, and real Steam Online login have been verified on **Windows (`x86_64`)**, **Linux (`x86_64`)**, and **Apple Silicon macOS (`arm64`)**.
 
 ## Windows `x86_64` Native (Direct3D 11, MSYS2 CLANG64 LLVM)
 

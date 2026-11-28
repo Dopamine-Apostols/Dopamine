@@ -1,137 +1,103 @@
 # Setup, CLI & Updating Guide
 
-## Prerequisites & Manual Setup
+## Prerequisites
 
-If you use the prebuilt installers from [GitHub Releases](https://github.com/Pepituwu/DopamineBH/releases), dependencies are installed automatically. For building from source or manual setups, follow the instructions for your OS below.
+- A legal Steam installation of Brawlhalla (tested with `11.01.17529` on Windows, Linux, and macOS Steam).
+- Python 3.11+, Clang/LLVM (or GCC) C & C++ toolchain, and Rust (`cargo`) to build `DopamineBH Studio`.
 
-### Windows (`x86_64`, MSYS2 CLANG64 — No Admin Required)
+---
 
-1. Install Python 3.11+ (`winget install Python.Python.3.12`) and MSYS2 (`winget install MSYS2.MSYS2`).
-2. Install the CLANG64 LLVM toolchain and static HashLink dependencies in an MSYS2 shell (or `C:\msys64\usr\bin\bash.exe -lc`):
-   ```bash
-   pacman -S --needed --noconfirm mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-lld mingw-w64-clang-x86_64-llvm mingw-w64-clang-x86_64-libpng mingw-w64-clang-x86_64-libjpeg-turbo mingw-w64-clang-x86_64-libuv mingw-w64-clang-x86_64-zlib
-   ```
-3. Add `C:\msys64\clang64\bin` to your User `PATH`.
-4. To build `DopamineBH Studio` from source, install Rust (`rustup`) with the matching LLVM target:
-   ```bash
-   rustup default stable-x86_64-pc-windows-gnullvm
-   ```
-5. DirectX 11 (`d3d11`, `dxgi`, `d3dcompiler`) and Windows SDK import libraries are bundled with MSYS2 CLANG64; `DopamineBH.exe` links `libpng`, `libturbojpeg`, `libuv`, `zlib`, and `libc++` statically so it runs standalone alongside `Adobe AIR.dll`.
+## Per-OS Installation
+
+### Windows (`x86_64`, MSYS2 CLANG64 — no admin required)
+
+- **One-Click Installer**: Build or run `dist/DopamineBH-Setup-x64.exe` (`python dopamine.py installer`). The self-contained Setup wizard installs **DopamineBH Studio** into `%LOCALAPPDATA%\DopamineBH`, automatically installs Python 3.12 (user scope) and MSYS2 CLANG64 + static HashLink libraries if missing, bootstraps the portable `.tools/` toolchain (`dopamine.py setup`), creates Start Menu & Desktop shortcuts, and registers a per-user uninstaller — with zero administrator privileges required. Supports headless CLI flags (`DopamineBH-Setup-x64.exe --silent --dir <path>`).
+- **Manual Setup**:
+  1. Install Python 3.11+ (`winget install Python.Python.3.12`) and MSYS2 (`winget install MSYS2.MSYS2`).
+  2. Install the CLANG64 LLVM toolchain and static HashLink dependencies in an MSYS2 shell (or `C:\msys64\usr\bin\bash.exe -lc`):
+     ```bash
+     pacman -S --needed --noconfirm mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-lld mingw-w64-clang-x86_64-llvm mingw-w64-clang-x86_64-libpng mingw-w64-clang-x86_64-libjpeg-turbo mingw-w64-clang-x86_64-libuv mingw-w64-clang-x86_64-zlib
+     ```
+  3. Add `C:\msys64\clang64\bin` to your User `PATH`.
+  4. For building `DopamineBH Studio` from source, install Rust (`rustup`) with the matching LLVM target: `rustup default stable-x86_64-pc-windows-gnullvm`.
+  5. DirectX 11 (`d3d11`, `dxgi`, `d3dcompiler`) and Windows SDK import libraries are bundled with MSYS2 CLANG64; `DopamineBH.exe` links `libpng`, `libturbojpeg`, `libuv`, `zlib`, and `libc++` statically so it runs standalone alongside `Adobe AIR.dll`.
 
 ### Linux (`x86_64`)
 
-Install system packages for your distribution (Wine is optional and only needed for Wwise game audio):
+- **One-Click Installer**: Build or run `dist/DopamineBH-Setup-linux-x86_64` (`python3 dopamine.py installer`). The self-contained Setup wizard installs **DopamineBH Studio** into `$XDG_DATA_HOME/DopamineBH` (default `~/.local/share/DopamineBH`), detects your distro (`pacman` / `apt-get` / `dnf`) and installs missing C/C++/SDL2/HashLink packages (plus optional Wine for Wwise game audio) via `pkexec`/`sudo`, bootstraps the portable `.tools/` toolchain (`dopamine.py setup`), installs `~/.local/bin/dopamine-studio`, Application Menu & Desktop `.desktop` entries, and writes `<install_dir>/uninstall-dopaminebh.sh`. Supports headless CLI flags (`./dist/DopamineBH-Setup-linux-x86_64 --silent --dir <path>`).
+- **Manual System Packages**:
+  - **Arch / CachyOS**: `clang gcc pkgconf python git rust sdl2 libglvnd libpng libjpeg-turbo libuv zlib libxkbcommon openssl fontconfig libxcb ttf-dejavu` (+ optional `wine` for Wwise game audio)
+  - **Debian / Ubuntu**: `clang gcc g++ pkg-config python3 git cargo libsdl2-dev libgl-dev libpng-dev libturbojpeg0-dev libuv1-dev zlib1g-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libfontconfig1-dev fonts-dejavu-core` (+ optional `wine wine64-tools` for Wwise game audio)
+  - **Fedora**: `clang gcc gcc-c++ pkgconf-pkg-config python3 git cargo SDL2-devel mesa-libGL-devel libpng-devel turbojpeg-devel libuv-devel zlib-devel libxcb-devel libxkbcommon-devel openssl-devel fontconfig-devel dejavu-sans-fonts` (+ optional `wine wine-devel` for Wwise game audio)
+  - Note: Native Wayland OpenGL works out of the box; if a compositor has SDL2/Wayland context issues, run with `SDL_VIDEODRIVER=x11`.
 
-- **Arch / CachyOS**:
+### macOS (`arm64` Apple Silicon / `x86_64` Intel — no admin required)
+
+- **One-Click Installer**: Build or open `dist/DopamineBH-Setup-macos-arm64.dmg` (`python3 dopamine.py installer`) and run `Install DopamineBH Studio.app`. The self-contained Setup wizard installs **DopamineBH Studio.app** into `~/Applications/DopamineBH Studio.app` (or `/Applications`), ad-hoc signs the bundle, verifies Xcode CLT / Homebrew / Python 3.11+ / native HashLink libraries (`sdl2-compat`, `libpng`, `jpeg-turbo`, `libuv`, `zlib`) and optional Rosetta 2 (for the out-of-process `x86_64` Wwise audio helper), and bootstraps the portable `.tools/` toolchain (`dopamine.py setup`). Supports headless CLI flags (`DopamineBH-Setup-macos --silent --dir <path>`).
+- **Manual Setup (Homebrew)**:
   ```bash
-  sudo pacman -S --needed clang gcc pkgconf python git rust sdl2 libglvnd libpng libjpeg-turbo libuv zlib libxkbcommon openssl fontconfig libxcb ttf-dejavu
-  # Optional for Wwise audio:
-  sudo pacman -S --needed wine
+  brew install python@3.12 sdl2-compat libpng jpeg-turbo libuv zlib
   ```
-- **Debian / Ubuntu**:
-  ```bash
-  sudo apt-get update && sudo apt-get install -y clang gcc g++ pkg-config python3 git cargo libsdl2-dev libgl-dev libpng-dev libturbojpeg0-dev libuv1-dev zlib1g-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libfontconfig1-dev fonts-dejavu-core
-  # Optional for Wwise audio:
-  sudo apt-get install -y wine wine64-tools
-  ```
-- **Fedora**:
-  ```bash
-  sudo dnf install -y clang gcc gcc-c++ pkgconf-pkg-config python3 git cargo SDL2-devel mesa-libGL-devel libpng-devel turbojpeg-devel libuv-devel zlib-devel libxcb-devel libxkbcommon-devel openssl-devel fontconfig-devel dejavu-sans-fonts
-  # Optional for Wwise audio:
-  sudo dnf install -y wine wine-devel
-  ```
-
-Native Wayland OpenGL works out of the box; if a compositor has SDL2/Wayland context issues, run with `SDL_VIDEODRIVER=x11`.
-
-### macOS (`arm64` Apple Silicon / `x86_64` Intel — No Admin Required)
-
-```bash
-xcode-select --install
-brew install python@3.12 sdl2-compat libpng jpeg-turbo libuv zlib
-
-# Optional on Apple Silicon for the out-of-process x86_64 Wwise audio helper:
-softwareupdate --install-rosetta
-```
-
-If Gatekeeper blocks an ad-hoc signed release app on macOS, right-click it -> **Open**, or run:
-
-```bash
-xattr -dr com.apple.quarantine "/Volumes/DopamineBH Studio Setup/Install DopamineBH Studio.app"
-```
+  Plus Xcode Command Line Tools (`xcode-select --install`) and optional Rosetta 2 (`softwareupdate --install-rosetta`) on Apple Silicon for Wwise audio.
 
 ---
 
 ## CLI Reference (`dopamine.py`)
 
 ```bash
-# Bootstrap portable Haxe 4.3.7, HashLink 1.15 source, Heaps 2.1.0, JRE 21, and FFDec into .tools/
+# 1. Bootstrap portable Haxe 4.3.7, HashLink 1.15 source, Heaps 2.1.0, JRE 21, and FFDec into .tools/
 python3 dopamine.py setup
-
-# Inspect toolchain, Steam Brawlhalla installation, and client build status
 python3 dopamine.py doctor
 
-# Verify/update SteamAir attestation manifest and test EncryptedAppTicket generation
-python3 dopamine.py online --ticket
-
-# Convert local BrawlhallaAir.swf and compile native AOT binary into build/client/DopamineBH
+# 2. Convert your local BrawlhallaAir.swf and compile the native AOT binary into build/client/DopamineBH
 python3 dopamine.py build
 
-# Run an isolated offline smoke/benchmark run (writes build/bench/storage/dopamine-telemetry.json)
+# 3. Run an isolated offline smoke/benchmark run (writes telemetry to build/bench/storage/dopamine-telemetry.json)
 python3 dopamine.py bench --seconds 35 --fps 120
 
-# Launch the native client (pass --offline for isolated saves & blocked network)
+# 4. Launch the client normally (or pass --offline for isolated saves & blocked network)
 python3 dopamine.py run
 
-# Build and launch the OS-specific DopamineBH Studio GUI
+# 5. Build and launch the OS-specific DopamineBH Studio GUI
 python3 dopamine.py launcher
 
-# Package the self-contained OS installer into dist/
-#   Linux   -> dist/DopamineBH-Setup-linux-x86_64
-#   macOS   -> dist/DopamineBH-Setup-macos-arm64.dmg (or -x86_64.dmg on Intel)
-#   Windows -> dist/DopamineBH-Setup-x64.exe
-python3 dopamine.py installer
+# 6. Verify/test Steam Online attestation ticket generation
+python3 dopamine.py online --ticket
 
-# Build the standalone OS updater binary into dist/
-#   Linux   -> dist/DopamineBH-Updater-linux-x86_64
-#   macOS   -> dist/DopamineBH-Updater-macos-<arch>
-#   Windows -> dist/DopamineBH-Updater-windows-x64.exe
+# 7. Package the self-contained OS installer or standalone updater into dist/
+#    Linux   -> dist/DopamineBH-Setup-linux-x86_64       / dist/DopamineBH-Updater-linux-x86_64
+#    macOS   -> dist/DopamineBH-Setup-macos-<arch>.dmg   / dist/DopamineBH-Updater-macos-<arch>
+#    Windows -> dist/DopamineBH-Setup-x64.exe            / dist/DopamineBH-Updater-windows-x64.exe
+python3 dopamine.py installer
 python3 dopamine.py updater
 
-# Run C, Python, and Rust test suites
+# 8. Run C, Python, and Rust test suites
 python3 dopamine.py test
-
-# Remove build work/client artifacts (add --all to remove the entire build/ directory)
-python3 dopamine.py clean
 ```
-
-Pass `--game <path>` to `doctor`, `online`, `build`, `run`, or `bench` if Brawlhalla is installed outside your default Steam library.
 
 ---
 
-## Headless Installer & Standalone Updater
+## Updating
 
-### Installer CLI Flags
+### Via DopamineBH Studio
 
-All three self-contained installers support headless installation (run with `--help` for all options):
+Open **Updates** in the sidebar -> **Check for Updates** -> **Update Now**. Studio downloads the platform's `DopamineBH-Updater-*` asset (verifying `SHA256SUMS.txt` when present), checks system/Rust dependencies, pulls the latest release sources while preserving `build/` and `.tools/`, syncs `.tools/`, and rebuilds the Studio binary (plus the native client if **Also rebuild native client** is checked).
 
-- **Windows**: `DopamineBH-Setup-x64.exe --silent --dir <path>`
-- **Linux**: `./dist/DopamineBH-Setup-linux-x86_64 --silent --dir <path>`
-- **macOS**: `"/Volumes/DopamineBH Studio Setup/Install DopamineBH Studio.app/Contents/MacOS/DopamineBH-Setup-macos" --silent --dir <path>`
+### Via Standalone Updater CLI
 
-### Updating via Studio or Standalone Updater
+When running `DopamineBH-Updater-*` directly from a terminal:
 
-When you trigger an update from the **Updates** tab in **DopamineBH Studio**, Studio downloads the matching release updater (`DopamineBH-Updater-windows-x64.exe`, `DopamineBH-Updater-linux-x86_64`, or `DopamineBH-Updater-macos-arm64`), verifies it against `SHA256SUMS.txt`, and executes it to:
-
-1. Check and update system / Rust dependencies (unless `--skip-deps`).
-2. Pull the latest source modifications via `git pull` or the GitHub release source tarball (unless `--skip-pull`).
-3. Sync the portable `.tools/` toolchain (`dopamine.py setup`).
-4. Rebuild and replace the `DopamineBH Studio` binary (unless `--skip-build`).
-5. Optionally rebuild the native Brawlhalla client (`--rebuild-client`).
-
-You can also invoke the updater binary directly from a terminal:
-
-```bash
-./DopamineBH-Updater-linux-x86_64 --rebuild-client --restart
+```text
+--root <path>         DopamineBH workspace/install directory (auto-detected if inside repo/default install dir)
+--launcher-bin <path> Active DopamineBH Studio binary to replace after rebuilding
+--tag <tag>           Target GitHub release tag (defaults to latest release)
+--repo <owner/repo>   GitHub repository (default: Pepituwu/DopamineBH)
+--skip-deps           Skip checking/installing system, Rust, and .tools/ dependencies
+--skip-pull           Skip pulling git/release source modifications
+--skip-build          Skip rebuilding DopamineBH Studio launcher
+--rebuild-client      Also rebuild native Brawlhalla client (`dopamine.py build`)
+--game <path>         Steam Brawlhalla path (used with --rebuild-client)
+--allow-dirty         Allow updating when git tree has uncommitted local changes (skips git pull)
+--restart             Relaunch DopamineBH Studio after a successful update
+--check-deps          Inspect required dependencies and print JSON summary
 ```
-
-Run `DopamineBH-Updater-* --help` to see all options (`--root`, `--tag`, `--skip-deps`, `--skip-pull`, `--skip-build`, `--rebuild-client`, `--game`, `--allow-dirty`, `--check-deps`, `--restart`).

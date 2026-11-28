@@ -142,11 +142,20 @@ fn run_update(opts: CliOpts) -> Result<(), String> {
         return Ok(());
     }
 
+    let explicit_root = opts.root.is_some();
     let root = opts.root.unwrap_or_else(find_workspace_root);
     if !root.join("dopamine.py").is_file() {
+        if explicit_root {
+            return Err(format!(
+                "Workspace root {} does not contain dopamine.py. Pass --root <path>.",
+                root.display()
+            ));
+        }
+        let cwd_str = std::env::current_dir()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| ".".to_string());
         return Err(format!(
-            "Workspace root {} does not contain dopamine.py. Pass --root <path>.",
-            root.display()
+            "Could not locate an installed DopamineBH directory (checked current directory '{cwd_str}', executable directory, and default install paths). Run from your DopamineBH directory or pass --root <path>."
         ));
     }
 
