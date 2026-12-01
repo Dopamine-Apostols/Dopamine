@@ -88,11 +88,37 @@ def write_engine_json(storage: Path, cfg: dict) -> None:
     (storage / "engine.json").write_text(json.dumps(engine_cfg, indent=2) + "\n", encoding="utf-8")
 
 
+def read_dotenv(path: Path) -> dict[str, str]:
+    """KEY=VALUE pairs of a .env file; blank lines, # comments and `export ` prefixes are ignored."""
+    values: dict[str, str] = {}
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return values
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip().removeprefix("export ").strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        if key:
+            values[key] = value
+    return values
+
+
 def build_launch_env(info: paths.InstallInfo, storage: Path, client_dir: Path, cfg: dict,
                      *, offline: bool, seconds: float | None, shots: list[str] | None, log_file: Path,
-                     plat: platforms.PlatformBackend | None = None) -> dict[str, str]:
+                     plat: platforms.PlatformBackend | None = None, dotenv: Path | None = None) -> dict[str, str]:
     backend = plat or platforms.current()
     env = dict(os.environ)
+    # Brawlhalla API key for the Ranked 1v1 loading-screen stats: optional, kept out of git in .env
+    if not env.get("BH_API_KEY", "").strip():
+        api_key = read_dotenv(dotenv or ROOT / ".env").get("BH_API_KEY", "").strip()
+        if api_key:
+            env["BH_API_KEY"] = api_key
     env["BH_PORT_APP_DIR"] = str(info.resources_dir)
     env["BH_PORT_STORAGE_DIR"] = str(storage)
     env["BH_PORT_LOG"] = str(log_file)

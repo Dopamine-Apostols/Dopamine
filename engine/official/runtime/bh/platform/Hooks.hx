@@ -17,4 +17,6 @@ class Hooks {
     public static final trainingRowState = new Hook("trainingRowState");
     public static final trainingRowValue = new Hook("trainingRowValue");
     public static final trainingRowChange = new Hook("trainingRowChange");
+    public static final rankedPreviewShown = new Hook("rankedPreviewShown");
+    public static final rankedPreviewCleared = new Hook("rankedPreviewCleared");
 }

@@ -17,6 +17,7 @@ class Platform {
         safeInit("DummyRecovery", DummyRecovery.init);
         safeInit("TrainingMenu", TrainingMenu.init);
         safeInit("InputDisplay", InputDisplay.init);
+        safeInit("RankedPreview", RankedPreview.init);
         safeInit("DiscordPresenceMod", bh.mods.discordpresence.DiscordPresenceMod.register);
     }
 

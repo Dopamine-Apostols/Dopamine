@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -194,6 +196,57 @@ class TestLaunchEnv(unittest.TestCase):
             self.assertEqual(env_muted.get("DOPAMINE_MUTE_AUDIO"), "1")
             self.assertNotIn("DOPAMINE_AUDIO_HELPER", env_muted)
 
+    def test_launch_env_reads_only_the_api_key_from_dotenv(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            dotenv = d / ".env"
+            dotenv.write_text(
+                "# local secrets\nDOPAMINE_TEST_OTHER_SECRET=1\nexport BH_API_KEY=\"abc123\"\n", encoding="utf-8"
+            )
+            info = paths.InstallInfo(
+                root_dir=d,
+                resources_dir=d,
+                swf_path=d / "BrawlhallaAir.swf",
+                swf_sha256="0" * 64,
+                swf_size=100,
+                game_version="11.01.17529",
+                platform_kind="linux-steam",
+                has_steam_air=True,
+                has_sound_engine=True,
+            )
+            launch = lambda: dopamine.build_launch_env(
+                info, d / "storage", d / "client", dict(dopamine.DEFAULT_CONFIG),
+                offline=True, seconds=None, shots=None, log_file=d / "boot.txt", dotenv=dotenv,
+            )
+            with mock.patch.dict(os.environ, {"BH_API_KEY": ""}):
+                env = launch()
+            self.assertEqual(env["BH_API_KEY"], "abc123")
+            self.assertNotIn("DOPAMINE_TEST_OTHER_SECRET", env)
+            with mock.patch.dict(os.environ, {"BH_API_KEY": "from-shell"}):
+                self.assertEqual(launch()["BH_API_KEY"], "from-shell")
+            dotenv.unlink()
+            with mock.patch.dict(os.environ, {"BH_API_KEY": ""}):
+                self.assertEqual(launch().get("BH_API_KEY", ""), "")
+
+
+class TestRankedPreviewHooks(unittest.TestCase):
+    def test_ranked_1v1_preview_hooks_are_wired(self) -> None:
+        sys.path.insert(0, str(ROOT / "engine" / "tools"))
+        import nc_layer  # type: ignore
+
+        patches = [(old, new) for rel, old, new in nc_layer.GAME_PATCHES if rel == "ScreenMatchPreviewRanked1v1.hx"]
+        inserted = "".join(new[len(old):] for old, new in patches)
+        self.assertIn("bh.platform.Hooks.rankedPreviewShown.fire1(this);", inserted)
+        self.assertEqual(inserted.count("bh.platform.Hooks.rankedPreviewCleared.fire1(this);"), 2)
+        for old, new in patches:
+            self.assertTrue(new.startswith(old), "ranked preview hooks must only add lines after their anchor")
+
+        hooks = (ROOT / "engine" / "official" / "runtime" / "bh" / "platform" / "Hooks.hx").read_text(encoding="utf-8")
+        self.assertIn("rankedPreviewShown", hooks)
+        self.assertIn("rankedPreviewCleared", hooks)
+        platform = (ROOT / "engine" / "official" / "runtime" / "bh" / "platform" / "Platform.hx").read_text(encoding="utf-8")
+        self.assertIn("RankedPreview.init", platform)
+
 
 class TestLinuxWineAudioHelper(unittest.TestCase):
     def test_air_spec_exports_wwise_fre_imports(self) -> None:
@@ -309,6 +362,10 @@ class TestPlatformIsolation(unittest.TestCase):
             "bh/platform/InputDisplay.hx",
             "bh/platform/PadDisplay.hx",
             "bh/platform/PadLooks.hx",
+            "bh/platform/RankedPreview.hx",
+            "bh/platform/RankedPanel.hx",
+            "bh/platform/RankedStats.hx",
+            "bh/platform/RankedLine.hx",
             "bh/mods/discordpresence/DiscordPresenceMod.hx",
             "port/runtime/NcPresence.hx",
         ):
