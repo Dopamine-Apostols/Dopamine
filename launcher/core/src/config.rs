@@ -207,6 +207,7 @@ pub struct ModEntry {
     pub path: PathBuf,
     pub enabled: bool,
     pub file_count: usize,
+    pub summary: String,
 }
 
 fn has_dopamine_py(dir: &Path) -> bool {
@@ -412,20 +413,36 @@ pub fn scan_mods(root: &Path) -> Vec<ModEntry> {
     };
     for item in rd.flatten() {
         let path = item.path();
-        if !path.is_dir() {
+        let name = item.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
             continue;
         }
-        let name = item.file_name().to_string_lossy().to_string();
+        let is_dir = path.is_dir();
+        let is_bmod = !is_dir
+            && path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("bmod"))
+                .unwrap_or(false);
+        if !is_dir && !is_bmod {
+            continue;
+        }
         let enabled = active_root.join(&name).exists();
-        let file_count = count_files(&path);
+        let (file_count, summary) = if is_bmod {
+            (1, summarize_bmod(&path))
+        } else {
+            let n = count_files(&path);
+            (n, summarize_mod_dir(&path, n))
+        };
         entries.push(ModEntry {
             name,
             path,
             enabled,
             file_count,
+            summary,
         });
     }
-    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.name.cmp(&b.name)));
     entries
 }
 
@@ -435,7 +452,11 @@ pub fn set_mod_enabled(root: &Path, mod_entry: &ModEntry, enable: bool) -> Resul
     let link = active_root.join(&mod_entry.name);
     remove_link_or_dir(&link).map_err(|e| e.to_string())?;
     if enable {
-        symlink_dir(&mod_entry.path, &link).map_err(|e| e.to_string())?;
+        if mod_entry.path.is_dir() {
+            symlink_dir(&mod_entry.path, &link).map_err(|e| e.to_string())?;
+        } else {
+            symlink_file(&mod_entry.path, &link).map_err(|e| e.to_string())?;
+        }
     }
     Ok(())
 }
@@ -479,6 +500,22 @@ fn remove_link_or_dir(link: &Path) -> std::io::Result<()> {
 #[cfg(unix)]
 fn symlink_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(src, dst)
+}
+
+#[cfg(unix)]
+fn symlink_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(src, dst)
+}
+
+#[cfg(windows)]
+fn symlink_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if std::os::windows::fs::symlink_file(src, dst).is_ok() {
+        return Ok(());
+    }
+    if fs::hard_link(src, dst).is_ok() {
+        return Ok(());
+    }
+    fs::copy(src, dst).map(|_| ())
 }
 
 #[cfg(windows)]
@@ -525,6 +562,122 @@ fn count_files(dir: &Path) -> usize {
         }
     }
     n
+}
+
+fn summarize_bmod(path: &Path) -> String {
+    let Ok(bytes) = fs::read(path) else {
+        return ".bmod (unreadable)".to_string();
+    };
+    if bytes.len() < 12 {
+        return ".bmod (invalid)".to_string();
+    }
+    if &bytes[0..4] == b"PK\x03\x04" {
+        return ".bmod (ZIP package)".to_string();
+    }
+    if &bytes[0..3] == b"CWS" {
+        // shortcut: CWS-compressed .bmod metadata preview skipped in launcher without flate2; runtime parses full CWS
+        return ".bmod (compressed SWF)".to_string();
+    }
+    if &bytes[0..3] != b"FWS" {
+        return ".bmod (unknown container)".to_string();
+    }
+    let body = &bytes[8..];
+    let nbits = (body[0] >> 3) as usize;
+    let rect_bytes = (5 + 4 * nbits).div_ceil(8);
+    let mut pos = rect_bytes + 4;
+    while pos + 2 <= body.len() {
+        let tc = u16::from_le_bytes([body[pos], body[pos + 1]]);
+        pos += 2;
+        let tag_type = tc >> 6;
+        let mut tag_len = (tc & 0x3F) as usize;
+        if tag_len == 0x3F {
+            if pos + 4 > body.len() {
+                break;
+            }
+            tag_len = u32::from_le_bytes([body[pos], body[pos + 1], body[pos + 2], body[pos + 3]]) as usize;
+            pos += 4;
+        }
+        if pos + tag_len > body.len() {
+            break;
+        }
+        if tag_type == 77 {
+            let raw = &body[pos..pos + tag_len];
+            let trimmed = raw.iter().rposition(|&b| b != 0).map(|i| &raw[..=i]).unwrap_or(&[]);
+            if let Ok(val) = serde_json::from_slice::<serde_json::Value>(trimmed) {
+                let mut swf_count = 0usize;
+                let mut sym_count = 0usize;
+                if let Some(swfs) = val.get("swfs").and_then(|v| v.as_object()) {
+                    swf_count = swfs.len();
+                    for entry in swfs.values() {
+                        if let Some(arr) = entry.get("sprites").and_then(|v| v.as_array()) {
+                            sym_count += arr.len();
+                        }
+                    }
+                }
+                let file_count = val
+                    .get("files")
+                    .and_then(|v| v.as_object())
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+                let mut parts = Vec::new();
+                if swf_count > 0 {
+                    parts.push(format!("{sym_count} symbols in {swf_count} SWF"));
+                }
+                if file_count > 0 {
+                    parts.push(format!("{file_count} files"));
+                }
+                let meta_name = val.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let detail = if parts.is_empty() {
+                    "empty".to_string()
+                } else {
+                    parts.join(", ")
+                };
+                return if !meta_name.is_empty() {
+                    format!(".bmod · {meta_name} ({detail})")
+                } else {
+                    format!(".bmod ({detail})")
+                };
+            }
+        }
+        if tag_type == 0 {
+            break;
+        }
+        pos += tag_len;
+    }
+    ".bmod".to_string()
+}
+
+fn summarize_mod_dir(dir: &Path, file_count: usize) -> String {
+    let mut bmods = Vec::new();
+    let mut swfs = 0usize;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        if let Ok(rd) = fs::read_dir(&d) {
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+                    if ext.eq_ignore_ascii_case("bmod") {
+                        bmods.push(p);
+                    } else if ext.eq_ignore_ascii_case("swf") {
+                        swfs += 1;
+                    }
+                }
+            }
+        }
+    }
+    if bmods.len() == 1 && file_count == 1 {
+        return summarize_bmod(&bmods[0]);
+    }
+    let mut parts = vec![format!("{file_count} files")];
+    if !bmods.is_empty() {
+        parts.push(format!("{} .bmod", bmods.len()));
+    }
+    if swfs > 0 {
+        parts.push(format!("{swfs} SWF"));
+    }
+    parts.join(" · ")
 }
 
 #[cfg(test)]
@@ -606,6 +759,7 @@ mod tests {
             path: mod_src.clone(),
             enabled: false,
             file_count: 1,
+            summary: "1 files".to_string(),
         };
         set_mod_enabled(&base, &entry, true).expect("enable mod");
         assert!(base.join("build/mods-active/test-mod/marker.txt").is_file());
@@ -613,6 +767,53 @@ mod tests {
         set_mod_enabled(&base, &entry, false).expect("disable mod");
         assert!(!base.join("build/mods-active/test-mod").exists());
         assert!(marker.is_file(), "source mod files must remain intact");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn scan_and_toggle_top_level_bmod_with_metadata() {
+        let base = std::env::temp_dir().join(format!(
+            "dopamine_bmod_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let mods_dir = base.join("build/mods");
+        fs::create_dir_all(&mods_dir).expect("create mods dir");
+
+        // Build minimal valid FWS .bmod containing tag 77 (Metadata JSON) + tag 0 (End).
+        let meta = br#"{"formatVersion":2,"name":"TestSpear","swfs":{"Bones_Roboengineer.swf":{"sprites":["a_SwooshSpAttackSidea","a_SwooshSpAttackSideb"]}},"files":{"5":"BG_DemonIsland.jpg"}}"#;
+        let mut body = vec![0u8, 0, 24, 1, 0]; // 1-byte RECT + 24fps + 1 frame
+        // Tag 77 (long header: (77 << 6) | 0x3F = 0x137F)
+        let tag_hdr: u16 = (77 << 6) | 0x3F;
+        body.extend_from_slice(&tag_hdr.to_le_bytes());
+        body.extend_from_slice(&(meta.len() as u32).to_le_bytes());
+        body.extend_from_slice(meta);
+        body.extend_from_slice(&0u16.to_le_bytes()); // End tag
+        let total_len = (8 + body.len()) as u32;
+        let mut swf = b"FWS\x0f".to_vec();
+        swf.extend_from_slice(&total_len.to_le_bytes());
+        swf.extend_from_slice(&body);
+
+        let bmod_path = mods_dir.join("TestSpear.bmod");
+        fs::write(&bmod_path, &swf).expect("write bmod");
+
+        let found = scan_mods(&base);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "TestSpear.bmod");
+        assert!(!found[0].enabled);
+        assert!(found[0].summary.contains("TestSpear"), "summary was: {}", found[0].summary);
+        assert!(found[0].summary.contains("2 symbols in 1 SWF"), "summary was: {}", found[0].summary);
+        assert!(found[0].summary.contains("1 files"), "summary was: {}", found[0].summary);
+
+        set_mod_enabled(&base, &found[0], true).expect("enable bmod");
+        assert!(base.join("build/mods-active/TestSpear.bmod").is_file());
+        let found_after = scan_mods(&base);
+        assert!(found_after[0].enabled);
+
+        set_mod_enabled(&base, &found_after[0], false).expect("disable bmod");
+        assert!(!base.join("build/mods-active/TestSpear.bmod").exists());
+        assert!(bmod_path.is_file(), "source .bmod must remain intact");
 
         let _ = fs::remove_dir_all(&base);
     }

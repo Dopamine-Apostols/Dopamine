@@ -62,6 +62,7 @@ Open the **Updates** tab, click **Check for Updates**, and click **Update Now**.
 
 - [Setup, CLI & Updating Guide](docs/SETUP.md) — per-OS prerequisites, manual packages, CLI commands, and updater options
 - [Architecture & Internals](docs/ARCHITECTURE.md) — AOT pipeline, optimizations, repository layout, and platform isolation rules
+- [Runtime Mod Support](docs/MODS.md) — non-destructive `.bmod`, `.swf`, loose asset, and audio mod loading
 - [Measured Performance](docs/BENCHMARKS.md) — Windows, Linux, and macOS benchmarks
 - [Steam Online Attestation](docs/STEAM_ONLINE.md) — automatic Steam `EncryptedAppTicket` attestation workflow
 

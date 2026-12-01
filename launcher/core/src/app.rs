@@ -1242,7 +1242,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
             card(ui, |ui| {
                 ui.label(RichText::new("No local mods installed").size(14.5).strong());
                 ui.label(
-                    RichText::new("Place mod folders under build/mods/<ModName>/ (map art, SWF, or language overrides), then click Refresh List.")
+                    RichText::new("Place mod folders under build/mods/<ModName>/ or .bmod files in build/mods/ (map art, SWF, .bmod, or audio overrides), then click Refresh List.")
                         .size(12.0)
                         .color(TEXT_MUTED),
                 );
@@ -1272,7 +1272,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
                         }
                     }
                     ui.label(
-                        RichText::new(format!("{} files", m.file_count))
+                        RichText::new(&m.summary)
                             .monospace()
                             .size(11.5)
                             .color(TEXT_MUTED),

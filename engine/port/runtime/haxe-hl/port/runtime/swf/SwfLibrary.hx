@@ -13,6 +13,7 @@ class SwfLibrary {
     var body:Bytes;
     var dictionary:FastIntMap<TagRef> = new FastIntMap();
     var sprites:FastIntMap<SpriteDef> = new FastIntMap();
+    var spriteOverrides:FastIntMap<{library:SwfLibrary, charId:Int}> = null;
     var texts:FastIntMap<EditTextDef> = new FastIntMap();
     var bounds:FastIntMap<Bounds> = new FastIntMap();
     var fonts:FastIntMap<FontDef> = new FastIntMap();
@@ -544,6 +545,15 @@ class SwfLibrary {
             case 10 | 48 | 75: SymbolKind.Font;
             default: SymbolKind.Unknown;
         }
+    }
+
+    public function setSpriteOverride(charId:Int, modLibrary:SwfLibrary, modCharId:Int):Void {
+        if (spriteOverrides == null) spriteOverrides = new FastIntMap();
+        spriteOverrides.set(charId, {library: modLibrary, charId: modCharId});
+    }
+
+    public function spriteOverride(charId:Int):{library:SwfLibrary, charId:Int} {
+        return spriteOverrides == null ? null : spriteOverrides.get(charId);
     }
 
     public function sprite(id:Int):SpriteDef {

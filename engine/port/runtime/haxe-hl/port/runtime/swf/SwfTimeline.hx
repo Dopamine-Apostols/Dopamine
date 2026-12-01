@@ -178,8 +178,11 @@ class SwfTimeline extends Timeline {
     function create(charId:Int):DisplayObject {
         switch (library.kindOf(charId)) {
             case Sprite:
-                var sprite = library.sprite(charId);
-                var clip = MovieClip.fromTimeline(new SwfTimeline(library, sprite));
+                var ov = library.spriteOverride(charId);
+                var targetLib = ov != null ? ov.library : library;
+                var targetId = ov != null ? ov.charId : charId;
+                var sprite = targetLib.sprite(targetId);
+                var clip = MovieClip.fromTimeline(new SwfTimeline(targetLib, sprite));
                 clip.name = "instance" + (++instanceCount);
                 return clip;
             case EditText:
