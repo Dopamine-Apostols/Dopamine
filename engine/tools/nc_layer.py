@@ -25,6 +25,74 @@ LOGGED_TAGS = ("ChecksumManager",)
 
 ENGINE_PATCHES = [
     ("port/engine/HeapsMain.hx",
+     "\t\tport.runtime.DopaminePerf.init(port.runtime.services.Launch.storageDirectory());\n",
+     "\t\tport.runtime.DopaminePerf.init(port.runtime.services.Launch.storageDirectory());\n"
+     "\t\tport.runtime.ModManager.init(port.runtime.services.Launch.applicationDirectory(), port.runtime.services.Launch.storageDirectory(), log);\n"),
+    ("port/runtime/services/Files.hx",
+     "    public static function exists(path:String):Bool {\n        #if sys\n        return path != \"\" && sys.FileSystem.exists(path);\n",
+     "    public static function exists(path:String):Bool {\n        #if sys\n        if (path == \"\") return false;\n        if (port.runtime.ModManager.existsOverride(path)) return true;\n        return sys.FileSystem.exists(path);\n"),
+    ("port/runtime/services/Files.hx",
+     "    public static function isDirectory(path:String):Bool {\n        #if sys\n        return exists(path) && sys.FileSystem.isDirectory(path);\n",
+     "    public static function isDirectory(path:String):Bool {\n        #if sys\n        if (port.runtime.ModManager.existsOverride(path)) return false;\n        return exists(path) && sys.FileSystem.isDirectory(path);\n"),
+    ("port/runtime/services/Files.hx",
+     "    public static function size(path:String):Float {\n        #if sys\n        return exists(path) && !isDirectory(path) ? sys.FileSystem.stat(path).size : 0;\n",
+     "    public static function size(path:String):Float {\n        #if sys\n        var modSize = port.runtime.ModManager.sizeOverride(path);\n        if (modSize >= 0) return modSize;\n        return exists(path) && !isDirectory(path) ? sys.FileSystem.stat(path).size : 0;\n"),
+    ("port/runtime/services/Files.hx",
+     "    public static function readBytes(path:String):Bytes {\n        #if sys\n        if (!exists(path) || isDirectory(path)) throw new ServiceError(3003, \"File does not exist: \" + path);\n        return sys.io.File.getBytes(path);\n",
+     "    public static function readBytes(path:String):Bytes {\n        #if sys\n        var modBytes = port.runtime.ModManager.readBytesOverride(path);\n        if (modBytes != null) return modBytes;\n        if (!exists(path) || isDirectory(path)) throw new ServiceError(3003, \"File does not exist: \" + path);\n        return sys.io.File.getBytes(path);\n"),
+    ("flash/filesystem/FileStream.hx",
+     "    var buffer:Null<FileBuffer> = null;\n",
+     "    var buffer:Null<FileBuffer> = null;\n    var openedPath:Null<String> = null;\n"),
+    ("flash/filesystem/FileStream.hx",
+     "        var opened = new FileBuffer(file.nativePath, fileMode);\n        opened.bigEndian = !littleEndian;\n        buffer = opened;\n",
+     "        var opened = new FileBuffer(file.nativePath, fileMode);\n        opened.bigEndian = !littleEndian;\n        buffer = opened;\n        openedPath = fileMode == FileMode.READ ? file.nativePath : null;\n"),
+    ("flash/filesystem/FileStream.hx",
+     "    public function readBytes(bytes:ByteArray, offset:UInt = 0, length:UInt = 0):Void {\n        ByteArrayBridge.readInto(stream(), bytes, offset, length);\n    }\n",
+     "    public function readBytes(bytes:ByteArray, offset:UInt = 0, length:UInt = 0):Void {\n        ByteArrayBridge.readInto(stream(), bytes, offset, length);\n        if (openedPath != null) port.runtime.ModManager.noteRead(openedPath, bytes);\n    }\n"),
+    ("flash/display/Loader.hx",
+     "\t\tif (isSwf(buffer)) {\n"
+     "\t\t\tinfo.contentType = \"application/x-shockwave-flash\";\n"
+     "\t\t\tvar domain = context != null && context.applicationDomain != null ? context.applicationDomain\n"
+     "\t\t\t\t: new flash.system.ApplicationDomain(flash.system.ApplicationDomain.currentDomain);\n"
+     "\t\t\tinfo.applicationDomain = domain;\n"
+     "\t\t\tvar source:haxe.io.Bytes = buffer;\n"
+     "\t\t\tvar job = port.runtime.swf.SwfInflate.start(source, buffer.length);\n"
+     "\t\t\tif (job != null) {\n"
+     "\t\t\t\tinfo.bytesLoaded = buffer.length;\n"
+     "\t\t\t\tinfo.bytesTotal = buffer.length;\n"
+     "\t\t\t\tcomplete(job.wait, function() {\n"
+     "\t\t\t\t\treturn swfLoaded(new port.runtime.swf.SwfLibrary(job.source, job.length, null, job.body), domain, job.length);\n"
+     "\t\t\t\t});\n"
+     "\t\t\t\treturn;\n"
+     "\t\t\t}\n"
+     "\t\t\tloaded = swfLoaded(new port.runtime.swf.SwfLibrary(buffer, buffer.length), domain, buffer.length);\n",
+     "\t\tif (isSwf(buffer)) {\n"
+     "\t\t\tvar swfSourcePath = port.runtime.ModManager.takeLoadedPath(buffer);\n"
+     "\t\t\tinfo.contentType = \"application/x-shockwave-flash\";\n"
+     "\t\t\tvar domain = context != null && context.applicationDomain != null ? context.applicationDomain\n"
+     "\t\t\t\t: new flash.system.ApplicationDomain(flash.system.ApplicationDomain.currentDomain);\n"
+     "\t\t\tinfo.applicationDomain = domain;\n"
+     "\t\t\tvar source:haxe.io.Bytes = buffer;\n"
+     "\t\t\tvar job = port.runtime.swf.SwfInflate.start(source, buffer.length);\n"
+     "\t\t\tif (job != null) {\n"
+     "\t\t\t\tinfo.bytesLoaded = buffer.length;\n"
+     "\t\t\t\tinfo.bytesTotal = buffer.length;\n"
+     "\t\t\t\tcomplete(job.wait, function() {\n"
+     "\t\t\t\t\treturn swfLoaded(new port.runtime.swf.SwfLibrary(job.source, job.length, null, job.body), domain, job.length, swfSourcePath);\n"
+     "\t\t\t\t});\n"
+     "\t\t\t\treturn;\n"
+     "\t\t\t}\n"
+     "\t\t\tloaded = swfLoaded(new port.runtime.swf.SwfLibrary(buffer, buffer.length), domain, buffer.length, swfSourcePath);\n"),
+    ("flash/display/Loader.hx",
+     "\tfunction swfLoaded(library:port.runtime.swf.SwfLibrary, domain:flash.system.ApplicationDomain, length:Int):flash.display.DisplayObject {\n"
+     "\t\tport.runtime.swf.SwfSymbols.register(domain, library);\n",
+     "\tfunction swfLoaded(library:port.runtime.swf.SwfLibrary, domain:flash.system.ApplicationDomain, length:Int, ?sourcePath:String):flash.display.DisplayObject {\n"
+     "\t\tport.runtime.swf.SwfSymbols.register(domain, library);\n"
+     "\t\tport.runtime.ModManager.applySwfOverlays(sourcePath, domain, library);\n"),
+    ("flash/media/Sound.hx",
+     "\t\t\tvar bytes = sys.io.File.getBytes(pathOf(url));\n",
+     "\t\t\tvar p = pathOf(url);\n\t\t\tvar modBytes = port.runtime.ModManager.readBytesOverride(p);\n\t\t\tvar bytes = modBytes != null ? modBytes : sys.io.File.getBytes(p);\n"),
+    ("port/engine/HeapsMain.hx",
      "\t\t\tGameApp.forceOffline = true;\n",
      "\t\t\tif (Sys.getEnv(\"BH_PORT_OFFLINE\") == \"1\") GameApp.forceOffline = true;\n"
      "\t\t\tport.runtime.services.NativeAne.log = log;\n\t\t\tport.runtime.NcLog.log = log;\n"

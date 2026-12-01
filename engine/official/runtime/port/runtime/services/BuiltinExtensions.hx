@@ -13,7 +13,7 @@ class BuiltinExtensions {
         Extensions.register("SoundEngineExtension", (_) -> {
             var real = NativeAne.load(Launch.applicationDirectory(), "SoundEngineExtension",
                 "SoundEngineExtInitializer", "SoundEngineExtFinalizer", false);
-            real != null ? (real : ExtensionImpl) : soundEngineStub();
+            real != null ? (new ModAudioProxy(real) : ExtensionImpl) : soundEngineStub();
         });
         Extensions.register("DnaManager", (_) -> (NativeAne.load(Launch.applicationDirectory(), "DnaManager",
             "DnaInitializer", "DnaFinalizer") : ExtensionImpl));
@@ -136,6 +136,40 @@ class BuiltinExtensions {
         #end
         for (arg in Launch.arguments()) parts.push(arg);
         return parts.join(" ");
+    }
+}
+
+private class ModAudioProxy extends ExtensionImpl {
+    var inner:ExtensionImpl;
+    var basePath:Null<String> = null;
+
+    public function new(inner:ExtensionImpl) {
+        super();
+        this.inner = inner;
+    }
+
+    override public function call(name:String, args:Array<Dynamic>):Dynamic {
+        if ((name == "Init" || name == "SetBasePath") && args.length > 0 && args[0] != null) {
+            basePath = Std.string(args[0]);
+        } else if (name == "LoadBank" && args.length > 0 && args[0] != null) {
+            var bank = Std.string(args[0]);
+            if (port.runtime.ModManager.hasAudioOverride(bank) && basePath != null) {
+                var modDir = port.runtime.ModManager.materializeAudioDir();
+                if (modDir != null) {
+                    inner.call("SetBasePath", [modDir]);
+                    var res = inner.call(name, args);
+                    inner.call("SetBasePath", [basePath]);
+                    port.runtime.ModManager.say("mods: audio bank override " + bank);
+                    return res;
+                }
+            }
+        }
+        return inner.call(name, args);
+    }
+
+    override public function dispose():Void {
+        inner.dispose();
+        super.dispose();
     }
 }
 

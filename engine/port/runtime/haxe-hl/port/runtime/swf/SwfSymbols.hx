@@ -70,6 +70,27 @@ class SwfSymbols {
         return count;
     }
 
+    public static function registerOverlay(domain:ApplicationDomain, baseLibrary:SwfLibrary, modLibrary:SwfLibrary,
+            ?allowedSymbols:Map<String, Bool>):Array<String> {
+        var classes = classesOf(domain, true);
+        var applied:Array<String> = [];
+        for (name => id in modLibrary.symbols) {
+            if (allowedSymbols != null && !allowedSymbols.exists(name)) continue;
+            if (!modLibrary.hasSymbol(name)) continue;
+            var existed = classes.exists(name);
+            classes.set(name, new SymbolClass(modLibrary, id, name));
+            if (!existed) registered++;
+            if (baseLibrary != null && modLibrary.kindOf(id) == SwfLibrary.SymbolKind.Sprite) {
+                var baseId = baseLibrary.symbols.get(name);
+                if (baseId != null && baseLibrary.kindOf(baseId) == SwfLibrary.SymbolKind.Sprite) {
+                    baseLibrary.setSpriteOverride(baseId, modLibrary, id);
+                }
+            }
+            applied.push(name);
+        }
+        return applied;
+    }
+
     static function classesOf(domain:ApplicationDomain, create:Bool):FastStringMap<SymbolClass> {
         for (entry in domains) {
             if (entry.domain == domain) return entry.classes;
