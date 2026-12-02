@@ -240,7 +240,7 @@ GAME_PATCHES = [
     ("ScreenTrainingMenu.hx",
      "      override public function method_2960(param1:Class_704, param2:Int):Bool\n      {\n",
      "      override public function method_2960(param1:Class_704, param2:Int):Bool\n      {\n         if(bh.platform.Hooks.trainingRowChange.fireUntilHandled3(this,param1,param2)) return true;\n"),
-    # Ranked 1v1 & 2v2 loading screens: stat panels alongside/above the legend cards (the cards themselves are untouched)
+    # Ranked 1v1 & 2v2 and unranked/private 1v1 loading screens: stat panels alongside/above the legend cards (cards untouched)
     ("ScreenMatchPreviewRanked1v1.hx", PREVIEW_START,
      PREVIEW_START + "         bh.platform.Hooks.rankedPreviewShown.fire1(this);\n"),
     ("ScreenMatchPreviewRanked1v1.hx", CLEAR_START,
@@ -252,6 +252,12 @@ GAME_PATCHES = [
     ("ScreenMatchPreviewRanked2v2.hx", CLEAR_START,
      CLEAR_START + "         bh.platform.Hooks.rankedPreviewCleared.fire1(this);\n"),
     ("ScreenMatchPreviewRanked2v2.hx", DESTROY_START,
+     DESTROY_START + "         bh.platform.Hooks.rankedPreviewCleared.fire1(this);\n"),
+    ("ScreenMatchPreview.hx", PREVIEW_START,
+     PREVIEW_START + "         bh.platform.Hooks.rankedPreviewShown.fire1(this);\n"),
+    ("ScreenMatchPreview.hx", CLEAR_START,
+     CLEAR_START + "         bh.platform.Hooks.rankedPreviewCleared.fire1(this);\n"),
+    ("ScreenMatchPreview.hx", DESTROY_START,
      DESTROY_START + "         bh.platform.Hooks.rankedPreviewCleared.fire1(this);\n"),
 ]
 

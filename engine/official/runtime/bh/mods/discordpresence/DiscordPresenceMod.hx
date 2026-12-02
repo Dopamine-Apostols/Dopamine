@@ -112,7 +112,7 @@ class DiscordPresenceMod {
         strings.set("UI_Dopamine_InputDisplayOthers_Tooltip", "Also shows teammates' or everyone's inputs while Input Display is on.");
         strings.set("UI_Dopamine_RankedPreview", "Ranked Loading Stats");
         strings.set("UI_Dopamine_RankedPreview_Tooltip",
-            "Shows tier, Elo, peak, wins, losses, win rate, rank and Elo won or lost on the Ranked 1v1 and 2v2 loading screens. Opponent stats come from the official Brawlhalla v1 API.");
+            "Shows tier, Elo, peak, wins, losses, win rate, rank (and Elo at stake in Ranked) on Ranked 1v1/2v2 and unranked/private 1v1 loading screens. Opponent stats come from the official Brawlhalla v1 API.");
         for (i in 0...InputDisplay.POSITIONS.length) {
             strings.set("UI_Dopamine_IDPos_" + i, InputDisplay.POSITIONS[i]);
         }

@@ -5,16 +5,18 @@ import flash.display.DisplayObjectContainer;
 import flash.geom.Point;
 
 /**
- * Ranked 1v1 & 2v2 loading screens: stat panels beside the 1v1 legend cards or compact team bars
- * above the 2v2 team cards (the vanilla cards stay untouched). The panels live in the screen's own
- * clip, so they follow its scale and leave with it.
+ * Ranked 1v1 & 2v2 and unranked/private 1v1 loading screens: stat panels beside the 1v1 legend
+ * cards or compact team bars above the 2v2 team cards (the vanilla cards stay untouched). The
+ * panels live in the screen's own clip, so they follow its scale and leave with it.
  */
 class RankedPreview {
     public static inline var SETTING = "rankedPreview";
 
-    /** The vanilla screen mirrors its two cards around this x (ScreenMatchPreviewRanked1v1's layout). */
-    static inline var CENTER_X:Float = 577;
-    /** Width of a legend card's frame, used if the card positions ever stop being mirrored. */
+    static inline var MODE_1V1:Int = 0;
+    static inline var MODE_2V2:Int = 1;
+    static inline var MODE_CASUAL_1V1:Int = 2;
+
+    /** Width of a legend card's frame at scale 1.0 (a_UICharacterPreview). */
     static inline var CARD_W:Float = 232.8;
     static inline var GAP:Float = 39;
     static inline var EDGE_MARGIN:Float = 12;
@@ -24,7 +26,8 @@ class RankedPreview {
 
     static var screen:Dynamic = null;
     static var preview:Dynamic = null;
-    static var isTeamScreen = false;
+    static var screenMode:Int = MODE_1V1;
+    static var orderChecked = false;
     static var panels:Array<RankedPanel> = [];
     static var lines:Array<RankedLine> = [];
     static var fadeStart:Int = -1;
@@ -60,27 +63,39 @@ class RankedPreview {
         clear();
         var holder:DisplayObjectContainer = s.panelClip;
         if (holder == null) return;
-        var mode2v2 = Std.isOfType(s, ScreenMatchPreviewRanked2v2);
+        var mode:Int;
         var core:Dynamic = s.owner;
         var left:RankedLine;
         var right:RankedLine;
-        if (mode2v2) {
-            var quad = teams(s, card);
+        // Read card.playerList synchronously here: GameCore calls DestroyMatchPreviewCard() before the next frame.
+        if (Std.isOfType(s, ScreenMatchPreviewRanked2v2)) {
+            var quad = teams(core, card);
             if (quad == null) return;
+            mode = MODE_2V2;
             left = RankedStats.fromTeamPreview(core, quad[0], quad[1]);
             right = RankedStats.fromTeamPreview(core, quad[2], quad[3]);
-        } else {
-            var pair = players(s, card);
+        } else if (Std.isOfType(s, ScreenMatchPreviewRanked1v1)) {
+            var pair = players(core, card);
             if (pair == null) return;
-            left = RankedStats.fromPreview(core, pair[0]);
-            right = RankedStats.fromPreview(core, pair[1]);
+            mode = MODE_1V1;
+            left = RankedStats.fromPreview(core, pair[0], true);
+            right = RankedStats.fromPreview(core, pair[1], true);
+        } else if (Std.isOfType(s, ScreenMatchPreview)) {
+            var pair = casual1v1Players(s, card);
+            if (pair == null) return;
+            mode = MODE_CASUAL_1V1;
+            left = RankedStats.fromPreview(core, pair[0], false);
+            right = RankedStats.fromPreview(core, pair[1], false);
+        } else {
+            return;
         }
         left.opponentElo = right.elo;
         right.opponentElo = left.elo;
 
         screen = s;
         preview = card;
-        isTeamScreen = mode2v2;
+        screenMode = mode;
+        orderChecked = (mode == MODE_CASUAL_1V1);
         lines = [left, right];
         panels = [new RankedPanel(left), new RankedPanel(right)];
         for (panel in panels) {
@@ -101,47 +116,56 @@ class RankedPreview {
         for (panel in panels) panel.refresh();
     }
 
-    /** Asks the API for what the game did not send about `line`, then redraws both panels (stale answers are dropped). */
-    static function ask(line:RankedLine, other:RankedLine, ticket:Int):Void {
-        if (line.complete() || (line.userId <= 0 && (!line.isTeam || line.teammateId <= 0))) return;
-        RankedStats.fetch(line, function():Void {
-            if (ticket != generation) return;
-            line.opponentElo = other.elo;
-            other.opponentElo = line.elo;
-            for (panel in panels) panel.refresh();
-        });
+    /** True if `player` has a local RatingInfo entry in `core` (patch-proof local-player check). */
+    static function isLocalPlayer(core:Dynamic, player:Dynamic):Bool {
+        if (core == null || player == null) return false;
+        var uid = port.runtime.As3.toInt(player.userID);
+        if (uid <= 0) return false;
+        try {
+            if (PlaylistType.PLAYLIST_RANKED1V1 != null && core.method_8457(PlaylistType.PLAYLIST_RANKED1V1, uid) != null) {
+                return true;
+            }
+        } catch (_:Dynamic) {}
+        return false;
     }
 
-    static function describe(line:RankedLine):String {
-        var who = line.isTeam ? ("team " + line.userId + "+" + line.teammateId) : ("player " + line.userId);
-        return who + " elo " + line.elo + (line.complete() ? " (game data)" : " (asking the API)");
-    }
-
-    /** Same left/right choice as the vanilla 1v1 screen: the local player first, on the left card. */
-    static function players(s:Dynamic, card:Dynamic):Null<Array<Dynamic>> {
+    /** Same left/right choice as the vanilla 1v1 screen: local player first, on the left card. */
+    static function players(core:Dynamic, card:Dynamic):Null<Array<Dynamic>> {
         var list:Dynamic = card.playerList;
         if (list == null || port.runtime.As3.toInt(list.length) < 2) return null;
         var first:Dynamic = port.runtime.As3.index(list, 0);
         var second:Dynamic = port.runtime.As3.index(list, 1);
         if (first == null || second == null) return null;
-        if (port.runtime.As3.toUInt(first.userID) != port.runtime.As3.toUInt(s.owner.var_14924)) {
-            var swap = first;
-            first = second;
-            second = swap;
+        if (!isLocalPlayer(core, first) && isLocalPlayer(core, second)) {
+            return [second, first];
         }
         return [first, second];
     }
 
+    /** Unranked / private online 1v1 on ScreenMatchPreview: 2 human online players, kept in mPreviews[0..1] order. */
+    static function casual1v1Players(s:Dynamic, card:Dynamic):Null<Array<Dynamic>> {
+        if (port.runtime.As3.toInt(s.mCachedNumPlayers) != 2) return null;
+        var list:Dynamic = card.playerList;
+        if (list == null || port.runtime.As3.toInt(list.length) != 2) return null;
+        var first:Dynamic = port.runtime.As3.index(list, 0);
+        var second:Dynamic = port.runtime.As3.index(list, 1);
+        if (first == null || second == null) return null;
+        if (port.runtime.As3.toBool(first.bIsABot) || port.runtime.As3.toBool(second.bIsABot)) return null;
+        var id1 = port.runtime.As3.toInt(first.userID);
+        var id2 = port.runtime.As3.toInt(second.userID);
+        if (id1 <= 0 || id2 <= 0 || id1 == id2) return null;
+        return [first, second];
+    }
+
     /** Same team grouping as ScreenMatchPreviewRanked2v2: local player + teammate on left, opponents on right. */
-    static function teams(s:Dynamic, card:Dynamic):Null<Array<Dynamic>> {
+    static function teams(core:Dynamic, card:Dynamic):Null<Array<Dynamic>> {
         var list:Dynamic = card.playerList;
         var len = list != null ? port.runtime.As3.toInt(list.length) : 0;
         if (len < 4) return null;
-        var localId = port.runtime.As3.toUInt(s.owner.var_14924);
         var p1:Dynamic = null;
         for (i in 0...len) {
             var p:Dynamic = port.runtime.As3.index(list, i);
-            if (p != null && port.runtime.As3.toUInt(p.userID) == localId) {
+            if (isLocalPlayer(core, p)) {
                 p1 = p;
                 break;
             }
@@ -163,6 +187,22 @@ class RankedPreview {
         return [p1, p2, p3, p4];
     }
 
+    /** Asks the API for what the game did not send about `line`, then redraws both panels (stale answers are dropped). */
+    static function ask(line:RankedLine, other:RankedLine, ticket:Int):Void {
+        if (line.complete() || (line.userId <= 0 && (!line.isTeam || line.teammateId <= 0))) return;
+        RankedStats.fetch(line, function():Void {
+            if (ticket != generation) return;
+            line.opponentElo = other.elo;
+            other.opponentElo = line.elo;
+            for (panel in panels) panel.refresh();
+        });
+    }
+
+    static function describe(line:RankedLine):String {
+        var who = line.isTeam ? ("team " + line.userId + "+" + line.teammateId) : ("player " + line.userId);
+        return who + " elo " + line.elo + (line.complete() ? " (game data)" : " (asking the API)");
+    }
+
     static function onCleared(s:Dynamic):Void {
         if (screen != null && (s == null || s == screen)) clear();
     }
@@ -176,11 +216,52 @@ class RankedPreview {
         lines = [];
         screen = null;
         preview = null;
-        isTeamScreen = false;
+        screenMode = MODE_1V1;
+        orderChecked = false;
         fadeStart = -1;
         if (ticking) {
             Hooks.frameStarting.remove(onFrame);
             ticking = false;
+        }
+    }
+
+    static function previewAt(s:Dynamic, idx:Int):Dynamic {
+        if (s == null) return null;
+        if (screenMode == MODE_CASUAL_1V1) {
+            return s.mPreviews != null ? port.runtime.As3.index(s.mPreviews, idx) : null;
+        }
+        return switch (idx) {
+            case 0: s.mPlayerPreview1;
+            case 1: s.mPlayerPreview2;
+            case 2: s.mPlayerPreview3;
+            case 3: s.mPlayerPreview4;
+            default: null;
+        };
+    }
+
+    static function previewClip(s:Dynamic, idx:Int):Null<DisplayObject> {
+        var p = previewAt(s, idx);
+        return p != null ? p.mComponentMovieClip : null;
+    }
+
+    /** Once mPlayerPreview1 has its player data, verify left/right order matches the vanilla cards (handles 0-game local accounts). */
+    static function alignSides():Void {
+        if (orderChecked || screen == null || panels.length < 2 || lines.length < 2) return;
+        var p0 = previewAt(screen, 0);
+        var data:Dynamic = p0 != null ? p0.mPreviewPlayerData : null;
+        if (data == null) return;
+        var leftId = port.runtime.As3.toInt(data.userID);
+        if (leftId <= 0) return;
+        orderChecked = true;
+        var matchesRight = (lines[1].userId == leftId || (lines[1].isTeam && lines[1].teammateId == leftId));
+        var matchesLeft = (lines[0].userId == leftId || (lines[0].isTeam && lines[0].teammateId == leftId));
+        if (matchesRight && !matchesLeft) {
+            var tmpL = lines[0];
+            lines[0] = lines[1];
+            lines[1] = tmpL;
+            var tmpP = panels[0];
+            panels[0] = panels[1];
+            panels[1] = tmpP;
         }
     }
 
@@ -190,9 +271,10 @@ class RankedPreview {
             clear();
             return;
         }
+        alignSides();
         layout();
-        var shown = cardShown(screen.mPlayerPreview1) && cardShown(screen.mPlayerPreview2)
-            && (!isTeamScreen || (cardShown(screen.mPlayerPreview3) && cardShown(screen.mPlayerPreview4)));
+        var shown = cardShown(previewAt(screen, 0)) && cardShown(previewAt(screen, 1))
+            && (screenMode != MODE_2V2 || (cardShown(previewAt(screen, 2)) && cardShown(previewAt(screen, 3))));
         if (!shown) {
             fadeStart = -1;
             for (panel in panels) panel.box.alpha = 0;
@@ -215,12 +297,12 @@ class RankedPreview {
     static function layout():Void {
         if (screen == null || panels.length < 2) return;
         var holder:DisplayObjectContainer = screen.panelClip;
-        var first:DisplayObject = screen.mPlayerPreview1 != null ? screen.mPlayerPreview1.mComponentMovieClip : null;
-        var second:DisplayObject = screen.mPlayerPreview2 != null ? screen.mPlayerPreview2.mComponentMovieClip : null;
+        var first = previewClip(screen, 0);
+        var second = previewClip(screen, 1);
         if (holder == null || holder.stage == null || first == null || second == null) return;
-        if (isTeamScreen) {
-            var third:DisplayObject = screen.mPlayerPreview3 != null ? screen.mPlayerPreview3.mComponentMovieClip : null;
-            var fourth:DisplayObject = screen.mPlayerPreview4 != null ? screen.mPlayerPreview4.mComponentMovieClip : null;
+        if (screenMode == MODE_2V2) {
+            var third = previewClip(screen, 2);
+            var fourth = previewClip(screen, 3);
             if (third == null || fourth == null) return;
             var cardW = CARD_W * (first.scaleX > 0 ? first.scaleX : 0.9);
             var leftSpan = (second.x + cardW) - first.x;
@@ -236,8 +318,7 @@ class RankedPreview {
             place(panels[1], fits, scale, rightX, y);
             return;
         }
-        var cardW = CENTER_X * 2 - first.x - second.x;
-        if (cardW < 180 || cardW > 300) cardW = CARD_W;
+        var cardW = CARD_W * (first.scaleX > 0 ? first.scaleX : 1.0);
         var stage = holder.stage;
         var topLeft = holder.globalToLocal(new Point(0, 0));
         var bottomRight = holder.globalToLocal(new Point(stage.stageWidth, stage.stageHeight));

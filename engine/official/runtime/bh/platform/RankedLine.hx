@@ -8,6 +8,7 @@ class RankedLine {
     public var userId:Int = 0;
     public var teammateId:Int = 0;
     public var isTeam:Bool = false;
+    public var showStake:Bool = true;
     public var name:String = "";
     public var elo:Int = 0;
     public var opponentElo:Int = 0;
@@ -66,6 +67,6 @@ class RankedLine {
     }
 
     public function canPredict():Bool {
-        return elo > 0 && opponentElo > 0;
+        return showStake && elo > 0 && opponentElo > 0;
     }
 }

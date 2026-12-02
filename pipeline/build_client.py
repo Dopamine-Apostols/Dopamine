@@ -279,7 +279,12 @@ def convert_to_haxe_and_heaps(work: Path, ver: str, log: Path, *, force: bool = 
     henv = toolchain.haxe_env({"PYTHONUTF8": "1", "BH_PORT_HEAPS_DRIVER": platforms.current().heaps_driver})
 
     aliases_file = work / "client" / "symbols" / f"{ver}.aliases.json"
-    aliases_key = paths.sha256_file(aliases_file) if aliases_file.exists() else "none"
+    converter_file = work / "tools" / "as3_to_haxe.py"
+    aliases_key = (
+        (paths.sha256_file(aliases_file) if aliases_file.exists() else "none")
+        + ":"
+        + (paths.sha256_file(converter_file) if converter_file.exists() else "none")
+    )
     stamp_file = raw_game / ".dopamine-aliases.sha256"
     cache_ok = (
         not force

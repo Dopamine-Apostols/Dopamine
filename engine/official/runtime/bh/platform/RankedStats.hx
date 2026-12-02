@@ -128,12 +128,7 @@ class RankedStats {
         var iconName = portraitName + "M";
         var data = portraits.get(iconName);
         if (data == null) {
-            var file:Null<String> = null;
-            try {
-                var table:haxe.ds.StringMap<Dynamic> = cast UIManager.var_12390;
-                var entry:Dynamic = table != null ? table.get(iconName) : null;
-                if (entry != null && entry.file != null) file = Std.string(entry.file);
-            } catch (_:Dynamic) {}
+            var file = findIconFile(iconName);
             if (file != null && file != "") {
                 try {
                     var cached:Bitmap = GameUtil.method_792(file, true);
@@ -165,26 +160,35 @@ class RankedStats {
         return null;
     }
 
-    /** Numbers the game already has for this match preview player: Elo & legend from preview, local records from RatingInfo/HeroRatingInfo. */
-    public static function fromPreview(core:Dynamic, player:Dynamic):RankedLine {
-        var line = new RankedLine();
-        line.userId = port.runtime.As3.toInt(player.userID);
-        line.elo = port.runtime.As3.toInt(player.eloRating);
+    static function findIconFile(iconName:String):Null<String> {
         try {
-            line.name = Std.string(core.method_7543(player.var_6422, false));
-        } catch (_:Dynamic) {
-            line.name = "";
-        }
-        try {
-            if (player.var_2883 != null) {
-                line.legendId = port.runtime.As3.toInt(player.var_2883.var_12052) & 0xFFFF;
+            for (name in Type.getClassFields(UIManager)) {
+                var val:Dynamic = Reflect.field(UIManager, name);
+                if (val == null || !Std.isOfType(val, haxe.ds.StringMap)) continue;
+                var entry:Dynamic = (cast val : haxe.ds.StringMap<Dynamic>).get(iconName);
+                if (entry != null && Reflect.field(entry, "file") != null) {
+                    return Std.string(Reflect.field(entry, "file"));
+                }
             }
+        } catch (_:Dynamic) {}
+        return null;
+    }
+
+    /** Numbers the game already has for this match preview player: Ranked Elo (when rankedMatch) & legend from preview, local records from RatingInfo/HeroRatingInfo. */
+    public static function fromPreview(core:Dynamic, player:Dynamic, rankedMatch:Bool = true):RankedLine {
+        var line = new RankedLine();
+        line.showStake = rankedMatch;
+        line.userId = port.runtime.As3.toInt(player.userID);
+        line.elo = rankedMatch ? port.runtime.As3.toInt(player.eloRating) : 0;
+        line.name = playerName(core, player);
+        try {
+            line.legendId = legendIdOf(player);
             if (line.legendId > 0 && HeroType.gHeroTypesByID != null) {
                 var hero:Dynamic = port.runtime.As3.index(HeroType.gHeroTypesByID, line.legendId);
                 if (hero != null) {
                     if (hero.mDisplayName != null) line.legendName = Std.string(hero.mDisplayName);
                     if (hero.mPortrait != null) line.legendPortrait = Std.string(hero.mPortrait);
-                    if (hero.var_6446 != null) line.legendPortraitFile = Std.string(hero.var_6446);
+                    line.legendPortraitFile = portraitSwfOf(hero);
                 }
             }
         } catch (_:Dynamic) {}
@@ -195,28 +199,21 @@ class RankedStats {
             }
         } catch (_:Dynamic) {}
         if (info != null) {
-            line.games = port.runtime.As3.toInt(info.games);
-            line.wins = port.runtime.As3.toInt(info.var_9142);
-            line.peak = port.runtime.As3.toInt(info.bestRating);
-            line.rank = port.runtime.As3.toInt(info.rank);
-            var star = port.runtime.As3.toInt(info.starRating);
-            if (star > 0) line.star = star;
-            if (line.elo <= 0) line.elo = port.runtime.As3.toInt(info.eloRating);
+            applyRatingInfo(line, info);
         }
-        var isLocal = false;
-        try {
-            isLocal = line.userId > 0 && port.runtime.As3.toUInt(player.userID) == port.runtime.As3.toUInt(core.var_14924);
-        } catch (_:Dynamic) {}
-        if (isLocal && line.legendId > 0) {
+        if (info != null && line.legendId > 0) {
             try {
                 var hinfo:Dynamic = core.mHeroRatingHash != null ? port.runtime.As3.index(core.mHeroRatingHash, line.legendId) : null;
                 if (hinfo != null) {
                     line.legendGames = port.runtime.As3.toInt(hinfo.mGames);
-                    line.legendWins = port.runtime.As3.toInt(hinfo.var_15230);
-                    line.legendElo = port.runtime.As3.toInt(hinfo.mRating);
                     var hstar = port.runtime.As3.toInt(hinfo.mStarRating);
                     if (hstar > 0) line.legendStar = hstar;
-                } else if (info != null) {
+                    var dump = Std.string(hinfo);
+                    var hw = parseIntLabel(dump, "Wins:");
+                    var hr = parseIntLabel(dump, "Rating:");
+                    if (hw >= 0) line.legendWins = hw;
+                    if (hr > 0) line.legendElo = hr;
+                } else {
                     line.legendGames = 0;
                     line.legendWins = 0;
                 }
@@ -242,25 +239,85 @@ class RankedStats {
             }
         } catch (_:Dynamic) {}
         if (info != null) {
-            line.games = port.runtime.As3.toInt(info.games);
-            line.wins = port.runtime.As3.toInt(info.var_9142);
-            line.peak = port.runtime.As3.toInt(info.bestRating);
-            line.rank = port.runtime.As3.toInt(info.rank);
-            var star = port.runtime.As3.toInt(info.starRating);
-            if (star > 0) line.star = star;
-            line.elo = port.runtime.As3.toInt(info.eloRating);
+            applyRatingInfo(line, info);
         }
         if (line.peak >= 0 && line.peak < line.elo) line.peak = line.elo;
         return line;
     }
 
+    static function applyRatingInfo(line:RankedLine, info:Dynamic):Void {
+        line.games = port.runtime.As3.toInt(info.games);
+        var wins = parseIntLabel(Std.string(info), "Wins:");
+        if (wins >= 0) line.wins = wins;
+        line.peak = port.runtime.As3.toInt(info.bestRating);
+        line.rank = port.runtime.As3.toInt(info.rank);
+        var star = port.runtime.As3.toInt(info.starRating);
+        if (star > 0) line.star = star;
+        if (line.elo <= 0) line.elo = port.runtime.As3.toInt(info.eloRating);
+    }
+
+    static function fieldNames(obj:Dynamic):Array<String> {
+        if (obj == null) return [];
+        var cls = Type.getClass(obj);
+        return cls != null ? Type.getInstanceFields(cls) : Reflect.fields(obj);
+    }
+
     static function playerName(core:Dynamic, player:Dynamic):String {
         if (player == null) return "";
         try {
-            return StringTools.trim(Std.string(core.method_7543(player.var_6422, false)));
-        } catch (_:Dynamic) {
-            return "";
+            for (name in fieldNames(player)) {
+                if (name == "clanName") continue;
+                var val:Dynamic = Reflect.field(player, name);
+                if (val == null || Reflect.isFunction(val)) continue;
+                var raw:Dynamic = Reflect.field(val, "mCharName");
+                if (raw == null) continue;
+                try {
+                    var formatted = StringTools.trim(Std.string(core.method_7543(val, false)));
+                    if (formatted != "") return formatted;
+                } catch (_:Dynamic) {}
+                return StringTools.trim(Std.string(raw));
+            }
+        } catch (_:Dynamic) {}
+        return "";
+    }
+
+    static function legendIdOf(player:Dynamic):Int {
+        if (player == null) return 0;
+        for (name in fieldNames(player)) {
+            var val:Dynamic = Reflect.field(player, name);
+            if (val == null || Reflect.isFunction(val) || !Std.isOfType(val, HeroData)) continue;
+            for (hf in fieldNames(val)) {
+                if (!StringTools.startsWith(hf, "var_")) continue;
+                var hv:Dynamic = Reflect.field(val, hf);
+                if (hv != null && !Reflect.isFunction(hv)) {
+                    var id = port.runtime.As3.toInt(hv) & 0xFFFF;
+                    if (id > 0) return id;
+                }
+            }
         }
+        return 0;
+    }
+
+    static function portraitSwfOf(hero:Dynamic):String {
+        if (hero == null) return "";
+        for (name in fieldNames(hero)) {
+            if (!StringTools.startsWith(name, "var_")) continue;
+            var val:Dynamic = Reflect.field(hero, name);
+            if (Std.isOfType(val, String)) {
+                var s:String = cast val;
+                if (StringTools.endsWith(s, ".swf")) return s;
+            }
+        }
+        return "";
+    }
+
+    public static function parseIntLabel(text:String, label:String):Int {
+        if (text == null) return -1;
+        var pos = text.indexOf(label);
+        if (pos < 0) return -1;
+        var rest = StringTools.ltrim(text.substr(pos + label.length));
+        var n = Std.parseInt(rest);
+        return n != null ? n : -1;
     }
 
     public static function cacheGet(userId:Int, now:Int):Null<Dynamic> {
