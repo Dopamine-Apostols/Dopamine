@@ -432,7 +432,7 @@ def cmd_release(args: argparse.Namespace) -> int:
         _bump_workspace_version(cargo_toml, version)
         if cmd_test(args) != 0:
             subprocess.run(["git", "checkout", "--", "launcher/Cargo.toml", "launcher/Cargo.lock"], cwd=ROOT)
-            return 1
+            raise RuntimeError("Test suite failed; reverted version bump.")
 
         git("add", "launcher/Cargo.toml", "launcher/Cargo.lock")
         if subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=ROOT).returncode != 0:
