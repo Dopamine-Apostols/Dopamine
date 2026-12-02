@@ -11753,9 +11753,7 @@ def fix_ternary_comparison_grouping(span: str) -> str:
             line = re.sub(
                 r"((?<![=!<>+\-*/%|&^])=(?!=)\s*)([^;\n]*\?[^;\n]*:[^;\n]*\))\s*(==|!=|<=|>=|<|>)(?!\s*0\b)",
                 lambda m: f"{m.group(1)}({m.group(2)}) {m.group(3)}"
-                if _parens_balanced(m.group(2)) and not (
-                    _balanced_top_level_ternary(m.group(2))
-                    and re.search(r"\?[^:]*(?:==|!=)[^:]*:", m.group(2))) else m.group(0),
+                if _parens_balanced(m.group(2)) and not _balanced_top_level_ternary(m.group(2)) else m.group(0),
                 line,
             )
             line = re.sub(r"((?<![=!<>+\-*/%|&^])=(?!=)\s*)([^;\n]*\?[^;\n]*:[^;\n]*\))\s*\+",

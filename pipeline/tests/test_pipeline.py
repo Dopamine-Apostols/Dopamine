@@ -200,7 +200,7 @@ class TestRankedPreviewHooks(unittest.TestCase):
         sys.path.insert(0, str(ROOT / "engine" / "tools"))
         import nc_layer  # type: ignore
 
-        for screen_file in ("ScreenMatchPreviewRanked1v1.hx", "ScreenMatchPreviewRanked2v2.hx"):
+        for screen_file in ("ScreenMatchPreviewRanked1v1.hx", "ScreenMatchPreviewRanked2v2.hx", "ScreenMatchPreview.hx"):
             patches = [(old, new) for rel, old, new in nc_layer.GAME_PATCHES if rel == screen_file]
             inserted = "".join(new[len(old):] for old, new in patches)
             self.assertIn("bh.platform.Hooks.rankedPreviewShown.fire1(this);", inserted, screen_file)
@@ -213,6 +213,14 @@ class TestRankedPreviewHooks(unittest.TestCase):
         self.assertIn("rankedPreviewCleared", hooks)
         platform = (ROOT / "engine" / "official" / "runtime" / "bh" / "platform" / "Platform.hx").read_text(encoding="utf-8")
         self.assertIn("RankedPreview.init", platform)
+
+        import as3_to_haxe  # type: ignore
+
+        ternary_cmp = (
+            "var _loc23_:Bool = _loc12_.mActivePower != null ? _loc12_.mActivePower.mbPowerFacingLeft "
+            ": param2.GetFloat(param2.var_1150) <= param3.GetFloat(param3.var_1150);\n"
+        )
+        self.assertEqual(as3_to_haxe.fix_ternary_comparison_grouping(ternary_cmp), ternary_cmp)
 
         stats = (ROOT / "engine" / "official" / "runtime" / "bh" / "platform" / "RankedStats.hx").read_text(encoding="utf-8")
         self.assertIn("/v1/player/stats?brawlhalla_id=", stats)
@@ -238,6 +246,7 @@ class TestRankedPreviewHooks(unittest.TestCase):
                 "UIRank.hx": "class UIRank { public static function ShouldHideNotches(s:Int):Bool return s >= 31; }",
                 "GameUtil.hx": "class GameUtil { public static function method_792(p:String, b:Bool):Dynamic return null; }",
                 "HeroType.hx": "class HeroType { public static var gHeroTypesByID:Array<Dynamic> = null; }",
+                "HeroData.hx": "class HeroData { public var var_12050:Int = 0; public function new(id:Int = 0) { var_12050 = id; } }",
                 "UIManager.hx": "class UIManager { public static var var_12390:haxe.ds.StringMap<Dynamic> = null; public static function LoadImage2D(f:String):Dynamic return null; public static function CreateUIObject(a:String, b:String):Dynamic return null; }",
                 "bh/platform/Platform.hx": "package bh.platform; class Platform { public static function log(s:String) {} }",
                 "TestRankedMain.hx": """
@@ -317,6 +326,20 @@ class TestRankedMain {
         assertEq(tNew.elo, 750, "new duo default elo");
         assertEq(tNew.rank, 0, "new duo rank");
         assertEq(tNew.complete(), true, "new duo complete");
+
+        // 5. Unranked/private 1v1 hides Elo stake, ignores preview eloRating, and parses patch-proof fields
+        var coreStub:Dynamic = {method_7543: function(a:Dynamic, b:Bool) return a.mCharName, method_8457: function(p:Dynamic, u:Int) return null, mHeroRatingHash: null};
+        var pStub:Dynamic = {userID: 5156845, eloRating: 9999, clanName: {mCharName: "CLAN"}, var_6418: {mCharName: "Opp"}, var_2878: new HeroData(39)};
+        var casual = RankedStats.fromPreview(coreStub, pStub, false);
+        assertEq(casual.name, "Opp", "casual reads non-clan mCharName");
+        assertEq(casual.legendId, 39, "casual reads HeroData var_* id");
+        assertEq(casual.elo, 0, "casual ignores preview eloRating");
+        assertEq(casual.showStake, false, "casual hides stake");
+        casual.elo = 1600;
+        casual.opponentElo = 1600;
+        assertEq(casual.canPredict(), false, "casual never predicts Elo delta");
+        assertEq(RankedStats.parseIntLabel("Hero ID: 35\\nRating: 2103\\nWins: 693\\nBestRating:2160", "Rating:"), 2103, "parseIntLabel rating");
+        assertEq(RankedStats.parseIntLabel("Games: 12, Wins: 9\\n", "Wins:"), 9, "parseIntLabel wins");
 
         RankedStats.teamCachePut(2768493, teamsJson, 1000);
         assertEq(RankedStats.teamCacheGet(2768493, 20000) != null, true, "team cache hit");
