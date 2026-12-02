@@ -110,9 +110,9 @@ class DiscordPresenceMod {
         strings.set("UI_Dopamine_InputDisplaySize_Tooltip", "How big the input display is. A panel fades when a legend is behind it.");
         strings.set("UI_Dopamine_InputDisplayOthers", "Other Players' Inputs");
         strings.set("UI_Dopamine_InputDisplayOthers_Tooltip", "Also shows teammates' or everyone's inputs while Input Display is on.");
-        strings.set("UI_Dopamine_RankedPreview", "Ranked 1v1 Loading Stats");
+        strings.set("UI_Dopamine_RankedPreview", "Ranked Loading Stats");
         strings.set("UI_Dopamine_RankedPreview_Tooltip",
-            "Shows both players' tier, Elo, peak, wins, losses, win rate and the Elo won or lost beside the legend cards when a Ranked 1v1 match loads. Opponent stats come from the official Brawlhalla API.");
+            "Shows tier, Elo, peak, wins, losses, win rate, rank and Elo won or lost on the Ranked 1v1 and 2v2 loading screens. Opponent stats come from the official Brawlhalla v1 API.");
         for (i in 0...InputDisplay.POSITIONS.length) {
             strings.set("UI_Dopamine_IDPos_" + i, InputDisplay.POSITIONS[i]);
         }

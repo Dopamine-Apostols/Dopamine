@@ -2,12 +2,11 @@
 from __future__ import annotations
 
 import json
-import os
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -196,56 +195,153 @@ class TestLaunchEnv(unittest.TestCase):
             self.assertEqual(env_muted.get("DOPAMINE_MUTE_AUDIO"), "1")
             self.assertNotIn("DOPAMINE_AUDIO_HELPER", env_muted)
 
-    def test_launch_env_reads_only_the_api_key_from_dotenv(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            d = Path(td)
-            dotenv = d / ".env"
-            dotenv.write_text(
-                "# local secrets\nDOPAMINE_TEST_OTHER_SECRET=1\nexport BH_API_KEY=\"abc123\"\n", encoding="utf-8"
-            )
-            info = paths.InstallInfo(
-                root_dir=d,
-                resources_dir=d,
-                swf_path=d / "BrawlhallaAir.swf",
-                swf_sha256="0" * 64,
-                swf_size=100,
-                game_version="11.01.17529",
-                platform_kind="linux-steam",
-                has_steam_air=True,
-                has_sound_engine=True,
-            )
-            launch = lambda: dopamine.build_launch_env(
-                info, d / "storage", d / "client", dict(dopamine.DEFAULT_CONFIG),
-                offline=True, seconds=None, shots=None, log_file=d / "boot.txt", dotenv=dotenv,
-            )
-            with mock.patch.dict(os.environ, {"BH_API_KEY": ""}):
-                env = launch()
-            self.assertEqual(env["BH_API_KEY"], "abc123")
-            self.assertNotIn("DOPAMINE_TEST_OTHER_SECRET", env)
-            with mock.patch.dict(os.environ, {"BH_API_KEY": "from-shell"}):
-                self.assertEqual(launch()["BH_API_KEY"], "from-shell")
-            dotenv.unlink()
-            with mock.patch.dict(os.environ, {"BH_API_KEY": ""}):
-                self.assertEqual(launch().get("BH_API_KEY", ""), "")
-
-
 class TestRankedPreviewHooks(unittest.TestCase):
     def test_ranked_1v1_preview_hooks_are_wired(self) -> None:
         sys.path.insert(0, str(ROOT / "engine" / "tools"))
         import nc_layer  # type: ignore
 
-        patches = [(old, new) for rel, old, new in nc_layer.GAME_PATCHES if rel == "ScreenMatchPreviewRanked1v1.hx"]
-        inserted = "".join(new[len(old):] for old, new in patches)
-        self.assertIn("bh.platform.Hooks.rankedPreviewShown.fire1(this);", inserted)
-        self.assertEqual(inserted.count("bh.platform.Hooks.rankedPreviewCleared.fire1(this);"), 2)
-        for old, new in patches:
-            self.assertTrue(new.startswith(old), "ranked preview hooks must only add lines after their anchor")
+        for screen_file in ("ScreenMatchPreviewRanked1v1.hx", "ScreenMatchPreviewRanked2v2.hx"):
+            patches = [(old, new) for rel, old, new in nc_layer.GAME_PATCHES if rel == screen_file]
+            inserted = "".join(new[len(old):] for old, new in patches)
+            self.assertIn("bh.platform.Hooks.rankedPreviewShown.fire1(this);", inserted, screen_file)
+            self.assertEqual(inserted.count("bh.platform.Hooks.rankedPreviewCleared.fire1(this);"), 2, screen_file)
+            for old, new in patches:
+                self.assertTrue(new.startswith(old), f"{screen_file} hooks must only add lines after their anchor")
 
         hooks = (ROOT / "engine" / "official" / "runtime" / "bh" / "platform" / "Hooks.hx").read_text(encoding="utf-8")
         self.assertIn("rankedPreviewShown", hooks)
         self.assertIn("rankedPreviewCleared", hooks)
         platform = (ROOT / "engine" / "official" / "runtime" / "bh" / "platform" / "Platform.hx").read_text(encoding="utf-8")
         self.assertIn("RankedPreview.init", platform)
+
+        stats = (ROOT / "engine" / "official" / "runtime" / "bh" / "platform" / "RankedStats.hx").read_text(encoding="utf-8")
+        self.assertIn("/v1/player/stats?brawlhalla_id=", stats)
+        self.assertNotIn("BH_API_KEY", stats)
+        self.assertNotIn("api_key=", stats)
+
+    def test_ranked_v1_parsing_and_cache_in_haxe(self) -> None:
+        haxe_bin = ROOT / ".tools" / "haxe" / ("haxe.exe" if sys.platform == "win32" else "haxe")
+        if not haxe_bin.exists():
+            self.skipTest("portable haxe not installed")
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            for rel, code in {
+                "flash/display/Bitmap.hx": "package flash.display; class Bitmap extends DisplayObject { public var bitmapData:BitmapData; public var smoothing:Bool; public function new(?b:BitmapData) { super(); bitmapData = b; } }",
+                "flash/display/BitmapData.hx": "package flash.display; class BitmapData { public var width:Int = 0; public var height:Int = 0; public static function fromFile(p:String):BitmapData return null; }",
+                "flash/display/DisplayObject.hx": "package flash.display; class DisplayObject { public var width:Float = 0; public var height:Float = 0; public function new() {} }",
+                "flash/net/URLRequestHeader.hx": "package flash.net; class URLRequestHeader { public function new(n:String, v:String) {} }",
+                "flash/net/URLRequest.hx": "package flash.net; class URLRequest { public var requestHeaders:Array<URLRequestHeader>; public function new(u:String) {} }",
+                "flash/net/URLLoader.hx": "package flash.net; class URLLoader { public var data:Dynamic; public function new() {} public function addEventListener(t:String, f:Dynamic->Void) {} public function load(r:URLRequest) {} }",
+                "port/runtime/As3.hx": "package port.runtime; class As3 { public static function toInt(v:Dynamic):Int return Std.int(v); public static function toUInt(v:Dynamic):Int return Std.int(v); public static function index(a:Dynamic, i:Int):Dynamic return a[i]; public static function getTimer():Int return 1000; }",
+                "PlaylistType.hx": "class PlaylistType { public static var PLAYLIST_RANKED1V1:Dynamic = {mPlacementGames: 10}; public static var PLAYLIST_RANKED2V2:Dynamic = {mPlacementGames: 0}; }",
+                "RatingInfo.hx": 'class RatingInfo { public static var TIER_NAMES = ["Unranked","Tin","Bronze","Silver","Gold","Platinum","Diamond"]; public static var STAR_RATING_DIAMOND = 31; public static var STAR_RANKING = [0,200,720]; public static function CalculateStarRating(e:Int):Int return 20; public static function GetTierFromIndex(s:Int):String return s == 31 ? "Diamond" : (s >= 19 && s <= 24 ? "Gold" : (s >= 7 && s <= 12 ? "Bronze" : "Unranked")); public static function GetNotchFromIndex(s:Int):Int return (s - 1) % 6; }',
+                "UIRank.hx": "class UIRank { public static function ShouldHideNotches(s:Int):Bool return s >= 31; }",
+                "GameUtil.hx": "class GameUtil { public static function method_792(p:String, b:Bool):Dynamic return null; }",
+                "HeroType.hx": "class HeroType { public static var gHeroTypesByID:Array<Dynamic> = null; }",
+                "UIManager.hx": "class UIManager { public static var var_12390:haxe.ds.StringMap<Dynamic> = null; public static function LoadImage2D(f:String):Dynamic return null; public static function CreateUIObject(a:String, b:String):Dynamic return null; }",
+                "bh/platform/Platform.hx": "package bh.platform; class Platform { public static function log(s:String) {} }",
+                "TestRankedMain.hx": """
+import bh.platform.RankedLine;
+import bh.platform.RankedStats;
+
+class TestRankedMain {
+    static function assertEq(a:Dynamic, b:Dynamic, msg:String) {
+        if (a != b) throw msg + ": expected " + Std.string(b) + ", got " + Std.string(a);
+    }
+
+    static function main() {
+        // 1. v1 payload with region_ranks populated + played legend
+        var godly = haxe.Json.parse('{"brawlhalla_id":5156845,"name":"LGN | Godly","games":220,"wins":197,"rating":2728,"peak_rating":2738,"region":"EU","region_ranks":[{"region":"US-E","rank":99},{"region":"EU","rank":1}],"global_rank":18,"legends":[{"legend_id":39,"games":139,"wins":129,"rating":2617,"peak_rating":2617,"tier":"Diamond"}]}');
+        var l1 = new RankedLine();
+        l1.userId = 5156845;
+        l1.legendId = 39;
+        RankedStats.apply(l1, godly);
+        assertEq(l1.games, 220, "games");
+        assertEq(l1.wins, 197, "wins");
+        assertEq(l1.peak, 2738, "peak");
+        assertEq(l1.elo, 2728, "elo");
+        assertEq(l1.rank, 1, "matching region rank");
+        assertEq(l1.legendGames, 139, "legend games");
+        assertEq(l1.legendWins, 129, "legend wins");
+        assertEq(l1.legendLosses(), 10, "legend losses");
+        assertEq(l1.legendElo, 2617, "legend elo");
+        assertEq(l1.legendStar, 31, "legend diamond star");
+        assertEq(l1.complete(), true, "complete");
+
+        // 2. v1 payload with empty region_ranks -> global_rank fallback, unplayed legend, optional top-level tier
+        var otsh = haxe.Json.parse('{"brawlhalla_id":4423461,"games":894,"wins":604,"rating":2758,"peak_rating":2768,"tier":"Valhallan","region":"EU","region_ranks":[],"global_rank":11,"legends":[{"legend_id":10,"games":3,"wins":3,"rating":1061,"tier":"Bronze 4"}]}');
+        var l2 = new RankedLine();
+        l2.userId = 4423461;
+        l2.legendId = 99;
+        RankedStats.apply(l2, otsh);
+        assertEq(l2.rank, 11, "global_rank fallback");
+        assertEq(l2.star, 50, "valhallan tier parsed when present");
+        assertEq(l2.legendGames, 0, "unplayed legend marked 0");
+        assertEq(l2.complete(), true, "complete with unplayed legend");
+
+        // 3. TTL cache hit, expiry, and wrap safety
+        RankedStats.cachePut(42, otsh, 10000);
+        assertEq(RankedStats.cacheGet(42, 50000) != null, true, "cache hit within TTL");
+        assertEq(RankedStats.cacheGet(42, 100000), null, "cache expired at 90s");
+        assertEq(RankedStats.cacheGet(42, 10000), null, "evicted entry stays gone");
+
+        // 4. v1 Ranked 2v2 teams payload (reversed IDs, null tier, empty region_ranks -> global_rank, new duo fallback)
+        var teamsJson = haxe.Json.parse('{"brawlhalla_id":2768493,"teams":{"ranked_2v2":[{"brawlhalla_id_one":2768493,"brawlhalla_id_two":14615301,"rating":2856,"peak_rating":2879,"tier":null,"wins":277,"games":336,"region":"EU","region_ranks":[],"global_rank":2},{"brawlhalla_id_one":1766641,"brawlhalla_id_two":2768493,"rating":2714,"peak_rating":2724,"tier":null,"wins":412,"games":594,"region":"EU","region_ranks":[{"region":"EU","rank":7}],"global_rank":18}]}}');
+        var t1 = new RankedLine();
+        t1.isTeam = true;
+        t1.userId = 2768493;
+        t1.teammateId = 14615301;
+        RankedStats.applyTeam(t1, teamsJson);
+        assertEq(t1.elo, 2856, "team1 elo");
+        assertEq(t1.peak, 2879, "team1 peak");
+        assertEq(t1.wins, 277, "team1 wins");
+        assertEq(t1.games, 336, "team1 games");
+        assertEq(t1.rank, 2, "team1 global_rank fallback");
+        assertEq(t1.inPlacement(), false, "2v2 team not in placement");
+        assertEq(t1.complete(), true, "team1 complete");
+
+        var t2 = new RankedLine();
+        t2.isTeam = true;
+        t2.userId = 2768493;
+        t2.teammateId = 1766641;
+        RankedStats.applyTeam(t2, teamsJson);
+        assertEq(t2.elo, 2714, "reversed-id team elo");
+        assertEq(t2.rank, 7, "reversed-id team region rank");
+
+        var tNew = new RankedLine();
+        tNew.isTeam = true;
+        tNew.userId = 2768493;
+        tNew.teammateId = 99999999;
+        RankedStats.applyTeam(tNew, teamsJson);
+        assertEq(tNew.games, 0, "new duo games");
+        assertEq(tNew.elo, 750, "new duo default elo");
+        assertEq(tNew.rank, 0, "new duo rank");
+        assertEq(tNew.complete(), true, "new duo complete");
+
+        RankedStats.teamCachePut(2768493, teamsJson, 1000);
+        assertEq(RankedStats.teamCacheGet(2768493, 20000) != null, true, "team cache hit");
+        assertEq(RankedStats.teamCacheGet(2768493, 91000), null, "team cache expired");
+    }
+}
+""",
+            }.items():
+                p = d / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(code, encoding="utf-8")
+            res = subprocess.run(
+                [
+                    str(haxe_bin),
+                    "-cp", str(ROOT / "engine" / "official" / "runtime"),
+                    "-cp", str(d),
+                    "--macro", "allowPackage('flash')",
+                    "--main", "TestRankedMain",
+                    "--interp",
+                ],
+                capture_output=True,
+                text=True,
+                env={**__import__("os").environ, "HAXE_STD_PATH": str(haxe_bin.parent / "std")},
+            )
+            self.assertEqual(res.returncode, 0, f"Haxe test failed:\n{res.stdout}\n{res.stderr}")
 
 
 class TestLinuxWineAudioHelper(unittest.TestCase):

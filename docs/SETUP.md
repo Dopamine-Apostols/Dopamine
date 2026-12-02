@@ -78,16 +78,12 @@ python3 dopamine.py test
 
 ---
 
-## Ranked 1v1 Loading Stats (optional API key)
+## Ranked 1v1 & 2v2 Loading Stats
 
-When a Ranked 1v1 match loads, DopamineBH shows a stats panel beside each legend card (the vanilla cards are untouched): tier, current and peak Elo, wins, losses, win rate, games, rank, and the Elo each player wins or loses. Toggle it in **Options → Preferences → Ranked 1v1 Loading Stats**.
+When a Ranked 1v1 or Ranked 2v2 match loads, DopamineBH shows ranked stats without touching the vanilla legend cards (vertical player + legend panels beside the cards in 1v1; compact team bars above each team's pair of cards in 2v2): tier, current and peak Elo, wins, losses, win rate, games, rank, and the Elo won or lost. Toggle it in **Options → Preferences → Ranked Loading Stats**.
 
-- Elo, tier and the Elo at stake come from the match data the game already receives; your own record comes from the game's ranked info.
-- The opponent's record is fetched from the official Brawlhalla API. Without a key it uses the keyless `v1` API (no tier or rank there). With a key it uses `/player/{id}/ranked`, which also gives the tier and regional rank. Put your key in a `.env` file at the repository root (it is gitignored); `dopamine.py run` and DopamineBH Studio pass it to the client:
-  ```bash
-  BH_API_KEY=your-brawlhalla-api-key
-  ```
-- The Elo at stake follows Brawlhalla's Elo update: K = 32 up to 2400 Elo, 10 above, ×3 during the 10 placement matches, rounded, never below 200.
+- Local player/team records come directly from the game's ranked info; opponent records are fetched from the keyless official Brawlhalla v1 API (`/v1/player/stats?mode=ranked_1v1` and `/v1/player/teams`) with an in-memory client cache — no API key or backend required.
+- The Elo at stake follows Brawlhalla's Elo update: K = 32 up to 2400 Elo, 10 above, ×3 during placement matches, rounded, never below 200.
 
 ---
 
