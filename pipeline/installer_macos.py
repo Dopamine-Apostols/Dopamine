@@ -16,7 +16,7 @@ import struct
 import subprocess
 from pathlib import Path
 
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.5.0"
 BUNDLE_MAGIC = b"DBH1"
 STUDIO_BINARY_NAME = "dopamine-studio-macos"
 INSTALLER_BINARY_NAME = "DopamineBH-Setup-macos"
