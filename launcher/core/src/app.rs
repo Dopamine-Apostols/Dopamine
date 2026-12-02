@@ -1,7 +1,7 @@
 use crate::config::{
-    discover_game_dir, find_workspace_root, load_config, load_manifest, load_telemetry,
-    save_config, scan_mods, set_mod_enabled, BuildManifest, DopamineConfig, ModEntry,
-    TelemetrySnapshot,
+    discover_game_dir, find_workspace_root, install_mod_archive, load_config, load_manifest,
+    load_telemetry, save_config, scan_mods, set_mod_enabled, BuildManifest, DopamineConfig,
+    ModEntry, TelemetrySnapshot,
 };
 use crate::platform::PlatformLauncher;
 use crate::runner::{stream_command, TaskEvent, TaskRunner};
@@ -48,6 +48,7 @@ pub struct StudioApp<P: PlatformLauncher> {
     fps_history: VecDeque<f64>,
     p99_history: VecDeque<f64>,
     mods: Vec<ModEntry>,
+    mod_import_rx: Option<Receiver<Result<Option<String>, String>>>,
     runner: TaskRunner,
     progress: Option<(u32, u32, String)>,
     status_banner: String,
@@ -106,6 +107,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
             fps_history: VecDeque::with_capacity(120),
             p99_history: VecDeque::with_capacity(120),
             mods,
+            mod_import_rx: None,
             runner: TaskRunner::new(),
             progress: None,
             status_banner: "Ready".to_string(),
@@ -206,6 +208,26 @@ impl<P: PlatformLauncher> StudioApp<P> {
             .join("build/client")
             .join(self.platform.client_binary_name())
             .is_file()
+    }
+
+    fn start_mod_import(&mut self) {
+        if self.mod_import_rx.is_some() {
+            return;
+        }
+        let picker = self.platform.mod_archive_picker();
+        let root = self.root.clone();
+        let py_cmd = self.platform.python_command().to_string();
+        let (tx, rx) = mpsc::channel();
+        self.mod_import_rx = Some(rx);
+        self.status_banner = "Select a mod archive (.zip, .rar, .bmod, or .swf)...".to_string();
+        thread::spawn(move || {
+            let res = match picker() {
+                Ok(Some(path)) => install_mod_archive(&root, &path, &py_cmd).map(Some),
+                Ok(None) => Ok(None),
+                Err(e) => Err(e),
+            };
+            let _ = tx.send(res);
+        });
     }
 
     fn start_update_check(&mut self) {
@@ -494,11 +516,29 @@ impl<P: PlatformLauncher + 'static> eframe::App for StudioApp<P> {
             }
         }
 
+        if let Some(rx) = &self.mod_import_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.mod_import_rx = None;
+                match res {
+                    Ok(Some(mod_name)) => {
+                        self.mods = scan_mods(&self.root);
+                        self.status_banner = format!("Added mod '{mod_name}' to build/mods/");
+                    }
+                    Ok(None) => {
+                        self.status_banner = "Mod import canceled".to_string();
+                    }
+                    Err(e) => {
+                        self.status_banner = format!("Add Mod error: {e}");
+                    }
+                }
+            }
+        }
+
         if self.last_refresh.elapsed() >= Duration::from_secs(2) {
             self.last_refresh = Instant::now();
             self.refresh_disk_state();
         }
-        if self.runner.is_busy() || self.update_check_rx.is_some() {
+        if self.runner.is_busy() || self.update_check_rx.is_some() || self.mod_import_rx.is_some() {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
 
@@ -1216,23 +1256,36 @@ impl<P: PlatformLauncher> StudioApp<P> {
         });
 
         ui.add_space(12.0);
+        let importing = self.mod_import_rx.is_some();
         ui.horizontal(|ui| {
-            if secondary_button(ui, "Refresh List", Vec2::new(118.0, 34.0), true).clicked() {
-                self.mods = scan_mods(&self.root);
-            }
             if primary_button(
                 ui,
-                "Create Mods Folder",
+                if importing { "Adding Mod..." } else { "Add Mod" },
                 accent,
-                Vec2::new(164.0, 34.0),
-                true,
+                Vec2::new(124.0, 34.0),
+                !importing,
             )
             .clicked()
             {
-                let _ = fs::create_dir_all(self.root.join("build/mods"));
+                self.start_mod_import();
+            }
+            if secondary_button(ui, "Open Mod Folder", Vec2::new(146.0, 34.0), true).clicked() {
+                let mods_dir = self.root.join("build/mods");
+                if let Err(e) = fs::create_dir_all(&mods_dir) {
+                    self.status_banner = format!("Failed to create mods folder: {e}");
+                } else {
+                    self.mods = scan_mods(&self.root);
+                    match self.platform.open_folder(&mods_dir) {
+                        Ok(()) => {
+                            self.status_banner =
+                                format!("Opened mods folder: {}", mods_dir.display());
+                        }
+                        Err(e) => self.status_banner = format!("Open folder error: {e}"),
+                    }
+                }
+            }
+            if secondary_button(ui, "Refresh List", Vec2::new(118.0, 34.0), true).clicked() {
                 self.mods = scan_mods(&self.root);
-                self.status_banner =
-                    format!("Mods directory ready: {}", self.root.join("build/mods").display());
             }
         });
 
@@ -1823,6 +1876,12 @@ mod tests {
         }
         fn sidebar_highlights(&self, _cfg: &DopamineConfig) -> Vec<(String, String)> {
             vec![("Mode".to_string(), "TEST".to_string())]
+        }
+        fn open_folder(&self, _path: &std::path::Path) -> Result<(), String> {
+            Ok(())
+        }
+        fn mod_archive_picker(&self) -> fn() -> Result<Option<PathBuf>, String> {
+            || Ok(None)
         }
     }
 
