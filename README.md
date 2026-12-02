@@ -1,6 +1,6 @@
 # DopamineBH
 
-A cross-platform native client and desktop launcher (**DopamineBH Studio**) for Brawlhalla.
+A cross-platform native client and desktop launcher (**DopamineBH Studio**) for Brawlhalla (yes, ai was used).
 
 It compiles your local Steam `BrawlhallaAir.swf` ahead-of-time (AS3 -> Haxe -> Heaps 2.1.0 -> HashLink/C) into a standalone native binary for **Windows (`x86_64`)**, **Linux (`x86_64`)**, and **macOS (`arm64` / `x86_64`)**, replacing Adobe AIR and Rosetta 2 overhead with native rendering, precision frame pacing, parallel GC, low-latency UDP handling, and native/bridged Wwise audio.
 
