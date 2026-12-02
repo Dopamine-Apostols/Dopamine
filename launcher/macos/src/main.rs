@@ -4,7 +4,8 @@ use dopamine_launcher_core::{
     DopamineConfig, PlatformLauncher,
 };
 use eframe::egui::{self, Color32};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 pub struct MacosLauncher;
 
@@ -135,6 +136,40 @@ impl PlatformLauncher for MacosLauncher {
             ));
         }
         rows
+    }
+
+    fn open_folder(&self, path: &Path) -> Result<(), String> {
+        Command::new("open")
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Failed to open Finder: {e}"))
+    }
+
+    fn mod_archive_picker(&self) -> fn() -> Result<Option<PathBuf>, String> {
+        pick_mod_archive_macos
+    }
+}
+
+fn pick_mod_archive_macos() -> Result<Option<PathBuf>, String> {
+    let output = Command::new("osascript")
+        .args([
+            "-e",
+            "POSIX path of (choose file with prompt \"Select a Brawlhalla Mod (.zip, .rar, .bmod, .swf)\" of type {\"zip\", \"rar\", \"bmod\", \"swf\"})",
+        ])
+        .output()
+        .map_err(|e| format!("Failed to open macOS file dialog: {e}"))?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let chosen = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if chosen.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(PathBuf::from(chosen)))
     }
 }
 

@@ -1,6 +1,6 @@
 use crate::config::DopamineConfig;
 use eframe::egui::{self, Color32};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Contract implemented by each OS-specific launcher crate (`launcher/{linux,macos,windows}`).
 pub trait PlatformLauncher {
@@ -51,4 +51,10 @@ pub trait PlatformLauncher {
 
     /// Concise `(label, value)` rows shown in the sidebar status card for this OS.
     fn sidebar_highlights(&self, cfg: &DopamineConfig) -> Vec<(String, String)>;
+
+    /// Open a local directory in the OS file manager.
+    fn open_folder(&self, path: &Path) -> Result<(), String>;
+
+    /// Return a `Send + 'static` OS file-picker callback that lets the user choose a mod archive (`.zip`, `.bmod`, `.swf`).
+    fn mod_archive_picker(&self) -> fn() -> Result<Option<PathBuf>, String>;
 }

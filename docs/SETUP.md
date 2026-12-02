@@ -55,7 +55,8 @@ python3 dopamine.py build
 # 3. Run an isolated offline smoke/benchmark run (writes telemetry to build/bench/storage/dopamine-telemetry.json)
 python3 dopamine.py bench --seconds 35 --fps 120
 
-# 4. Launch the client normally (or pass --offline for isolated saves & blocked network)
+# 4. Launch the client normally (or pass --offline for isolated saves & blocked network;
+#    auto-loads enabled mods from build/mods-active/ via DOPAMINE_MODS_DIR — see docs/MODS.md)
 python3 dopamine.py run
 
 # 5. Build and launch the OS-specific DopamineBH Studio GUI

@@ -1171,5 +1171,42 @@ class TestLinuxInstaller(unittest.TestCase):
                     installer_linux.collect_payload_files(root, studio)
                 bad_path.unlink()
 
+class TestModRuntimeHooks(unittest.TestCase):
+    def test_mod_manager_and_engine_patch_anchors(self) -> None:
+        mod_mgr = ROOT / "engine" / "official" / "runtime" / "port" / "runtime" / "ModManager.hx"
+        self.assertTrue(mod_mgr.is_file())
+        sys.path.insert(0, str(ROOT / "engine" / "tools"))
+        import nc_layer  # type: ignore
+
+        src_roots = [
+            ROOT / "engine" / "port" / "engine-heaps" / "src",
+            ROOT / "engine" / "port" / "runtime" / "haxe",
+            ROOT / "engine" / "port" / "runtime" / "haxe-hl",
+        ]
+        mod_rels = {
+            "port/engine/HeapsMain.hx",
+            "port/runtime/services/Files.hx",
+            "flash/filesystem/FileStream.hx",
+            "flash/display/Loader.hx",
+            "flash/media/Sound.hx",
+        }
+        matched = 0
+        for rel, old, new in nc_layer.ENGINE_PATCHES:
+            if rel not in mod_rels or "ModManager" not in new:
+                continue
+            found = next((r / rel for r in src_roots if (r / rel).is_file()), None)
+            self.assertIsNotNone(found, f"missing source for engine patch {rel}")
+            assert found is not None
+            text = found.read_text(encoding="utf-8")
+            self.assertEqual(text.count(old), 1, f"anchor mismatch in {rel}: {old.strip()[:60]}")
+            matched += 1
+        self.assertGreaterEqual(matched, 9)
+
+        swf_syms = (ROOT / "engine" / "port" / "runtime" / "haxe-hl" / "port" / "runtime" / "swf" / "SwfSymbols.hx").read_text(encoding="utf-8")
+        swf_lib = (ROOT / "engine" / "port" / "runtime" / "haxe-hl" / "port" / "runtime" / "swf" / "SwfLibrary.hx").read_text(encoding="utf-8")
+        self.assertIn("function registerOverlay(", swf_syms)
+        self.assertIn("function setSpriteOverride(", swf_lib)
+
+
 if __name__ == "__main__":
     unittest.main()

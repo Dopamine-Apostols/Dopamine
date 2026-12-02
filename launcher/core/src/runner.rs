@@ -5,7 +5,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
 #[cfg(windows)]
-fn resolve_python(fallback: &str) -> String {
+pub(crate) fn resolve_python(fallback: &str) -> String {
     if let Ok(explicit) = std::env::var("DOPAMINE_PYTHON") {
         let p = PathBuf::from(explicit.trim());
         if p.is_file() {
@@ -73,7 +73,7 @@ fn is_python_311_or_newer(exe: &PathBuf) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn resolve_python(fallback: &str) -> String {
+pub(crate) fn resolve_python(fallback: &str) -> String {
     if let Ok(explicit) = std::env::var("DOPAMINE_PYTHON") {
         let p = PathBuf::from(explicit.trim());
         if p.is_file() {
@@ -129,7 +129,7 @@ fn resolve_python(fallback: &str) -> String {
 }
 
 #[cfg(all(not(windows), not(target_os = "macos")))]
-fn resolve_python(fallback: &str) -> String {
+pub(crate) fn resolve_python(fallback: &str) -> String {
     if let Ok(explicit) = std::env::var("DOPAMINE_PYTHON") {
         let p = PathBuf::from(explicit.trim());
         if p.is_file() {

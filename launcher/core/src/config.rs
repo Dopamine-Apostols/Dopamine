@@ -207,6 +207,7 @@ pub struct ModEntry {
     pub path: PathBuf,
     pub enabled: bool,
     pub file_count: usize,
+    pub summary: String,
 }
 
 fn has_dopamine_py(dir: &Path) -> bool {
@@ -412,20 +413,36 @@ pub fn scan_mods(root: &Path) -> Vec<ModEntry> {
     };
     for item in rd.flatten() {
         let path = item.path();
-        if !path.is_dir() {
+        let name = item.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
             continue;
         }
-        let name = item.file_name().to_string_lossy().to_string();
+        let is_dir = path.is_dir();
+        let is_bmod = !is_dir
+            && path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("bmod"))
+                .unwrap_or(false);
+        if !is_dir && !is_bmod {
+            continue;
+        }
         let enabled = active_root.join(&name).exists();
-        let file_count = count_files(&path);
+        let (file_count, summary) = if is_bmod {
+            (1, summarize_bmod(&path))
+        } else {
+            let n = count_files(&path);
+            (n, summarize_mod_dir(&path, n))
+        };
         entries.push(ModEntry {
             name,
             path,
             enabled,
             file_count,
+            summary,
         });
     }
-    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.name.cmp(&b.name)));
     entries
 }
 
@@ -435,7 +452,11 @@ pub fn set_mod_enabled(root: &Path, mod_entry: &ModEntry, enable: bool) -> Resul
     let link = active_root.join(&mod_entry.name);
     remove_link_or_dir(&link).map_err(|e| e.to_string())?;
     if enable {
-        symlink_dir(&mod_entry.path, &link).map_err(|e| e.to_string())?;
+        if mod_entry.path.is_dir() {
+            symlink_dir(&mod_entry.path, &link).map_err(|e| e.to_string())?;
+        } else {
+            symlink_file(&mod_entry.path, &link).map_err(|e| e.to_string())?;
+        }
     }
     Ok(())
 }
@@ -479,6 +500,22 @@ fn remove_link_or_dir(link: &Path) -> std::io::Result<()> {
 #[cfg(unix)]
 fn symlink_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(src, dst)
+}
+
+#[cfg(unix)]
+fn symlink_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(src, dst)
+}
+
+#[cfg(windows)]
+fn symlink_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if std::os::windows::fs::symlink_file(src, dst).is_ok() {
+        return Ok(());
+    }
+    if fs::hard_link(src, dst).is_ok() {
+        return Ok(());
+    }
+    fs::copy(src, dst).map(|_| ())
 }
 
 #[cfg(windows)]
@@ -525,6 +562,365 @@ fn count_files(dir: &Path) -> usize {
         }
     }
     n
+}
+
+fn summarize_bmod(path: &Path) -> String {
+    let Ok(bytes) = fs::read(path) else {
+        return ".bmod (unreadable)".to_string();
+    };
+    if bytes.len() < 12 {
+        return ".bmod (invalid)".to_string();
+    }
+    if &bytes[0..4] == b"PK\x03\x04" {
+        return ".bmod (ZIP package)".to_string();
+    }
+    if &bytes[0..3] == b"CWS" {
+        // shortcut: CWS-compressed .bmod metadata preview skipped in launcher without flate2; runtime parses full CWS
+        return ".bmod (compressed SWF)".to_string();
+    }
+    if &bytes[0..3] != b"FWS" {
+        return ".bmod (unknown container)".to_string();
+    }
+    let body = &bytes[8..];
+    let nbits = (body[0] >> 3) as usize;
+    let rect_bytes = (5 + 4 * nbits).div_ceil(8);
+    let mut pos = rect_bytes + 4;
+    while pos + 2 <= body.len() {
+        let tc = u16::from_le_bytes([body[pos], body[pos + 1]]);
+        pos += 2;
+        let tag_type = tc >> 6;
+        let mut tag_len = (tc & 0x3F) as usize;
+        if tag_len == 0x3F {
+            if pos + 4 > body.len() {
+                break;
+            }
+            tag_len = u32::from_le_bytes([body[pos], body[pos + 1], body[pos + 2], body[pos + 3]]) as usize;
+            pos += 4;
+        }
+        if pos + tag_len > body.len() {
+            break;
+        }
+        if tag_type == 77 {
+            let raw = &body[pos..pos + tag_len];
+            let trimmed = raw.iter().rposition(|&b| b != 0).map(|i| &raw[..=i]).unwrap_or(&[]);
+            if let Ok(val) = serde_json::from_slice::<serde_json::Value>(trimmed) {
+                let mut swf_count = 0usize;
+                let mut sym_count = 0usize;
+                if let Some(swfs) = val.get("swfs").and_then(|v| v.as_object()) {
+                    swf_count = swfs.len();
+                    for entry in swfs.values() {
+                        if let Some(arr) = entry.get("sprites").and_then(|v| v.as_array()) {
+                            sym_count += arr.len();
+                        }
+                    }
+                }
+                let file_count = val
+                    .get("files")
+                    .and_then(|v| v.as_object())
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+                let mut parts = Vec::new();
+                if swf_count > 0 {
+                    parts.push(format!("{sym_count} symbols in {swf_count} SWF"));
+                }
+                if file_count > 0 {
+                    parts.push(format!("{file_count} files"));
+                }
+                let meta_name = val.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let detail = if parts.is_empty() {
+                    "empty".to_string()
+                } else {
+                    parts.join(", ")
+                };
+                return if !meta_name.is_empty() {
+                    format!(".bmod · {meta_name} ({detail})")
+                } else {
+                    format!(".bmod ({detail})")
+                };
+            }
+        }
+        if tag_type == 0 {
+            break;
+        }
+        pos += tag_len;
+    }
+    ".bmod".to_string()
+}
+
+fn summarize_mod_dir(dir: &Path, file_count: usize) -> String {
+    let mut bmods = Vec::new();
+    let mut swfs = 0usize;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        if let Ok(rd) = fs::read_dir(&d) {
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+                    if ext.eq_ignore_ascii_case("bmod") {
+                        bmods.push(p);
+                    } else if ext.eq_ignore_ascii_case("swf") {
+                        swfs += 1;
+                    }
+                }
+            }
+        }
+    }
+    if bmods.len() == 1 && file_count == 1 {
+        return summarize_bmod(&bmods[0]);
+    }
+    let mut parts = vec![format!("{file_count} files")];
+    if !bmods.is_empty() {
+        parts.push(format!("{} .bmod", bmods.len()));
+    }
+    if swfs > 0 {
+        parts.push(format!("{swfs} SWF"));
+    }
+    parts.join(" · ")
+}
+
+const EXTRACT_MOD_ARCHIVE_PY: &str = r#"
+import os, pathlib, platform, shutil, subprocess, sys, tempfile, zipfile
+
+archive_path = pathlib.Path(sys.argv[1])
+mods_root = pathlib.Path(sys.argv[2])
+GAME_DIRS = {"mapart", "images", "bones", "audio", "anims", "fontdata", "backgrounds", "thumbnails", "cupbackgrounds"}
+IGNORED_DOCS = {"readme.txt", "readme.md", "license.txt", "license", "thumbs.db", "desktop.ini"}
+
+def clean_parts(name: str):
+    norm = name.replace("\\", "/")
+    if norm.startswith("/") or (len(norm) >= 2 and norm[1] == ":"):
+        raise ValueError(f"Unsafe absolute path in archive: {name}")
+    parts = [p for p in norm.split("/") if p not in ("", ".")]
+    if any(p == ".." for p in parts):
+        raise ValueError(f"Path traversal in archive: {name}")
+    if not parts or parts[0] == "__MACOSX" or parts[-1] == ".DS_Store" or parts[-1].startswith("._"):
+        return None
+    return parts
+
+def find_rar_tool():
+    candidates = []
+    if platform.system() == "Windows":
+        candidates.extend([
+            ("unrar", shutil.which("unrar") or shutil.which("UnRAR")),
+            ("unrar", r"C:\Program Files\WinRAR\UnRAR.exe"),
+            ("unrar", r"C:\Program Files (x86)\WinRAR\UnRAR.exe"),
+            ("7z", shutil.which("7z")),
+            ("7z", r"C:\Program Files\7-Zip\7z.exe"),
+            ("7z", r"C:\Program Files (x86)\7-Zip\7z.exe"),
+            ("bsdtar", shutil.which("tar")),
+        ])
+    else:
+        candidates.extend([
+            ("unrar", shutil.which("unrar")),
+            ("7z", shutil.which("7z") or shutil.which("7zz")),
+            ("bsdtar", shutil.which("bsdtar")),
+            ("unar", shutil.which("unar")),
+        ])
+        if platform.system() == "Darwin":
+            candidates.append(("bsdtar", shutil.which("tar")))
+    for kind, exe in candidates:
+        if exe and pathlib.Path(exe).is_file():
+            return kind, exe
+    raise RuntimeError("No RAR extractor found (install unrar, 7z, or bsdtar/libarchive)")
+
+def validate_rar_entries(kind: str, exe: str, rar_path: pathlib.Path):
+    if kind == "unrar":
+        r = subprocess.run([exe, "lb", "--", str(rar_path)], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr.strip() or f"unrar failed (exit {r.returncode})")
+        names = [line.strip() for line in r.stdout.splitlines() if line.strip()]
+    elif kind == "7z":
+        r = subprocess.run([exe, "l", "-slt", "-ba", "--", str(rar_path)], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr.strip() or f"7z failed (exit {r.returncode})")
+        names = [line[7:].strip() for line in r.stdout.splitlines() if line.startswith("Path = ")]
+    elif kind == "bsdtar":
+        r = subprocess.run([exe, "-tf", str(rar_path)], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr.strip() or f"bsdtar failed (exit {r.returncode})")
+        names = [line.strip() for line in r.stdout.splitlines() if line.strip()]
+    else:
+        return
+    for n in names:
+        clean_parts(n)
+
+def extract_rar_to_stage(rar_path: pathlib.Path, stage: pathlib.Path):
+    kind, exe = find_rar_tool()
+    validate_rar_entries(kind, exe, rar_path)
+    if kind == "unrar":
+        cmd = [exe, "x", "-o+", "-inul", "-y", "--", str(rar_path), str(stage) + os.sep]
+    elif kind == "7z":
+        cmd = [exe, "x", "-y", f"-o{stage}", "--", str(rar_path)]
+    elif kind == "bsdtar":
+        cmd = [exe, "-xf", str(rar_path), "-C", str(stage)]
+    else:
+        cmd = [exe, "-f", "-D", "-o", str(stage), str(rar_path)]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(r.stderr.strip() or r.stdout.strip() or f"{kind} extract failed (exit {r.returncode})")
+
+def extract_zip_to_stage(zip_path: pathlib.Path, stage: pathlib.Path):
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            parts = clean_parts(info.filename)
+            if parts is None:
+                continue
+            out_path = stage.joinpath(*parts)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info, "r") as src, open(out_path, "wb") as out:
+                shutil.copyfileobj(src, out)
+
+mods_root.mkdir(parents=True, exist_ok=True)
+stage = pathlib.Path(tempfile.mkdtemp(prefix=".stage-", dir=mods_root))
+tmp = None
+try:
+    if archive_path.suffix.lower() == ".rar":
+        extract_rar_to_stage(archive_path, stage)
+    else:
+        extract_zip_to_stage(archive_path, stage)
+
+    stage_res = stage.resolve()
+    files = []
+    for p in sorted(stage.rglob("*")):
+        if p.is_symlink():
+            raise ValueError(f"Refusing symlink in archive: {p.relative_to(stage)}")
+        if p.is_dir():
+            continue
+        if not p.resolve().is_relative_to(stage_res):
+            raise ValueError(f"Path escape in archive: {p}")
+        parts = clean_parts(p.relative_to(stage).as_posix())
+        if parts is None:
+            continue
+        files.append((p, parts))
+
+    if not files:
+        raise ValueError("Archive contains no mod files")
+
+    top_names = {parts[0] for _, parts in files}
+    all_nested = all(len(parts) > 1 for _, parts in files)
+    non_doc = [(p, parts) for p, parts in files if parts[-1].lower() not in IGNORED_DOCS]
+
+    # Single .bmod at archive root -> place directly into build/mods/<name>.bmod
+    if len(non_doc) == 1 and len(non_doc[0][1]) == 1 and non_doc[0][1][0].lower().endswith(".bmod"):
+        src_p, parts = non_doc[0]
+        mod_name = parts[0]
+        dst = mods_root / mod_name
+        shutil.copy2(src_p, dst)
+        print(mod_name)
+        raise SystemExit(0)
+
+    # Single top-level wrapper folder (not a game asset root like mapArt/images/bones) -> unwrap
+    if len(top_names) == 1 and all_nested:
+        sole = next(iter(top_names))
+        if sole.lower() not in GAME_DIRS:
+            mod_name = sole
+            rel_files = [(p, parts[1:]) for p, parts in files]
+        else:
+            mod_name = archive_path.stem
+            rel_files = files
+    else:
+        mod_name = archive_path.stem
+        rel_files = files
+
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix=".import-", dir=mods_root))
+    for src_p, parts in rel_files:
+        out_path = tmp.joinpath(*parts)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(src_p), str(out_path))
+
+    target = mods_root / mod_name
+    if target.exists() or target.is_symlink():
+        if target.is_dir() and not target.is_symlink():
+            shutil.rmtree(target)
+        else:
+            target.unlink()
+    tmp.rename(target)
+    tmp = None
+    print(mod_name)
+finally:
+    shutil.rmtree(stage, ignore_errors=True)
+    if tmp is not None:
+        shutil.rmtree(tmp, ignore_errors=True)
+"#;
+
+pub fn install_mod_archive(root: &Path, archive: &Path, python_cmd: &str) -> Result<String, String> {
+    if !archive.is_file() {
+        return Err(format!("Selected mod file does not exist: {}", archive.display()));
+    }
+    let mods_root = root.join("build/mods");
+    fs::create_dir_all(&mods_root).map_err(|e| format!("Failed to create build/mods: {e}"))?;
+
+    let ext = archive
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    match ext.as_str() {
+        "zip" | "rar" => {
+            let py = crate::runner::resolve_python(python_cmd);
+            let output = std::process::Command::new(&py)
+                .args(["-c", EXTRACT_MOD_ARCHIVE_PY])
+                .arg(archive)
+                .arg(&mods_root)
+                .env("PYTHONUTF8", "1")
+                .env("PYTHONIOENCODING", "utf-8")
+                .output()
+                .map_err(|e| format!("Failed to run Python ({py}) to extract archive: {e}"))?;
+            if !output.status.success() {
+                let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                return Err(if err.is_empty() {
+                    format!("Archive extraction failed (exit {:?})", output.status.code())
+                } else {
+                    err.lines().last().unwrap_or(&err).to_string()
+                });
+            }
+            let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            Ok(if name.is_empty() {
+                archive
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "mod".to_string())
+            } else {
+                name
+            })
+        }
+        "bmod" => {
+            let file_name = archive
+                .file_name()
+                .ok_or_else(|| "Invalid .bmod file name".to_string())?
+                .to_string_lossy()
+                .to_string();
+            let dst = mods_root.join(&file_name);
+            fs::copy(archive, &dst).map_err(|e| format!("Failed to copy .bmod: {e}"))?;
+            Ok(file_name)
+        }
+        "swf" => {
+            let file_name = archive
+                .file_name()
+                .ok_or_else(|| "Invalid .swf file name".to_string())?
+                .to_string_lossy()
+                .to_string();
+            let stem = archive
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "swf-mod".to_string());
+            let dir = mods_root.join(&stem);
+            fs::create_dir_all(&dir).map_err(|e| format!("Failed to create mod folder: {e}"))?;
+            fs::copy(archive, dir.join(&file_name))
+                .map_err(|e| format!("Failed to copy .swf: {e}"))?;
+            Ok(stem)
+        }
+        _ => Err(format!(
+            "Unsupported mod file '{}' (expected .zip, .rar, .bmod, or .swf)",
+            archive.display()
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -606,6 +1002,7 @@ mod tests {
             path: mod_src.clone(),
             enabled: false,
             file_count: 1,
+            summary: "1 files".to_string(),
         };
         set_mod_enabled(&base, &entry, true).expect("enable mod");
         assert!(base.join("build/mods-active/test-mod/marker.txt").is_file());
@@ -613,6 +1010,180 @@ mod tests {
         set_mod_enabled(&base, &entry, false).expect("disable mod");
         assert!(!base.join("build/mods-active/test-mod").exists());
         assert!(marker.is_file(), "source mod files must remain intact");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn scan_and_toggle_top_level_bmod_with_metadata() {
+        let base = std::env::temp_dir().join(format!(
+            "dopamine_bmod_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let mods_dir = base.join("build/mods");
+        fs::create_dir_all(&mods_dir).expect("create mods dir");
+
+        // Build minimal valid FWS .bmod containing tag 77 (Metadata JSON) + tag 0 (End).
+        let meta = br#"{"formatVersion":2,"name":"TestSpear","swfs":{"Bones_Roboengineer.swf":{"sprites":["a_SwooshSpAttackSidea","a_SwooshSpAttackSideb"]}},"files":{"5":"BG_DemonIsland.jpg"}}"#;
+        let mut body = vec![0u8, 0, 24, 1, 0]; // 1-byte RECT + 24fps + 1 frame
+        // Tag 77 (long header: (77 << 6) | 0x3F = 0x137F)
+        let tag_hdr: u16 = (77 << 6) | 0x3F;
+        body.extend_from_slice(&tag_hdr.to_le_bytes());
+        body.extend_from_slice(&(meta.len() as u32).to_le_bytes());
+        body.extend_from_slice(meta);
+        body.extend_from_slice(&0u16.to_le_bytes()); // End tag
+        let total_len = (8 + body.len()) as u32;
+        let mut swf = b"FWS\x0f".to_vec();
+        swf.extend_from_slice(&total_len.to_le_bytes());
+        swf.extend_from_slice(&body);
+
+        let bmod_path = mods_dir.join("TestSpear.bmod");
+        fs::write(&bmod_path, &swf).expect("write bmod");
+
+        let found = scan_mods(&base);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "TestSpear.bmod");
+        assert!(!found[0].enabled);
+        assert!(found[0].summary.contains("TestSpear"), "summary was: {}", found[0].summary);
+        assert!(found[0].summary.contains("2 symbols in 1 SWF"), "summary was: {}", found[0].summary);
+        assert!(found[0].summary.contains("1 files"), "summary was: {}", found[0].summary);
+
+        set_mod_enabled(&base, &found[0], true).expect("enable bmod");
+        assert!(base.join("build/mods-active/TestSpear.bmod").is_file());
+        let found_after = scan_mods(&base);
+        assert!(found_after[0].enabled);
+
+        set_mod_enabled(&base, &found_after[0], false).expect("disable bmod");
+        assert!(!base.join("build/mods-active/TestSpear.bmod").exists());
+        assert!(bmod_path.is_file(), "source .bmod must remain intact");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn install_mod_archive_extracts_zip_layouts_and_blocks_traversal() {
+        let base = std::env::temp_dir().join(format!(
+            "dopamine_mod_import_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).expect("create temp base");
+
+        let py = crate::runner::resolve_python(if cfg!(windows) { "python" } else { "python3" });
+        let make_zip = |zip_path: &Path, entries: &[(&str, &[u8])]| {
+            let mut script = String::from("import sys, zipfile\nwith zipfile.ZipFile(sys.argv[1], 'w') as z:\n");
+            for (name, data) in entries {
+                let hex: String = data.iter().map(|b| format!("{b:02x}")).collect();
+                script.push_str(&format!("    z.writestr({name:?}, bytes.fromhex('{hex}'))\n"));
+            }
+            let st = std::process::Command::new(&py)
+                .args(["-c", &script])
+                .arg(zip_path)
+                .status()
+                .expect("run python zipfile builder");
+            assert!(st.success(), "failed building test zip");
+        };
+
+        // 1. Single wrapper folder + __MACOSX noise -> unwrapped cleanly into build/mods/<Wrapper>/
+        let z1 = base.join("wrapped.zip");
+        make_zip(
+            &z1,
+            &[
+                ("SakuraMap/mapArt/Backgrounds/BG_DemonIsland.jpg", b"jpg-data"),
+                ("__MACOSX/SakuraMap/._BG_DemonIsland.jpg", b"junk"),
+            ],
+        );
+        let n1 = install_mod_archive(&base, &z1, &py).expect("install wrapped zip");
+        assert_eq!(n1, "SakuraMap");
+        assert!(base.join("build/mods/SakuraMap/mapArt/Backgrounds/BG_DemonIsland.jpg").is_file());
+        assert!(!base.join("build/mods/SakuraMap/__MACOSX").exists());
+
+        // 2. Game asset folder directly at ZIP root -> kept under build/mods/<zip_stem>/mapArt/...
+        let z2 = base.join("FlatMapMod.zip");
+        make_zip(&z2, &[("mapArt/DemonIsland/Platform_Demon8.png", b"png-data")]);
+        let n2 = install_mod_archive(&base, &z2, &py).expect("install game-dir zip");
+        assert_eq!(n2, "FlatMapMod");
+        assert!(base.join("build/mods/FlatMapMod/mapArt/DemonIsland/Platform_Demon8.png").is_file());
+
+        // 2b. MapArt subfolder (Backgrounds/) directly at ZIP root -> not unwrapped as mod name
+        let z2b = base.join("DemonBGOnly.zip");
+        make_zip(&z2b, &[("Backgrounds/BG_DemonIsland.jpg", b"bg-data")]);
+        let n2b = install_mod_archive(&base, &z2b, &py).expect("install backgrounds-only zip");
+        assert_eq!(n2b, "DemonBGOnly");
+        assert!(base.join("build/mods/DemonBGOnly/Backgrounds/BG_DemonIsland.jpg").is_file());
+
+        // 3. Single .bmod at ZIP root -> placed directly in build/mods/RedSpear.bmod
+        let z3 = base.join("spear_pack.zip");
+        make_zip(&z3, &[("RedSpear.bmod", b"FWS\x0f\x08\x00\x00\x00"), ("Readme.txt", b"hi")]);
+        let n3 = install_mod_archive(&base, &z3, &py).expect("install bmod zip");
+        assert_eq!(n3, "RedSpear.bmod");
+        assert!(base.join("build/mods/RedSpear.bmod").is_file());
+
+        // 4. Zip Slip traversal entry -> rejected with nothing written outside
+        let z_bad = base.join("evil.zip");
+        make_zip(&z_bad, &[("../escaped.txt", b"pwned")]);
+        let err = install_mod_archive(&base, &z_bad, &py).expect_err("must reject traversal");
+        assert!(err.to_lowercase().contains("traversal"), "unexpected err: {err}");
+        assert!(!base.join("build/escaped.txt").exists());
+
+        // 5. Direct .swf copy -> build/mods/<stem>/<file>.swf
+        let direct_swf = base.join("SFX_1.swf");
+        fs::write(&direct_swf, b"FWS\x0f\x08\x00\x00\x00").expect("write swf");
+        let n5 = install_mod_archive(&base, &direct_swf, &py).expect("install direct swf");
+        assert_eq!(n5, "SFX_1");
+        assert!(base.join("build/mods/SFX_1/SFX_1.swf").is_file());
+
+        // 6. .rar archive extraction + traversal rejection (when a RAR tool is available on host)
+        let make_rar = |rar_path: &Path, name: &str, data: &[u8]| {
+            let hex: String = data.iter().map(|b| format!("{b:02x}")).collect();
+            let script = format!(
+                concat!(
+                    "import struct, sys, zlib\n",
+                    "name = {name:?}.encode('utf-8')\n",
+                    "data = bytes.fromhex('{hex}')\n",
+                    "out = bytearray(b'Rar!\\x1a\\x07\\x00')\n",
+                    "hdr = struct.pack('<BHHHI', 0x73, 0, 13, 0, 0)\n",
+                    "out += struct.pack('<H', zlib.crc32(hdr) & 0xFFFF) + hdr\n",
+                    "hsize = 7 + 25 + len(name)\n",
+                    "body = struct.pack('<BHHIIBIIBBHI', 0x74, 0x8000, hsize, len(data), len(data), 3, zlib.crc32(data) & 0xFFFFFFFF, 0, 20, 0x30, len(name), 0o100644) + name\n",
+                    "out += struct.pack('<H', zlib.crc32(body) & 0xFFFF) + body + data\n",
+                    "end = struct.pack('<BHH', 0x7b, 0x4000, 7)\n",
+                    "out += struct.pack('<H', zlib.crc32(end) & 0xFFFF) + end\n",
+                    "open(sys.argv[1], 'wb').write(out)\n",
+                ),
+                name = name,
+                hex = hex,
+            );
+            let st = std::process::Command::new(&py)
+                .args(["-c", &script])
+                .arg(rar_path)
+                .status()
+                .expect("run python rar4 builder");
+            assert!(st.success(), "failed building test rar");
+        };
+        let r1 = base.join("wrapped.rar");
+        make_rar(&r1, "RarSakura/mapArt/Backgrounds/BG_DemonIsland.jpg", b"rar-jpg");
+        match install_mod_archive(&base, &r1, &py) {
+            Ok(name) => {
+                assert_eq!(name, "RarSakura");
+                assert_eq!(
+                    fs::read(base.join("build/mods/RarSakura/mapArt/Backgrounds/BG_DemonIsland.jpg"))
+                        .expect("read extracted rar file"),
+                    b"rar-jpg"
+                );
+                let r_bad = base.join("evil.rar");
+                make_rar(&r_bad, "../escaped_rar.txt", b"pwned");
+                let err = install_mod_archive(&base, &r_bad, &py)
+                    .expect_err("must reject rar traversal");
+                assert!(err.to_lowercase().contains("traversal"), "unexpected rar err: {err}");
+                assert!(!base.join("build/escaped_rar.txt").exists());
+            }
+            Err(e) if e.contains("No RAR extractor found") => {
+                // Host has no unrar/7z/bsdtar installed; error message verified.
+            }
+            Err(e) => panic!("unexpected rar install error: {e}"),
+        }
 
         let _ = fs::remove_dir_all(&base);
     }
