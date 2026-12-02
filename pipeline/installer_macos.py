@@ -16,7 +16,6 @@ import struct
 import subprocess
 from pathlib import Path
 
-APP_VERSION = "0.5.0"
 BUNDLE_MAGIC = b"DBH1"
 STUDIO_BINARY_NAME = "dopamine-studio-macos"
 INSTALLER_BINARY_NAME = "DopamineBH-Setup-macos"
@@ -87,7 +86,10 @@ def workspace_version(root: Path) -> str:
         m = re.search(r'(?m)^version\s*=\s*"([^"]+)"', cargo_toml.read_text(encoding="utf-8"))
         if m:
             return m.group(1)
-    return APP_VERSION
+    return "0.0.0"
+
+
+APP_VERSION = workspace_version(Path(__file__).resolve().parent.parent)
 
 
 def default_dmg_name(machine: str | None = None) -> str:

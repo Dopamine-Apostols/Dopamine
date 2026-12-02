@@ -246,10 +246,10 @@ jobs:
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --title "DopamineBH Studio $TAG" --notes-file release-notes.md
             gh release upload "$TAG" release-assets/* --clobber
           else
             gh release create "$TAG" release-assets/* \
               --title "DopamineBH Studio $TAG" \
-              --notes-file release-notes.md
+              --notes-file release-notes.md \
+              --generate-notes
           fi

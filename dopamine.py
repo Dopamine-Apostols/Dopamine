@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -391,6 +392,60 @@ def cmd_updater(args: argparse.Namespace) -> int:
     return 0
 
 
+def _bump_workspace_version(cargo_toml: Path, version: str) -> None:
+    clean = version.lstrip("vV")
+    if not re.fullmatch(r"\d+\.\d+\.\d+", clean):
+        raise ValueError(f"Version must be X.Y.Z (got {version!r})")
+    text = cargo_toml.read_text(encoding="utf-8")
+    updated, n = re.subn(r'(?m)^(version\s*=\s*")[^"]+(")', rf"\g<1>{clean}\g<2>", text, count=1)
+    if n != 1:
+        raise ValueError(f"Could not find workspace version in {cargo_toml}")
+    cargo_toml.write_text(updated, encoding="utf-8")
+
+
+def cmd_release(args: argparse.Namespace) -> int:
+    def git(*gargs: str) -> str:
+        res = subprocess.run(["git", *gargs], cwd=ROOT, capture_output=True, text=True)
+        if res.returncode != 0:
+            raise RuntimeError(f"git {' '.join(gargs)} failed: {res.stderr.strip() or res.stdout.strip()}")
+        return res.stdout.strip()
+
+    try:
+        version = args.version.lstrip("vV")
+        if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+            raise ValueError(f"Version must be X.Y.Z (got {args.version!r})")
+        tag = f"v{version}"
+
+        branch = git("rev-parse", "--abbrev-ref", "HEAD")
+        if branch != "main":
+            raise RuntimeError(f"Release must run on 'main' (currently on '{branch}').")
+        if git("status", "--porcelain"):
+            raise RuntimeError("Working tree is dirty. Commit or stash changes first.")
+
+        git("fetch", "origin", "main", "--tags")
+        if git("rev-parse", "HEAD") != git("rev-parse", "origin/main"):
+            raise RuntimeError("Local 'main' is not in sync with 'origin/main'. Pull or push first.")
+        if subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}"], cwd=ROOT).returncode == 0:
+            raise RuntimeError(f"Tag '{tag}' already exists.")
+
+        cargo_toml = ROOT / "launcher" / "Cargo.toml"
+        _bump_workspace_version(cargo_toml, version)
+        if cmd_test(args) != 0:
+            subprocess.run(["git", "checkout", "--", "launcher/Cargo.toml", "launcher/Cargo.lock"], cwd=ROOT)
+            return 1
+
+        git("add", "launcher/Cargo.toml", "launcher/Cargo.lock")
+        if subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=ROOT).returncode != 0:
+            git("commit", "-m", f"chore: release {tag}")
+        git("tag", "-a", tag, "-m", f"Release {tag}")
+        git("push", "origin", "main", tag)
+        print(f"Released {tag}. GitHub Actions will build and publish the release.")
+        return 0
+    except Exception as e:
+        print(f"RELEASE FAILED: {e}", file=sys.stderr)
+        return 1
+
+
 def cmd_clean(args: argparse.Namespace) -> int:
     targets = [ROOT / "build" / "work", ROOT / "build" / "client"]
     if args.all:
@@ -492,6 +547,9 @@ def main(argv: list[str] | None = None) -> int:
         help="Output updater binary path (defaults to dist/<OS updater asset name>)",
     )
 
+    p_rel = sub.add_parser("release", help="Bump version, run tests, commit, tag vX.Y.Z, and push to trigger CI release")
+    p_rel.add_argument("version", help="Semver version to release (e.g. 0.5.0)")
+
     p_cln = sub.add_parser("clean", help="Remove local build work artifacts")
     p_cln.add_argument("--all", action="store_true")
 
@@ -508,6 +566,7 @@ def main(argv: list[str] | None = None) -> int:
         "launcher": cmd_launcher,
         "installer": cmd_installer,
         "updater": cmd_updater,
+        "release": cmd_release,
         "clean": cmd_clean,
     }
     return dispatch[args.cmd](args)

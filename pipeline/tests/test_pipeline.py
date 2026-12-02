@@ -1304,5 +1304,21 @@ class TestModRuntimeHooks(unittest.TestCase):
         self.assertIn("function setSpriteOverride(", swf_lib)
 
 
+class TestReleaseAutomation(unittest.TestCase):
+    def test_single_version_source_and_bump(self) -> None:
+        import dopamine  # type: ignore
+        from pipeline import installer_macos
+
+        self.assertEqual(installer_macos.APP_VERSION, installer_macos.workspace_version(ROOT))
+
+        with tempfile.TemporaryDirectory() as td:
+            cargo = Path(td) / "Cargo.toml"
+            cargo.write_text('[workspace.package]\nversion = "0.2.0"\nedition = "2021"\n', encoding="utf-8")
+            dopamine._bump_workspace_version(cargo, "v0.5.0")
+            self.assertIn('version = "0.5.0"', cargo.read_text(encoding="utf-8"))
+            with self.assertRaises(ValueError):
+                dopamine._bump_workspace_version(cargo, "not-a-version")
+
+
 if __name__ == "__main__":
     unittest.main()
