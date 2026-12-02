@@ -4,6 +4,7 @@ import bh.platform.Hooks;
 import bh.platform.InputDisplay;
 import bh.platform.ModSettings;
 import bh.platform.Platform;
+import bh.platform.RankedPreview;
 import flash.events.MouseEvent;
 import flash.net.SharedObject;
 
@@ -109,6 +110,9 @@ class DiscordPresenceMod {
         strings.set("UI_Dopamine_InputDisplaySize_Tooltip", "How big the input display is. A panel fades when a legend is behind it.");
         strings.set("UI_Dopamine_InputDisplayOthers", "Other Players' Inputs");
         strings.set("UI_Dopamine_InputDisplayOthers_Tooltip", "Also shows teammates' or everyone's inputs while Input Display is on.");
+        strings.set("UI_Dopamine_RankedPreview", "Ranked Loading Stats");
+        strings.set("UI_Dopamine_RankedPreview_Tooltip",
+            "Shows tier, Elo, peak, wins, losses, win rate, rank and Elo won or lost on the Ranked 1v1 and 2v2 loading screens. Opponent stats come from the official Brawlhalla v1 API.");
         for (i in 0...InputDisplay.POSITIONS.length) {
             strings.set("UI_Dopamine_IDPos_" + i, InputDisplay.POSITIONS[i]);
         }
@@ -184,6 +188,19 @@ class DiscordPresenceMod {
             },
             screen.OverButton,
             function(index:UInt):Void list.method_796(index, "UI_Dopamine_IDOthers_" + InputDisplay.others, 0.0),
+            "a_SocialHubBtnArrows",
+            false
+        );
+
+        // Options -> PREFERENCES: Ranked 1v1 loading-screen stats (on by default)
+        list.method_8036(
+            "UI_Dopamine_RankedPreview",
+            function(e:MouseEvent, index:UInt, change:Int):Void {
+                RankedPreview.enabled = !RankedPreview.enabled;
+                screen.UpdateTooltips(index);
+            },
+            screen.OverButton,
+            function(index:UInt):Void list.method_796(index, RankedPreview.enabled ? "UI_On" : "UI_Off", 0.0),
             "a_SocialHubBtnArrows",
             false
         );

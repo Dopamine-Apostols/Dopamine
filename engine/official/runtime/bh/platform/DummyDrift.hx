@@ -25,9 +25,20 @@ class DummyDrift {
     static var note:Null<Sprite> = null;
     static var noteUntil:Int = 0;
 
+    // True-combo tracking: DI only kicks in when the same move lands twice while the
+    // dummy is still stunned (it cannot dodge then); otherwise the bot keeps its own
+    // reactions (e.g. the training dodge) with no input override.
+    static var wasStunned = false;
+    static var lastHitStamp:Float = Math.NaN;
+    static var lastAttackStamp:Float = Math.NaN;
+    static var lastMove:Dynamic = null;
+    static var lastCast:Dynamic = null;
+    static var lastFinish:Float = Math.NaN;
+
     public static var lastRelease:String = "";
     public static var held:UInt = 0;
     public static var lastBits:UInt = 0;
+    public static var lastTrigger:String = "";
 
     public static var mode(get, set):UInt;
 
@@ -41,6 +52,7 @@ class DummyDrift {
         Hooks.matchStarted.add(function():Void {
             holding = false;
             held = 0;
+            resetCombo();
         });
     }
 
@@ -52,6 +64,7 @@ class DummyDrift {
     static function set_mode(v:UInt):UInt {
         var next:UInt = v % NAMES.length;
         ModSettings.setValue("dummyDrift", next);
+        resetCombo();
         Platform.log("dummy drift " + NAMES[next]);
         show("Dummy DI and drift: " + NAMES[next] + "  (Ctrl+F4)");
         return next;
@@ -90,6 +103,59 @@ class DummyDrift {
         };
     }
 
+    static function resetCombo():Void {
+        wasStunned = false;
+        lastHitStamp = Math.NaN;
+        lastAttackStamp = Math.NaN;
+        lastMove = null;
+        lastCast = null;
+        lastFinish = Math.NaN;
+    }
+
+    static function num(v:Dynamic):Float {
+        return v == null ? Math.NaN : port.runtime.As3.toFloat(v);
+    }
+
+    static function changed(a:Float, b:Float):Bool {
+        return !Math.isNaN(a) && (Math.isNaN(b) || a != b);
+    }
+
+    // Identity of the attacker's current move, rooted at its origin power so chained
+    // follow-up power stages of the same attack map to the same key.
+    static function moveOf(power:Dynamic):Dynamic {
+        if (power == null) return null;
+        var type:Dynamic = power.mPowerType;
+        if (type == null) return null;
+        var origin:Dynamic = type.mOriginPower;
+        return origin != null ? origin : type;
+    }
+
+    // Called every sample for the dummy. Returns true on the hit that makes a true
+    // combo of the same move twice in a row (the dummy was already stunned when hit).
+    static function sameMoveTrueCombo(attacker:Dynamic, dummy:Dynamic, stunned:Bool):Bool {
+        var trigger = false;
+        var hitStamp = num(dummy.mStunTimeStamp);
+        var attackStamp = attacker != null ? num(attacker.mTimeStampLastAttackHit) : Math.NaN;
+        if (stunned && (changed(hitStamp, lastHitStamp) || changed(attackStamp, lastAttackStamp))) {
+            var power:Dynamic = attacker != null ? attacker.mActivePower : null;
+            var move:Dynamic = moveOf(power);
+            var finish = attacker != null ? num(attacker.mLastTimeFinishedPower) : Math.NaN;
+            // A new cast of the move: different power instance, or a power finished in between.
+            var newCast = power != lastCast || changed(finish, lastFinish);
+            trigger = wasStunned && move != null && move == lastMove && newCast;
+            if (trigger) {
+                lastTrigger = "same move true combo @" + Std.int(hitStamp);
+            }
+            lastMove = move;
+            lastCast = power;
+            lastFinish = finish;
+        }
+        if (!Math.isNaN(hitStamp)) lastHitStamp = hitStamp;
+        if (!Math.isNaN(attackStamp)) lastAttackStamp = attackStamp;
+        wasStunned = stunned;
+        return trigger;
+    }
+
     static function onSampling(state:Dynamic, time:UInt):Bool {
         var m = mode;
         if (m == 0 && !holding) return false;
@@ -102,9 +168,12 @@ class DummyDrift {
         var dummy:Dynamic = port.runtime.As3.index(players, 1);
         if (dummy == null || dummy.mPlayerInput != state) return false;
 
-        if (m != 0 && port.runtime.As3.toBool(dummy.mbStunned())) {
+        var attacker:Dynamic = port.runtime.As3.index(players, 0);
+        var stunned = port.runtime.As3.toBool(dummy.mbStunned());
+        var combo = m != 0 && sameMoveTrueCombo(attacker, dummy, stunned);
+
+        if (m != 0 && stunned && (holding || combo)) {
             if (!holding) {
-                var attacker:Dynamic = port.runtime.As3.index(players, 0);
                 holding = true;
                 bits = lastBits = bitsFor(m, port.runtime.As3.toFloat(attacker.get_mPhysPosX()), port.runtime.As3.toFloat(dummy.get_mPhysPosX()));
                 held++;

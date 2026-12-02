@@ -78,6 +78,15 @@ python3 dopamine.py test
 
 ---
 
+## Ranked 1v1 & 2v2 Loading Stats
+
+When a Ranked 1v1 or Ranked 2v2 match loads, DopamineBH shows ranked stats without touching the vanilla legend cards (vertical player + legend panels beside the cards in 1v1; compact team bars above each team's pair of cards in 2v2): tier, current and peak Elo, wins, losses, win rate, games, rank, and the Elo won or lost. Toggle it in **Options → Preferences → Ranked Loading Stats**.
+
+- Local player/team records come directly from the game's ranked info; opponent records are fetched from the keyless official Brawlhalla v1 API (`/v1/player/stats?mode=ranked_1v1` and `/v1/player/teams`) with an in-memory client cache — no API key or backend required.
+- The Elo at stake follows Brawlhalla's Elo update: K = 32 up to 2400 Elo, 10 above, ×3 during placement matches, rounded, never below 200.
+
+---
+
 ## Updating
 
 ### Via DopamineBH Studio
