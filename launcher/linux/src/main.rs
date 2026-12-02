@@ -4,7 +4,8 @@ use dopamine_launcher_core::{
     DopamineConfig, PlatformLauncher,
 };
 use eframe::egui::{self, Color32};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 pub struct LinuxLauncher {
     has_gamemode: bool,
@@ -192,6 +193,78 @@ impl PlatformLauncher for LinuxLauncher {
                 if cfg.linux.gamemode { "ON" } else { "OFF" }.to_string(),
             ),
         ]
+    }
+
+    fn open_folder(&self, path: &Path) -> Result<(), String> {
+        Command::new("xdg-open")
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Failed to launch xdg-open: {e}"))
+    }
+
+    fn mod_archive_picker(&self) -> fn() -> Result<Option<PathBuf>, String> {
+        pick_mod_archive_linux
+    }
+}
+
+fn pick_mod_archive_linux() -> Result<Option<PathBuf>, String> {
+    let prefer_kde = std::env::var("XDG_CURRENT_DESKTOP")
+        .map(|v| v.to_ascii_lowercase().contains("kde"))
+        .unwrap_or(false);
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    let has_kdialog = binary_in_path("kdialog");
+    let has_zenity = binary_in_path("zenity");
+
+    let output = if prefer_kde && has_kdialog {
+        Command::new("kdialog")
+            .args([
+                "--getopenfilename",
+                &home,
+                "*.zip *.rar *.bmod *.swf|Brawlhalla Mods (*.zip, *.rar, *.bmod, *.swf)",
+                "--title",
+                "Add Brawlhalla Mod",
+            ])
+            .output()
+            .map_err(|e| format!("Failed to launch kdialog: {e}"))?
+    } else if has_zenity {
+        Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--title=Add Brawlhalla Mod",
+                "--file-filter=Brawlhalla Mods (*.zip, *.rar, *.bmod, *.swf) | *.zip *.rar *.bmod *.swf",
+                "--file-filter=All files | *",
+            ])
+            .output()
+            .map_err(|e| format!("Failed to launch zenity: {e}"))?
+    } else if has_kdialog {
+        Command::new("kdialog")
+            .args([
+                "--getopenfilename",
+                &home,
+                "*.zip *.rar *.bmod *.swf|Brawlhalla Mods (*.zip, *.rar, *.bmod, *.swf)",
+                "--title",
+                "Add Brawlhalla Mod",
+            ])
+            .output()
+            .map_err(|e| format!("Failed to launch kdialog: {e}"))?
+    } else {
+        return Err(
+            "No file dialog tool found (install zenity or kdialog), or use Open Mod Folder.".to_string(),
+        );
+    };
+
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let chosen = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if chosen.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(PathBuf::from(chosen)))
     }
 }
 

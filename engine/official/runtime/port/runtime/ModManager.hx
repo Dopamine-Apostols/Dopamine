@@ -57,6 +57,7 @@ class ModManager {
 
     static var fileByRel:Map<String, FileOverride> = new Map();
     static var fileByBasename:Map<String, FileOverride> = new Map();
+    static var looseArtByBasename:Map<String, FileOverride> = new Map();
     static var fallbackSwfByRel:Map<String, FileOverride> = new Map();
     static var swfOverlays:Map<String, Array<SwfOverlayEntry>> = new Map();
     static var audioByBasename:Map<String, {name:String, ov:FileOverride}> = new Map();
@@ -122,6 +123,7 @@ class ModManager {
         loadedMods = [];
         fileByRel = new Map();
         fileByBasename = new Map();
+        looseArtByBasename = new Map();
         fallbackSwfByRel = new Map();
         swfOverlays = new Map();
         audioByBasename = new Map();
@@ -194,9 +196,13 @@ class ModManager {
                     });
                     fallbackSwfByRel.set(relLower, Disk(full, modName));
                 } else {
-                    registerFileByRel(relLower, Disk(full, modName));
+                    var ov = Disk(full, modName);
+                    registerFileByRel(relLower, ov);
+                    if (isImageExt(baseLower) && !StringTools.startsWith(relLower, "mapart/") && !StringTools.startsWith(relLower, "images/")) {
+                        registerLooseArt(baseLower, ov);
+                    }
                     if (StringTools.endsWith(baseLower, ".bnk") || StringTools.endsWith(baseLower, ".wem")) {
-                        registerAudio(item, Disk(full, modName));
+                        registerAudio(item, ov);
                     }
                 }
             }
@@ -351,9 +357,13 @@ class ModManager {
                     });
                     fallbackSwfByRel.set(relLower, Memory(data, modLabel));
                 } else {
-                    registerFileByRel(relLower, Memory(data, modLabel));
+                    var ov = Memory(data, modLabel);
+                    registerFileByRel(relLower, ov);
+                    if (isImageExt(baseLower) && !StringTools.startsWith(relLower, "mapart/") && !StringTools.startsWith(relLower, "images/")) {
+                        registerLooseArt(baseLower, ov);
+                    }
                     if (StringTools.endsWith(baseLower, ".bnk") || StringTools.endsWith(baseLower, ".wem")) {
-                        registerAudio(basename(rel), Memory(data, modLabel));
+                        registerAudio(basename(rel), ov);
                     }
                 }
                 count++;
@@ -378,6 +388,18 @@ class ModManager {
             say("mods: file conflict on " + relLower + " (" + overrideModName(prev) + " overridden by " + overrideModName(ov) + ")");
         }
         fileByRel.set(relLower, ov);
+    }
+
+    static function isImageExt(lower:String):Bool {
+        return StringTools.endsWith(lower, ".png") || StringTools.endsWith(lower, ".jpg") || StringTools.endsWith(lower, ".jpeg");
+    }
+
+    static function registerLooseArt(baseLower:String, ov:FileOverride):Void {
+        var prev = looseArtByBasename.get(baseLower);
+        if (prev != null && overrideModName(prev) != overrideModName(ov)) {
+            say("mods: loose art conflict on " + baseLower + " (" + overrideModName(prev) + " overridden by " + overrideModName(ov) + ")");
+        }
+        looseArtByBasename.set(baseLower, ov);
     }
 
     static function registerFileByBasename(baseLower:String, ov:FileOverride):Void {
@@ -413,9 +435,16 @@ class ModManager {
         var relLower = rel.toLowerCase();
         if (relLower == "brawlhallaair.swf") return null;
         var hit = fileByRel.get(relLower);
+        var isArtPath = StringTools.startsWith(relLower, "mapart/") || StringTools.startsWith(relLower, "images/");
+        if (hit == null && isArtPath) {
+            hit = fileByRel.get(relLower.substr(7));
+        }
         if (hit == null) {
             var baseLower = basename(relLower);
             hit = fileByBasename.get(baseLower);
+            if (hit == null && isArtPath) {
+                hit = looseArtByBasename.get(baseLower);
+            }
         }
         if (hit == null && StringTools.endsWith(relLower, ".swf")) {
             #if sys
