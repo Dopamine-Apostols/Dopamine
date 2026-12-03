@@ -186,6 +186,7 @@ class OnlineTrainingPanel {
                 var lv = allMaps[i];
                 makeBtn(box, lv.name, 16 + col * (colW + 12), y + row * 34, colW, 28, BTN_COLOR, function() {
                     NcTrainLink.pickMap(lv.id);
+                    close();
                 });
             }
         } else {

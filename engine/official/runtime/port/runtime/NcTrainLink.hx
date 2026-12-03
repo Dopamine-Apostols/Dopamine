@@ -432,6 +432,7 @@ class NcTrainLink {
         state = "leaving";
         leftAt = now();
         outAt = -1.0;
+        P2PSession.stop();
         TrainingSync.reset();
         PeerTraining.leaveMatch();
     }

@@ -33,7 +33,10 @@ class PeerTraining {
         var c = OnlineTraining.core();
         if (c == null) return false;
         var gs:UInt = port.runtime.As3.toUInt(c.gameState);
-        return gs == Platform.MATCH_RUNNING || gs == 3;
+        var ms:UInt = port.runtime.As3.toUInt(c.mGameState);
+        if (ms == 8) return false;
+        var hasEnts = c.mEntities != null && port.runtime.As3.toInt(c.mEntities.length) > 0;
+        return (gs == Platform.MATCH_RUNNING || gs == 3) && hasEnts;
     }
 
     public static function notReady():Null<String> {
@@ -48,17 +51,39 @@ class PeerTraining {
         return null;
     }
 
+    static function defaultLevel():Dynamic {
+        for (name in ["SmallBrawlhaven", "BrawlhavenSmall"]) {
+            var lv:Dynamic = try LevelType.GetLevelByName(name) catch (_:Dynamic) null;
+            if (lv != null) return lv;
+        }
+        try {
+            var list:Dynamic = LevelType.gLevelList;
+            if (list != null) {
+                var len = port.runtime.As3.toInt(list.length);
+                for (i in 0...len) {
+                    var lv:Dynamic = port.runtime.As3.index(list, i);
+                    if (lv == null) continue;
+                    var disp:String = port.runtime.As3.coerceString(lv.mDisplayName);
+                    if (disp != null && disp.toLowerCase() == "small brawlhaven") return lv;
+                }
+                for (i in 0...len) {
+                    var lv:Dynamic = port.runtime.As3.index(list, i);
+                    if (lv == null) continue;
+                    var raw:String = port.runtime.As3.coerceString(lv.mLevelName);
+                    if (raw != null && raw.toLowerCase().indexOf("small") >= 0 && raw.toLowerCase().indexOf("brawlhaven") >= 0) return lv;
+                }
+            }
+        } catch (_:Dynamic) {}
+        return LevelType.GetLevelByName("Brawlhaven");
+    }
+
     public static function levelId():Int {
         var c = OnlineTraining.core();
-        if (c != null && c.var_14909 != null && c.var_14909.mLevelType != null) {
+        if (inMatch() && c != null && c.var_14909 != null && c.var_14909.mLevelType != null) {
             var id = port.runtime.As3.toInt(c.var_14909.mLevelType.mLevelID);
             if (id > 0) return id;
         }
-        if (c != null && c.mCustomGameData != null && c.mCustomGameData.mTargetLevelType != null) {
-            var id = port.runtime.As3.toInt(c.mCustomGameData.mTargetLevelType.mLevelID);
-            if (id > 0) return id;
-        }
-        var def:Dynamic = LevelType.GetLevelByName("Brawlhaven");
+        var def:Dynamic = defaultLevel();
         return def != null ? port.runtime.As3.toInt(def.mLevelID) : 1;
     }
 
@@ -208,7 +233,7 @@ class PeerTraining {
         if (c == null || c.mCustomGameData == null) return false;
         var lv:Dynamic = null;
         try lv = port.runtime.As3.index(LevelType.gLevelById, level) catch (_:Dynamic) {}
-        if (lv == null) lv = LevelType.GetLevelByName("Brawlhaven");
+        if (lv == null) lv = defaultLevel();
         if (lv == null) return false;
 
         c.mCustomGameData.mTargetLevelType = lv;
@@ -239,7 +264,19 @@ class PeerTraining {
         var c = OnlineTraining.core();
         if (c == null) return;
         try {
-            if (inMatch()) c.EndMatch(true);
+            if (port.runtime.As3.toBool(c.mbGameSteppingPaused)) {
+                c.method_6327(false);
+            }
+            var ms:UInt = port.runtime.As3.toUInt(c.mGameState);
+            if ((ms & (32 | 2048)) != 0) {
+                c.EndStatePause();
+            }
+            if (OnlineTraining.isTraining(c)) {
+                c.method_204();
+            } else if (inMatch()) {
+                c.EndMatch(true);
+                c.mGameState = port.runtime.As3.toUInt(8);
+            }
         } catch (e:Dynamic) {
             Platform.log("peer training leave: " + Std.string(e));
         }
