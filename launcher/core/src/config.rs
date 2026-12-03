@@ -82,6 +82,8 @@ pub struct DopamineConfig {
     pub perf_overlay: String,
     #[serde(default = "default_perf_overlay_pos")]
     pub perf_overlay_pos: String,
+    #[serde(default)]
+    pub online_mode: String,
     pub offline_mode: bool,
     pub extra_args: Vec<String>,
     #[serde(default)]
@@ -108,6 +110,7 @@ impl DopamineConfig {
             audio_mode: default_audio_mode.to_string(),
             perf_overlay: default_perf_overlay(),
             perf_overlay_pos: default_perf_overlay_pos(),
+            online_mode: "official".to_string(),
             offline_mode: false,
             extra_args: Vec::new(),
             linux: LinuxConfig::default(),
@@ -129,6 +132,33 @@ impl DopamineConfig {
         if !audio_modes.iter().any(|(id, _)| *id == self.audio_mode) {
             self.audio_mode = default_audio_mode.to_string();
         }
+        let normalized = self.effective_online_mode().to_string();
+        self.set_online_mode(&normalized);
+    }
+
+    pub fn effective_online_mode(&self) -> &'static str {
+        match self.online_mode.as_str() {
+            "official" => "official",
+            "p2p" => "p2p",
+            "offline" => "offline",
+            _ => {
+                if self.offline_mode {
+                    "offline"
+                } else {
+                    "official"
+                }
+            }
+        }
+    }
+
+    pub fn set_online_mode(&mut self, mode: &str) {
+        let normalized = match mode {
+            "p2p" => "p2p",
+            "offline" => "offline",
+            _ => "official",
+        };
+        self.online_mode = normalized.to_string();
+        self.offline_mode = normalized == "offline";
     }
 }
 
@@ -954,6 +984,19 @@ mod tests {
         assert_eq!(parsed.perf_overlay_pos, "top-left");
         assert_eq!(parsed.linux.sdl_video_driver, "auto");
         assert!(!parsed.linux.gamemode);
+        assert_eq!(parsed.effective_online_mode(), "official");
+
+        let legacy_off = legacy.replace("\"offlineMode\":false", "\"offlineMode\":true");
+        let parsed_off: DopamineConfig = serde_json::from_str(&legacy_off).expect("parse legacy offline");
+        assert_eq!(parsed_off.effective_online_mode(), "offline");
+
+        let mut p2p = parsed.clone();
+        p2p.set_online_mode("p2p");
+        assert_eq!(p2p.effective_online_mode(), "p2p");
+        assert!(!p2p.offline_mode);
+        let roundtrip: DopamineConfig =
+            serde_json::from_str(&serde_json::to_string(&p2p).unwrap()).unwrap();
+        assert_eq!(roundtrip.effective_online_mode(), "p2p");
         assert!(!parsed.macos.metal_hud);
         assert_eq!(parsed.windows.gc_thread_priority, "normal");
     }

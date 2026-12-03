@@ -25,9 +25,13 @@
 #endif
 
 #include <errno.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 
 #define DS_PATH       4096
 #define DS_UD_LEN     234
@@ -216,6 +220,177 @@ static int ds_offline_requested(void) {
     const char *b = getenv("DOPAMINE_OFFLINE");
     return (a && strcmp(a, "1") == 0) || (b && strcmp(b, "1") == 0);
 }
+
+static int ds_p2p_allowed(void) {
+    const char *p2p = getenv("DOPAMINE_STEAM_P2P");
+    if (p2p && strcmp(p2p, "1") == 0) return 1;
+    if (p2p && strcmp(p2p, "0") == 0) return 0;
+    return !ds_offline_requested();
+}
+
+/* ----------------------------------------------------- Steam P2P shared ABI */
+
+#pragma pack(push, 8)
+typedef struct {
+    int type;
+    int size;
+    union {
+        uint64_t steam_id;
+        char raw[128];
+    } u;
+} ds_p2p_identity;
+
+typedef struct ds_p2p_msg {
+    void *data;
+    int size;
+    uint32_t conn;
+    ds_p2p_identity peer;
+    int64_t conn_user_data;
+    int64_t received;
+    int64_t number;
+    void (*free_data)(struct ds_p2p_msg *);
+    void (*release)(struct ds_p2p_msg *);
+    int channel;
+    int flags;
+    int64_t user_data;
+    uint16_t lane;
+    uint16_t pad;
+} ds_p2p_msg;
+
+typedef struct {
+    uint64_t game_id;
+    uint32_t game_ip;
+    uint16_t game_port;
+    uint16_t query_port;
+    uint64_t lobby;
+} ds_p2p_friend_game;
+
+typedef struct {
+    ds_p2p_identity remote;
+    int64_t user_data;
+    uint32_t listen_socket;
+    uint8_t address[18];
+    uint16_t pad;
+    uint32_t pop_remote;
+    uint32_t pop_relay;
+    int state;
+    int end_reason;
+    char end_debug[128];
+    char description[128];
+    int flags;
+    uint32_t reserved[63];
+} ds_p2p_session_info;
+
+typedef struct {
+    int available;
+    int measuring_ping;
+    int network_config;
+    int any_relay;
+    char debug[256];
+} ds_p2p_relay_status;
+
+typedef struct {
+    int available;
+    char debug[256];
+} ds_p2p_auth_status;
+#pragma pack(pop)
+
+enum {
+    DS_P2P_ID_STEAM64 = 16,
+    DS_P2P_FRIENDS_IMMEDIATE = 4,
+    DS_P2P_SEND_UNRELIABLE_NO_DELAY = 5,
+    DS_P2P_SEND_RELIABLE = 8,
+    DS_P2P_SEND_AUTO_RESTART = 32,
+    DS_P2P_APP_ID = 291550,
+    DS_P2P_MAX_REQUESTS = 32,
+    DS_P2P_CB_SESSION_REQUEST = 1251,
+    DS_P2P_CFG_CALLBACK_SESSION_REQUEST = 204,
+    DS_P2P_CFG_SCOPE_GLOBAL = 1,
+    DS_P2P_CFG_TYPE_PTR = 5
+};
+
+static int g_p2p_state = 0; /* 0 = unopened, 1 = ready, <0 = error */
+static uint64_t g_p2p_requests[DS_P2P_MAX_REQUESTS];
+static int g_p2p_request_count = 0;
+#ifdef _WIN32
+static CRITICAL_SECTION g_p2p_lock;
+static int g_p2p_lock_inited = 0;
+static void ds_p2p_lock_init(void) {
+    if (!g_p2p_lock_inited) { InitializeCriticalSection(&g_p2p_lock); g_p2p_lock_inited = 1; }
+}
+static void ds_p2p_lock(void) { ds_p2p_lock_init(); EnterCriticalSection(&g_p2p_lock); }
+static void ds_p2p_unlock(void) { LeaveCriticalSection(&g_p2p_lock); }
+#else
+static pthread_mutex_t g_p2p_lock = PTHREAD_MUTEX_INITIALIZER;
+static void ds_p2p_lock_init(void) {}
+static void ds_p2p_lock(void) { pthread_mutex_lock(&g_p2p_lock); }
+static void ds_p2p_unlock(void) { pthread_mutex_unlock(&g_p2p_lock); }
+#endif
+
+static void ds_p2p_push_request_id(uint64_t sid) {
+    if (sid == 0) return;
+    ds_p2p_lock();
+    for (int i = 0; i < g_p2p_request_count; i++) {
+        if (g_p2p_requests[i] == sid) { ds_p2p_unlock(); return; }
+    }
+    if (g_p2p_request_count < DS_P2P_MAX_REQUESTS) {
+        g_p2p_requests[g_p2p_request_count++] = sid;
+    }
+    ds_p2p_unlock();
+}
+
+static void ds_p2p_on_request(void *info) {
+    if (!info) return;
+    const ds_p2p_identity *who = (const ds_p2p_identity *)info;
+    if (who->type != DS_P2P_ID_STEAM64) return;
+    ds_p2p_push_request_id(who->u.steam_id);
+}
+
+static uint64_t ds_p2p_parse_id(const char *s) {
+    if (!s || !*s) return 0;
+    return (uint64_t)strtoull(s, NULL, 10);
+}
+
+static int ds_p2p_make_identity(const char *s, ds_p2p_identity *out) {
+    uint64_t v = ds_p2p_parse_id(s);
+    if (v == 0) return 0;
+    memset(out, 0, sizeof *out);
+    out->type = DS_P2P_ID_STEAM64;
+    out->size = 8;
+    out->u.steam_id = v;
+    return 1;
+}
+
+typedef struct {
+    void *messages;
+    void *friends;
+    void *user;
+    void *net_utils;
+    void *steam_utils;
+    void *sockets;
+    int (*send_to)(void *, const ds_p2p_identity *, const void *, uint32_t, int, int);
+    int (*receive_on)(void *, int, ds_p2p_msg **, int);
+    void (*release_msg)(ds_p2p_msg *);
+    bool (*accept_session)(void *, const ds_p2p_identity *);
+    bool (*close_session)(void *, const ds_p2p_identity *);
+    int (*session_info)(void *, const ds_p2p_identity *, void *, void *);
+    int (*relay_status)(void *, ds_p2p_relay_status *);
+    int (*auth_status)(void *, ds_p2p_auth_status *);
+    void (*run_sockets_cb)(void *);
+    int (*friend_count)(void *, int);
+    uint64_t (*friend_by_index)(void *, int, int);
+    const char *(*friend_name)(void *, uint64_t);
+    bool (*friend_game)(void *, uint64_t, ds_p2p_friend_game *);
+    const char *(*persona_name)(void *);
+    uint64_t (*user_id)(void *);
+    int (*medium_avatar)(void *, uint64_t);
+    bool (*request_info)(void *, uint64_t, bool);
+    bool (*image_size)(void *, int, uint32_t *, uint32_t *);
+    bool (*image_rgba)(void *, int, uint8_t *, int);
+    int (*persona_state)(void *, uint64_t);
+} ds_p2p_api;
+
+static ds_p2p_api g_p2p;
 
 static int ds_copy(const char *s, char *out, size_t cap) {
     if (!out || cap == 0) return 0;
@@ -495,10 +670,16 @@ static void ds_persona_id(void) {
     }
 }
 
-int dopamine_steam_init(void) {
-    if (g_inited) return 1;
-    if (ds_offline_requested()) return 0;
-    if (!g_base[0] && !dopamine_steam_find_base(g_base, sizeof g_base)) {
+static int ds_win_init_session(int need_attestation) {
+    if (g_inited) {
+        if (need_attestation && g_userdata_len <= 0) {
+            if (!g_base[0] && !dopamine_steam_find_base(g_base, sizeof g_base)) return 0;
+            if (!ds_build_userdata()) return 0;
+        }
+        return 1;
+    }
+    if (need_attestation && ds_offline_requested()) return 0;
+    if (!g_base[0] && !dopamine_steam_find_base(g_base, sizeof g_base) && need_attestation) {
         fprintf(stderr,
                 "steam: no official Brawlhalla install found "
                 "(set DOPAMINE_BH_OFFICIAL_DIR)\n");
@@ -516,7 +697,7 @@ int dopamine_steam_init(void) {
     if (!hm) {
         fprintf(stderr, "steam: LoadLibraryA(%s) failed: Win32 error %lu\n",
                 lib, (unsigned long)GetLastError());
-        g_state = -1;
+        if (need_attestation) g_state = -1;
         return 0;
     }
     g_lib = (void *)hm;
@@ -533,7 +714,7 @@ int dopamine_steam_init(void) {
         if (!sym_) {                                                               \
             fprintf(stderr, "steam: missing symbol %s in %s\n", name, lib);        \
             dopamine_steam_shutdown();                                             \
-            g_state = -1;                                                          \
+            if (need_attestation) g_state = -1;                                    \
             return 0;                                                              \
         }                                                                          \
         memcpy(&g_win.field, &sym_, sizeof sym_);                                  \
@@ -568,7 +749,7 @@ int dopamine_steam_init(void) {
     if (!g_win.user || (!g_win.init_flat && !g_win.init_safe && !g_win.init_legacy)) {
         fprintf(stderr, "steam: missing required init/user symbols in %s\n", lib);
         dopamine_steam_shutdown();
-        g_state = -1;
+        if (need_attestation) g_state = -1;
         return 0;
     }
 
@@ -589,7 +770,7 @@ int dopamine_steam_init(void) {
     if (!init_ok) {
         fprintf(stderr, "steam: Steam API init failed (is Steam running and logged in?)\n");
         dopamine_steam_shutdown();
-        g_state = -1;
+        if (need_attestation) g_state = -1;
         return 0;
     }
 
@@ -606,11 +787,11 @@ int dopamine_steam_init(void) {
     if (!g_win.iuser || !g_win.iapps || !g_win.ifriends) {
         fprintf(stderr, "steam: failed to acquire Steam interfaces\n");
         dopamine_steam_shutdown();
-        g_state = -1;
+        if (need_attestation) g_state = -1;
         return 0;
     }
 
-    if (!ds_build_userdata()) {
+    if (need_attestation && !ds_build_userdata()) {
         dopamine_steam_shutdown();
         g_state = -1;
         return 0;
@@ -619,6 +800,77 @@ int dopamine_steam_init(void) {
     g_inited = 1;
     fprintf(stderr, "steam: base=%s appid=%s lib=%s manual_dispatch=%d\n",
             g_base, g_appid, lib, g_win.use_manual_dispatch);
+    return 1;
+}
+
+int dopamine_steam_init(void) {
+    return ds_win_init_session(1);
+}
+
+static int ds_p2p_bind_os(void) {
+    if (!ds_win_init_session(0) || !g_lib) return -1;
+    HMODULE hm = (HMODULE)g_lib;
+    typedef void *(*AccFn)(void);
+    typedef bool (*SetCbFn)(void *, void (*)(void *));
+    typedef void (*RelayFn)(void *);
+    typedef int (*InitAuthFn)(void *);
+
+    memset(&g_p2p, 0, sizeof g_p2p);
+    AccFn acc_msg = (AccFn)GetProcAddress(hm, "SteamAPI_SteamNetworkingMessages_SteamAPI_v002");
+    AccFn acc_nu = (AccFn)GetProcAddress(hm, "SteamAPI_SteamNetworkingUtils_SteamAPI_v004");
+    if (!acc_nu) acc_nu = (AccFn)GetProcAddress(hm, "SteamAPI_SteamNetworkingUtils_SteamAPI_v003");
+    AccFn acc_su = (AccFn)GetProcAddress(hm, "SteamAPI_SteamUtils_v010");
+    if (!acc_su) acc_su = (AccFn)GetProcAddress(hm, "SteamAPI_SteamUtils_v009");
+    AccFn acc_sock = (AccFn)GetProcAddress(hm, "SteamAPI_SteamNetworkingSockets_SteamAPI_v012");
+    if (!acc_sock) acc_sock = (AccFn)GetProcAddress(hm, "SteamAPI_SteamNetworkingSockets_SteamAPI_v009");
+
+    g_p2p.messages = acc_msg ? acc_msg() : NULL;
+    g_p2p.net_utils = acc_nu ? acc_nu() : NULL;
+    g_p2p.steam_utils = acc_su ? acc_su() : NULL;
+    g_p2p.sockets = acc_sock ? acc_sock() : NULL;
+    g_p2p.friends = g_win.ifriends;
+    g_p2p.user = g_win.iuser;
+
+#define DS_P2P_WSYM(field, name) do { \
+    void *s_ = (void *)GetProcAddress(hm, name); \
+    if (s_) memcpy(&g_p2p.field, &s_, sizeof s_); \
+} while (0)
+    DS_P2P_WSYM(send_to, "SteamAPI_ISteamNetworkingMessages_SendMessageToUser");
+    DS_P2P_WSYM(receive_on, "SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel");
+    DS_P2P_WSYM(release_msg, "SteamAPI_SteamNetworkingMessage_t_Release");
+    DS_P2P_WSYM(accept_session, "SteamAPI_ISteamNetworkingMessages_AcceptSessionWithUser");
+    DS_P2P_WSYM(close_session, "SteamAPI_ISteamNetworkingMessages_CloseSessionWithUser");
+    DS_P2P_WSYM(session_info, "SteamAPI_ISteamNetworkingMessages_GetSessionConnectionInfo");
+    DS_P2P_WSYM(relay_status, "SteamAPI_ISteamNetworkingUtils_GetRelayNetworkStatus");
+    DS_P2P_WSYM(auth_status, "SteamAPI_ISteamNetworkingSockets_GetAuthenticationStatus");
+    DS_P2P_WSYM(run_sockets_cb, "SteamAPI_ISteamNetworkingSockets_RunCallbacks");
+    DS_P2P_WSYM(friend_count, "SteamAPI_ISteamFriends_GetFriendCount");
+    DS_P2P_WSYM(friend_by_index, "SteamAPI_ISteamFriends_GetFriendByIndex");
+    DS_P2P_WSYM(friend_name, "SteamAPI_ISteamFriends_GetFriendPersonaName");
+    DS_P2P_WSYM(friend_game, "SteamAPI_ISteamFriends_GetFriendGamePlayed");
+    DS_P2P_WSYM(persona_name, "SteamAPI_ISteamFriends_GetPersonaName");
+    DS_P2P_WSYM(user_id, "SteamAPI_ISteamUser_GetSteamID");
+    DS_P2P_WSYM(medium_avatar, "SteamAPI_ISteamFriends_GetMediumFriendAvatar");
+    DS_P2P_WSYM(request_info, "SteamAPI_ISteamFriends_RequestUserInformation");
+    DS_P2P_WSYM(image_size, "SteamAPI_ISteamUtils_GetImageSize");
+    DS_P2P_WSYM(image_rgba, "SteamAPI_ISteamUtils_GetImageRGBA");
+    DS_P2P_WSYM(persona_state, "SteamAPI_ISteamFriends_GetFriendPersonaState");
+#undef DS_P2P_WSYM
+
+    if (!g_p2p.messages || !g_p2p.net_utils || !g_p2p.friends || !g_p2p.user ||
+        !g_p2p.send_to || !g_p2p.receive_on || !g_p2p.accept_session || !g_p2p.close_session ||
+        !g_p2p.session_info || !g_p2p.friend_count || !g_p2p.friend_by_index || !g_p2p.friend_name ||
+        !g_p2p.friend_game || !g_p2p.persona_name || !g_p2p.user_id || !g_p2p.persona_state) {
+        fprintf(stderr, "steam p2p (windows): missing SteamNetworkingMessages/Friends exports\n");
+        return -2;
+    }
+
+    SetCbFn set_cb = (SetCbFn)GetProcAddress(hm, "SteamAPI_ISteamNetworkingUtils_SetGlobalCallback_MessagesSessionRequest");
+    RelayFn init_relay = (RelayFn)GetProcAddress(hm, "SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess");
+    InitAuthFn init_auth = (InitAuthFn)GetProcAddress(hm, "SteamAPI_ISteamNetworkingSockets_InitAuthentication");
+    if (set_cb) set_cb(g_p2p.net_utils, ds_p2p_on_request);
+    if (g_p2p.sockets && init_auth) init_auth(g_p2p.sockets);
+    if (init_relay) init_relay(g_p2p.net_utils);
     return 1;
 }
 
@@ -645,6 +897,10 @@ int dopamine_steam_pump(void) {
         g_win.md_run_frame(g_win.pipe);
         ds_cb_msg cb;
         while (g_win.md_get_cb(g_win.pipe, &cb)) {
+            if (cb.m_iCallback == DS_P2P_CB_SESSION_REQUEST && cb.m_pubParam &&
+                cb.m_cubParam >= (int)sizeof(ds_p2p_identity)) {
+                ds_p2p_on_request(cb.m_pubParam);
+            }
             if (g_state == 1 && cb.m_iCallback == 703 && cb.m_pubParam && cb.m_cubParam >= 8) {
                 ds_call_t hcall = 0;
                 memcpy(&hcall, cb.m_pubParam, sizeof hcall);
@@ -727,6 +983,8 @@ void dopamine_steam_shutdown(void) {
     memset(&g_win, 0, sizeof g_win);
     g_lib = NULL;
     g_inited = 0;
+    g_p2p_state = 0;
+    memset(&g_p2p, 0, sizeof g_p2p);
     g_state = 0;
     g_event = 0;
     g_ticket_len = 0;
@@ -916,10 +1174,16 @@ static void ds_persona_id(void) {
     }
 }
 
-int dopamine_steam_init(void) {
-    if (g_inited) return 1;
-    if (ds_offline_requested()) return 0;
-    if (!g_base[0] && !dopamine_steam_find_base(g_base, sizeof g_base)) {
+static int ds_linux_init_session(int need_attestation) {
+    if (g_inited) {
+        if (need_attestation && g_userdata_len <= 0) {
+            if (!g_base[0] && !dopamine_steam_find_base(g_base, sizeof g_base)) return 0;
+            if (!ds_build_userdata()) return 0;
+        }
+        return 1;
+    }
+    if (need_attestation && ds_offline_requested()) return 0;
+    if (!g_base[0] && !dopamine_steam_find_base(g_base, sizeof g_base) && need_attestation) {
         fprintf(stderr,
                 "steam: no official Brawlhalla install found "
                 "(set DOPAMINE_BH_OFFICIAL_DIR)\n");
@@ -936,7 +1200,7 @@ int dopamine_steam_init(void) {
     g_lib = dlopen(lib, RTLD_NOW | RTLD_LOCAL);
     if (!g_lib) {
         fprintf(stderr, "steam: dlopen %s: %s\n", lib, dlerror());
-        g_state = -1;
+        if (need_attestation) g_state = -1;
         return 0;
     }
 
@@ -947,7 +1211,7 @@ int dopamine_steam_init(void) {
         if (!sym_) {                                                               \
             fprintf(stderr, "steam: missing symbol %s in %s\n", name, lib);        \
             dopamine_steam_shutdown();                                             \
-            g_state = -1;                                                          \
+            if (need_attestation) g_state = -1;                                    \
             return 0;                                                              \
         }                                                                          \
         memcpy(&g_sc.field, &sym_, sizeof sym_);                                   \
@@ -969,7 +1233,7 @@ int dopamine_steam_init(void) {
     if (!g_sc.client) {
         fprintf(stderr, "steam: CreateInterface(SteamClient) failed\n");
         dopamine_steam_shutdown();
-        g_state = -1;
+        if (need_attestation) g_state = -1;
         return 0;
     }
 
@@ -978,7 +1242,7 @@ int dopamine_steam_init(void) {
     if (!g_sc.pipe || !g_sc.huser) {
         fprintf(stderr, "steam: Steam client connection failed (is Steam running and logged in?)\n");
         dopamine_steam_shutdown();
-        g_state = -1;
+        if (need_attestation) g_state = -1;
         return 0;
     }
 
@@ -997,7 +1261,7 @@ int dopamine_steam_init(void) {
     if (!g_sc.iuser || !g_sc.ifriends || !g_sc.iapps) {
         fprintf(stderr, "steam: failed to acquire Steam interfaces\n");
         dopamine_steam_shutdown();
-        g_state = -1;
+        if (need_attestation) g_state = -1;
         return 0;
     }
 
@@ -1011,7 +1275,7 @@ int dopamine_steam_init(void) {
     memcpy(&g_sc.language, &av[4], sizeof g_sc.language);
     memcpy(&g_sc.get_owner, &av[20], sizeof g_sc.get_owner);
 
-    if (!ds_build_userdata()) {
+    if (need_attestation && !ds_build_userdata()) {
         dopamine_steam_shutdown();
         g_state = -1;
         return 0;
@@ -1019,6 +1283,91 @@ int dopamine_steam_init(void) {
     ds_persona_id();
     g_inited = 1;
     fprintf(stderr, "steam: base=%s appid=%s lib=%s\n", g_base, g_appid, lib);
+    return 1;
+}
+
+int dopamine_steam_init(void) {
+    return ds_linux_init_session(1);
+}
+
+static int ds_p2p_bind_os(void) {
+    if (!ds_linux_init_session(0) || !g_sc.client) return -1;
+    memset(&g_p2p, 0, sizeof g_p2p);
+
+    /* ISteamClient vtable slots (SteamClient021 / Steamworks SDK isteamclient.h):
+     *   [9]  GetISteamUtils(HSteamPipe, const char *)
+     *   [12] GetISteamGenericInterface(HSteamUser, HSteamPipe, const char *) */
+    void **cv = *(void ***)g_sc.client;
+    void *(*get_utils)(void *, ds_pipe_t, const char *);
+    void *(*get_generic)(void *, ds_user_t, ds_pipe_t, const char *);
+    memcpy(&get_utils, &cv[9], sizeof get_utils);
+    memcpy(&get_generic, &cv[12], sizeof get_generic);
+
+    g_p2p.messages = get_generic(g_sc.client, g_sc.huser, g_sc.pipe, "SteamNetworkingMessages002");
+    g_p2p.net_utils = get_generic(g_sc.client, g_sc.huser, g_sc.pipe, "SteamNetworkingUtils004");
+    if (!g_p2p.net_utils) g_p2p.net_utils = get_generic(g_sc.client, g_sc.huser, g_sc.pipe, "SteamNetworkingUtils003");
+    g_p2p.sockets = get_generic(g_sc.client, g_sc.huser, g_sc.pipe, "SteamNetworkingSockets012");
+    if (!g_p2p.sockets) g_p2p.sockets = get_generic(g_sc.client, g_sc.huser, g_sc.pipe, "SteamNetworkingSockets009");
+    g_p2p.steam_utils = get_utils(g_sc.client, g_sc.pipe, "SteamUtils010");
+    if (!g_p2p.steam_utils) g_p2p.steam_utils = get_utils(g_sc.client, g_sc.pipe, "SteamUtils009");
+    g_p2p.friends = g_sc.ifriends;
+    g_p2p.user = g_sc.iuser;
+
+    if (!g_p2p.messages || !g_p2p.net_utils || !g_p2p.friends || !g_p2p.user) {
+        fprintf(stderr, "steam p2p (linux): failed to acquire SteamNetworkingMessages002/Utils004\n");
+        return -2;
+    }
+
+    /* ISteamNetworkingMessages002 vtable slots (isteamnetworkingmessages.h) */
+    void **mv = *(void ***)g_p2p.messages;
+    memcpy(&g_p2p.send_to, &mv[0], sizeof g_p2p.send_to);
+    memcpy(&g_p2p.receive_on, &mv[1], sizeof g_p2p.receive_on);
+    memcpy(&g_p2p.accept_session, &mv[2], sizeof g_p2p.accept_session);
+    memcpy(&g_p2p.close_session, &mv[3], sizeof g_p2p.close_session);
+    memcpy(&g_p2p.session_info, &mv[5], sizeof g_p2p.session_info);
+
+    /* ISteamNetworkingUtils004 vtable slots (isteamnetworkingutils.h) */
+    void **nuv = *(void ***)g_p2p.net_utils;
+    bool (*check_ping)(void *, float);
+    bool (*set_cfg)(void *, int, int, intptr_t, int, const void *);
+    memcpy(&g_p2p.relay_status, &nuv[1], sizeof g_p2p.relay_status);
+    memcpy(&check_ping, &nuv[7], sizeof check_ping);
+    memcpy(&set_cfg, &nuv[16], sizeof set_cfg);
+
+    /* ISteamFriends017 vtable slots (isteamfriends.h) */
+    void **fv = *(void ***)g_p2p.friends;
+    memcpy(&g_p2p.persona_name, &fv[0], sizeof g_p2p.persona_name);
+    memcpy(&g_p2p.friend_count, &fv[3], sizeof g_p2p.friend_count);
+    memcpy(&g_p2p.friend_by_index, &fv[4], sizeof g_p2p.friend_by_index);
+    memcpy(&g_p2p.persona_state, &fv[6], sizeof g_p2p.persona_state);
+    memcpy(&g_p2p.friend_name, &fv[7], sizeof g_p2p.friend_name);
+    memcpy(&g_p2p.friend_game, &fv[8], sizeof g_p2p.friend_game);
+    memcpy(&g_p2p.medium_avatar, &fv[35], sizeof g_p2p.medium_avatar);
+    memcpy(&g_p2p.request_info, &fv[37], sizeof g_p2p.request_info);
+
+    /* ISteamUser vtable slot [2] = GetSteamID */
+    g_p2p.user_id = g_sc.get_steam_id;
+
+    /* ISteamUtils010 vtable slots [5]=GetImageSize, [6]=GetImageRGBA */
+    if (g_p2p.steam_utils) {
+        void **suv = *(void ***)g_p2p.steam_utils;
+        memcpy(&g_p2p.image_size, &suv[5], sizeof g_p2p.image_size);
+        memcpy(&g_p2p.image_rgba, &suv[6], sizeof g_p2p.image_rgba);
+    }
+
+    /* ISteamNetworkingSockets012 vtable slots [22]=InitAuthentication, [23]=GetAuthenticationStatus */
+    if (g_p2p.sockets) {
+        void **sv = *(void ***)g_p2p.sockets;
+        int (*init_auth)(void *);
+        memcpy(&init_auth, &sv[22], sizeof init_auth);
+        memcpy(&g_p2p.auth_status, &sv[23], sizeof g_p2p.auth_status);
+        if (init_auth) init_auth(g_p2p.sockets);
+    }
+
+    void (*req_cb)(void *) = ds_p2p_on_request;
+    set_cfg(g_p2p.net_utils, DS_P2P_CFG_CALLBACK_SESSION_REQUEST,
+            DS_P2P_CFG_SCOPE_GLOBAL, 0, DS_P2P_CFG_TYPE_PTR, &req_cb);
+    check_ping(g_p2p.net_utils, 1e10f); /* InitRelayNetworkAccess() */
     return 1;
 }
 
@@ -1043,6 +1392,10 @@ int dopamine_steam_pump(void) {
     int call_ok = 0;
     ds_cb_msg cb;
     while (g_sc.get_cb(g_sc.pipe, &cb)) {
+        if (cb.m_iCallback == DS_P2P_CB_SESSION_REQUEST && cb.m_pubParam &&
+            cb.m_cubParam >= (int)sizeof(ds_p2p_identity)) {
+            ds_p2p_on_request(cb.m_pubParam);
+        }
         if (g_state == 1 && cb.m_iCallback == 703 && cb.m_pubParam && cb.m_cubParam >= 8) {
             ds_call_t hcall = 0;
             memcpy(&hcall, cb.m_pubParam, sizeof hcall);
@@ -1112,6 +1465,8 @@ void dopamine_steam_shutdown(void) {
     memset(&g_sc, 0, sizeof g_sc);
     g_lib = NULL;
     g_inited = 0;
+    g_p2p_state = 0;
+    memset(&g_p2p, 0, sizeof g_p2p);
     g_state = 0;
     g_event = 0;
     g_ticket_len = 0;
@@ -1232,10 +1587,16 @@ static void ds_persona_id(void) {
     ds_compute_persona_id(g_api.get_owner(g_api.apps()));
 }
 
-int dopamine_steam_init(void) {
-    if (g_inited) return 1;
-    if (ds_offline_requested()) return 0;
-    if (!g_base[0] && !dopamine_steam_find_base(g_base, sizeof g_base)) {
+static int ds_mac_init_session(int need_attestation) {
+    if (g_inited) {
+        if (need_attestation && g_userdata_len <= 0) {
+            if (!g_base[0] && !dopamine_steam_find_base(g_base, sizeof g_base)) return 0;
+            if (!ds_build_userdata()) return 0;
+        }
+        return 1;
+    }
+    if (need_attestation && ds_offline_requested()) return 0;
+    if (!g_base[0] && !dopamine_steam_find_base(g_base, sizeof g_base) && need_attestation) {
         fprintf(stderr,
                 "steam: no official Brawlhalla.app/Contents found "
                 "(set DOPAMINE_BH_OFFICIAL_DIR)\n");
@@ -1247,7 +1608,7 @@ int dopamine_steam_init(void) {
     g_lib = dlopen(lib, RTLD_NOW | RTLD_LOCAL);
     if (!g_lib) {
         fprintf(stderr, "steam: dlopen %s: %s\n", lib, dlerror());
-        g_state = -1;
+        if (need_attestation) g_state = -1;
         return 0;
     }
 #define DS_SYM(field, name)                                                        \
@@ -1255,7 +1616,7 @@ int dopamine_steam_init(void) {
         *(void **)(&g_api.field) = dlsym(g_lib, name);                             \
         if (!g_api.field) {                                                        \
             fprintf(stderr, "steam: missing symbol %s\n", name);                   \
-            g_state = -1;                                                          \
+            if (need_attestation) g_state = -1;                                    \
             return 0;                                                              \
         }                                                                          \
     } while (0)
@@ -1273,11 +1634,81 @@ int dopamine_steam_init(void) {
     DS_SYM(language, "SteamAPI_ISteamApps_GetCurrentGameLanguage");
 #undef DS_SYM
 
-    if (!ds_appid_init()) { g_state = -1; return 0; }
-    if (!ds_build_userdata()) { g_state = -1; return 0; }
+    if (!ds_appid_init()) { if (need_attestation) g_state = -1; return 0; }
+    if (need_attestation && !ds_build_userdata()) { g_state = -1; return 0; }
     ds_persona_id();
     g_inited = 1;
     fprintf(stderr, "steam: base=%s appid=%s\n", g_base, g_appid);
+    return 1;
+}
+
+int dopamine_steam_init(void) {
+    return ds_mac_init_session(1);
+}
+
+static int ds_p2p_bind_os(void) {
+    if (!ds_mac_init_session(0) || !g_lib) return -1;
+    typedef void *(*AccFn)(void);
+    typedef bool (*SetCbFn)(void *, void (*)(void *));
+    typedef void (*RelayFn)(void *);
+    typedef int (*InitAuthFn)(void *);
+
+    memset(&g_p2p, 0, sizeof g_p2p);
+    AccFn acc_msg = (AccFn)dlsym(g_lib, "SteamAPI_SteamNetworkingMessages_SteamAPI_v002");
+    AccFn acc_nu = (AccFn)dlsym(g_lib, "SteamAPI_SteamNetworkingUtils_SteamAPI_v004");
+    if (!acc_nu) acc_nu = (AccFn)dlsym(g_lib, "SteamAPI_SteamNetworkingUtils_SteamAPI_v003");
+    AccFn acc_su = (AccFn)dlsym(g_lib, "SteamAPI_SteamUtils_v010");
+    if (!acc_su) acc_su = (AccFn)dlsym(g_lib, "SteamAPI_SteamUtils_v009");
+    AccFn acc_sock = (AccFn)dlsym(g_lib, "SteamAPI_SteamNetworkingSockets_SteamAPI_v012");
+    if (!acc_sock) acc_sock = (AccFn)dlsym(g_lib, "SteamAPI_SteamNetworkingSockets_SteamAPI_v009");
+
+    g_p2p.messages = acc_msg ? acc_msg() : NULL;
+    g_p2p.net_utils = acc_nu ? acc_nu() : NULL;
+    g_p2p.steam_utils = acc_su ? acc_su() : NULL;
+    g_p2p.sockets = acc_sock ? acc_sock() : NULL;
+    g_p2p.friends = g_api.friends ? g_api.friends() : NULL;
+    g_p2p.user = g_api.user ? g_api.user() : NULL;
+
+#define DS_P2P_MSYM(field, name) do { \
+    void *s_ = dlsym(g_lib, name); \
+    if (s_) memcpy(&g_p2p.field, &s_, sizeof s_); \
+} while (0)
+    DS_P2P_MSYM(send_to, "SteamAPI_ISteamNetworkingMessages_SendMessageToUser");
+    DS_P2P_MSYM(receive_on, "SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel");
+    DS_P2P_MSYM(release_msg, "SteamAPI_SteamNetworkingMessage_t_Release");
+    DS_P2P_MSYM(accept_session, "SteamAPI_ISteamNetworkingMessages_AcceptSessionWithUser");
+    DS_P2P_MSYM(close_session, "SteamAPI_ISteamNetworkingMessages_CloseSessionWithUser");
+    DS_P2P_MSYM(session_info, "SteamAPI_ISteamNetworkingMessages_GetSessionConnectionInfo");
+    DS_P2P_MSYM(relay_status, "SteamAPI_ISteamNetworkingUtils_GetRelayNetworkStatus");
+    DS_P2P_MSYM(auth_status, "SteamAPI_ISteamNetworkingSockets_GetAuthenticationStatus");
+    DS_P2P_MSYM(run_sockets_cb, "SteamAPI_ISteamNetworkingSockets_RunCallbacks");
+    DS_P2P_MSYM(friend_count, "SteamAPI_ISteamFriends_GetFriendCount");
+    DS_P2P_MSYM(friend_by_index, "SteamAPI_ISteamFriends_GetFriendByIndex");
+    DS_P2P_MSYM(friend_name, "SteamAPI_ISteamFriends_GetFriendPersonaName");
+    DS_P2P_MSYM(friend_game, "SteamAPI_ISteamFriends_GetFriendGamePlayed");
+    DS_P2P_MSYM(persona_name, "SteamAPI_ISteamFriends_GetPersonaName");
+    DS_P2P_MSYM(user_id, "SteamAPI_ISteamUser_GetSteamID");
+    DS_P2P_MSYM(medium_avatar, "SteamAPI_ISteamFriends_GetMediumFriendAvatar");
+    DS_P2P_MSYM(request_info, "SteamAPI_ISteamFriends_RequestUserInformation");
+    DS_P2P_MSYM(image_size, "SteamAPI_ISteamUtils_GetImageSize");
+    DS_P2P_MSYM(image_rgba, "SteamAPI_ISteamUtils_GetImageRGBA");
+    DS_P2P_MSYM(persona_state, "SteamAPI_ISteamFriends_GetFriendPersonaState");
+#undef DS_P2P_MSYM
+
+    if (!g_p2p.messages || !g_p2p.net_utils || !g_p2p.friends || !g_p2p.user ||
+        !g_p2p.send_to || !g_p2p.receive_on || !g_p2p.accept_session || !g_p2p.close_session ||
+        !g_p2p.session_info || !g_p2p.friend_count || !g_p2p.friend_by_index || !g_p2p.friend_name ||
+        !g_p2p.friend_game || !g_p2p.persona_name || !g_p2p.user_id || !g_p2p.persona_state) {
+        fprintf(stderr, "steam p2p (macos): missing SteamNetworkingMessages/Friends exports in libsteam_api.dylib\n");
+        return -2;
+    }
+
+    SetCbFn set_cb = (SetCbFn)dlsym(g_lib, "SteamAPI_ISteamNetworkingUtils_SetGlobalCallback_MessagesSessionRequest");
+    RelayFn init_relay = (RelayFn)dlsym(g_lib, "SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess");
+    InitAuthFn init_auth = (InitAuthFn)dlsym(g_lib, "SteamAPI_ISteamNetworkingSockets_InitAuthentication");
+    if (set_cb) set_cb(g_p2p.net_utils, ds_p2p_on_request);
+    if (g_p2p.sockets && init_auth) init_auth(g_p2p.sockets);
+    if (init_relay) init_relay(g_p2p.net_utils);
     return 1;
 }
 
@@ -1338,6 +1769,8 @@ void dopamine_steam_shutdown(void) {
     if (g_lib) dlclose(g_lib);
     g_lib = NULL;
     g_inited = 0;
+    g_p2p_state = 0;
+    memset(&g_p2p, 0, sizeof g_p2p);
     g_state = 0;
     g_event = 0;
     g_ticket_len = 0;
@@ -1371,4 +1804,179 @@ int dopamine_steam_userdata(char *hex, size_t cap) {
     for (int i = 0; i < g_userdata_len; i++) snprintf(hex + 2 * i, 3, "%02x", g_userdata[i]);
     hex[g_userdata_len * 2] = 0;
     return 1;
+}
+
+/* ------------------------------------------- Cross-platform Steam P2P API */
+
+int dopamine_steam_p2p_open(void) {
+    if (g_p2p_state != 0) return g_p2p_state;
+    if (!ds_p2p_allowed()) return g_p2p_state = -4;
+    ds_p2p_lock_init();
+    g_p2p_state = ds_p2p_bind_os();
+    return g_p2p_state;
+}
+
+void dopamine_steam_p2p_pump(void) {
+    if (g_p2p_state != 1) return;
+    dopamine_steam_pump();
+    if (g_p2p.sockets && g_p2p.run_sockets_cb) {
+        g_p2p.run_sockets_cb(g_p2p.sockets);
+    }
+}
+
+int dopamine_steam_p2p_status(char *out, size_t cap) {
+    if (!out || cap == 0) return 0;
+    if (g_p2p_state != 1) return ds_copy("unavailable", out, cap);
+    ds_p2p_relay_status network;
+    ds_p2p_auth_status auth;
+    memset(&network, 0, sizeof network);
+    memset(&auth, 0, sizeof auth);
+    if (g_p2p.sockets && g_p2p.auth_status) g_p2p.auth_status(g_p2p.sockets, &auth);
+    if (g_p2p.net_utils && g_p2p.relay_status) g_p2p.relay_status(g_p2p.net_utils, &network);
+    snprintf(out, cap, "login %d (%s), relay %d, config %d, any relay %d (%s)",
+             auth.available, auth.debug, network.available,
+             network.network_config, network.any_relay, network.debug);
+    return 1;
+}
+
+int dopamine_steam_p2p_link(const char *steam_id_str, char *out, size_t cap) {
+    ds_p2p_identity who;
+    ds_p2p_session_info info;
+    if (!out || cap == 0) return 0;
+    if (g_p2p_state != 1 || !ds_p2p_make_identity(steam_id_str, &who)) return ds_copy("", out, cap);
+    memset(&info, 0, sizeof info);
+    int st = g_p2p.session_info(g_p2p.messages, &who, &info, NULL);
+    if (st != info.state) {
+        snprintf(out, cap, "state %d, details unreadable (%d)", st, info.state);
+    } else {
+        snprintf(out, cap, "state %d, end %d (%s), %s", st, info.end_reason, info.end_debug, info.description);
+    }
+    return 1;
+}
+
+int dopamine_steam_p2p_me(char *out, size_t cap) {
+    if (!out || cap == 0) return 0;
+    if (g_p2p_state != 1) return ds_copy("", out, cap);
+    const char *name = g_p2p.persona_name(g_p2p.friends);
+    snprintf(out, cap, "%llu\t%s", (unsigned long long)g_p2p.user_id(g_p2p.user), name ? name : "");
+    return 1;
+}
+
+char *dopamine_steam_p2p_friends(int *out_len) {
+    if (out_len) *out_len = 0;
+    if (g_p2p_state != 1) return NULL;
+    int count = g_p2p.friend_count(g_p2p.friends, DS_P2P_FRIENDS_IMMEDIATE);
+    if (count < 0) count = 0;
+    int used = 0, cap = 4096;
+    char *text = (char *)malloc((size_t)cap);
+    if (!text) return NULL;
+    text[0] = 0;
+    for (int i = 0; i < count; i++) {
+        ds_p2p_friend_game game;
+        uint64_t id = g_p2p.friend_by_index(g_p2p.friends, i, DS_P2P_FRIENDS_IMMEDIATE);
+        const char *name = g_p2p.friend_name(g_p2p.friends, id);
+        memset(&game, 0, sizeof game);
+        int playing = (g_p2p.friend_game(g_p2p.friends, id, &game) &&
+                       (uint32_t)(game.game_id & 0xFFFFFFu) == DS_P2P_APP_ID) ? 1 : 0;
+        int pstate = g_p2p.persona_state(g_p2p.friends, id);
+        int need = (int)strlen(name ? name : "") + 64;
+        if (used + need >= cap) {
+            cap = cap * 2 + need;
+            char *grown = (char *)realloc(text, (size_t)cap);
+            if (!grown) { free(text); return NULL; }
+            text = grown;
+        }
+        used += snprintf(text + used, (size_t)(cap - used), "%llu\t%d\t%d\t%s\n",
+                         (unsigned long long)id, playing, pstate, name ? name : "");
+    }
+    if (out_len) *out_len = used;
+    return text;
+}
+
+int dopamine_steam_p2p_send(const char *steam_id_str, const void *data, int length, int channel, int reliable) {
+    ds_p2p_identity who;
+    if (g_p2p_state != 1 || !data || length < 0 || !ds_p2p_make_identity(steam_id_str, &who)) return -1;
+    int flags = (reliable ? DS_P2P_SEND_RELIABLE : DS_P2P_SEND_UNRELIABLE_NO_DELAY) | DS_P2P_SEND_AUTO_RESTART;
+    return g_p2p.send_to(g_p2p.messages, &who, data, (uint32_t)length, flags, channel);
+}
+
+uint8_t *dopamine_steam_p2p_receive(int channel, int *out_len) {
+    if (out_len) *out_len = 0;
+    if (g_p2p_state != 1) return NULL;
+    ds_p2p_msg *msg = NULL;
+    if (g_p2p.receive_on(g_p2p.messages, channel, &msg, 1) < 1 || !msg) return NULL;
+    int sz = msg->size > 0 ? msg->size : 0;
+    uint8_t *out = (uint8_t *)malloc((size_t)(sz + 8));
+    if (out) {
+        if (msg->peer.type == DS_P2P_ID_STEAM64) {
+            memcpy(out, &msg->peer.u.steam_id, 8);
+        } else {
+            memset(out, 0, 8);
+        }
+        if (sz > 0 && msg->data) memcpy(out + 8, msg->data, (size_t)sz);
+        if (out_len) *out_len = sz + 8;
+    }
+    if (g_p2p.release_msg) g_p2p.release_msg(msg);
+    else if (msg->release) msg->release(msg);
+    return out;
+}
+
+int dopamine_steam_p2p_request(char *out, size_t cap) {
+    if (!out || cap == 0) return 0;
+    out[0] = 0;
+    if (g_p2p_state != 1) return 0;
+    uint64_t sid = 0;
+    ds_p2p_lock();
+    if (g_p2p_request_count > 0) {
+        sid = g_p2p_requests[0];
+        if (--g_p2p_request_count > 0) {
+            memmove(g_p2p_requests, g_p2p_requests + 1, sizeof(uint64_t) * (size_t)g_p2p_request_count);
+        }
+    }
+    ds_p2p_unlock();
+    if (sid == 0) return 0;
+    snprintf(out, cap, "%llu", (unsigned long long)sid);
+    return 1;
+}
+
+int dopamine_steam_p2p_accept(const char *steam_id_str) {
+    ds_p2p_identity who;
+    if (g_p2p_state != 1 || !ds_p2p_make_identity(steam_id_str, &who)) return 0;
+    return g_p2p.accept_session(g_p2p.messages, &who) ? 1 : 0;
+}
+
+int dopamine_steam_p2p_close(const char *steam_id_str) {
+    ds_p2p_identity who;
+    if (g_p2p_state != 1 || !ds_p2p_make_identity(steam_id_str, &who)) return 0;
+    return g_p2p.close_session(g_p2p.messages, &who) ? 1 : 0;
+}
+
+int dopamine_steam_p2p_state(const char *steam_id_str) {
+    ds_p2p_identity who;
+    if (g_p2p_state != 1 || !ds_p2p_make_identity(steam_id_str, &who)) return -1;
+    return g_p2p.session_info(g_p2p.messages, &who, NULL, NULL);
+}
+
+uint8_t *dopamine_steam_p2p_avatar(const char *steam_id_str, int *out_w, int *out_h) {
+    if (out_w) *out_w = 0;
+    if (out_h) *out_h = 0;
+    if (g_p2p_state != 1 || !g_p2p.steam_utils || !g_p2p.medium_avatar ||
+        !g_p2p.image_size || !g_p2p.image_rgba) return NULL;
+    uint64_t who = ds_p2p_parse_id(steam_id_str);
+    if (who == 0) return NULL;
+    int img = g_p2p.medium_avatar(g_p2p.friends, who);
+    if (img == 0 && g_p2p.request_info) g_p2p.request_info(g_p2p.friends, who, false);
+    uint32_t w = 0, h = 0;
+    if (img <= 0 || !g_p2p.image_size(g_p2p.steam_utils, img, &w, &h) ||
+        w == 0 || h == 0 || w > 256 || h > 256) return NULL;
+    int nbytes = (int)(w * h * 4u);
+    uint8_t *rgba = (uint8_t *)malloc((size_t)nbytes);
+    if (!rgba) return NULL;
+    if (!g_p2p.image_rgba(g_p2p.steam_utils, img, rgba, nbytes)) {
+        free(rgba);
+        return NULL;
+    }
+    if (out_w) *out_w = (int)w;
+    if (out_h) *out_h = (int)h;
+    return rgba;
 }

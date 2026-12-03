@@ -35,6 +35,7 @@ DEFAULT_CONFIG = {
     "audioMode": _PLAT.default_audio_mode,
     "perfOverlay": "off",
     "perfOverlayPos": "top-left",
+    "onlineMode": "official",
     "offlineMode": False,
     "extraArgs": [],
     "linux": {
@@ -65,7 +66,10 @@ def load_config() -> dict:
             for key in ("linux", "macos", "windows"):
                 if isinstance(loaded.get(key), dict):
                     cfg[key].update(loaded.pop(key))
+            has_online_mode = "onlineMode" in loaded
             cfg.update(loaded)
+            if not has_online_mode and cfg.get("offlineMode"):
+                cfg["onlineMode"] = "offline"
         except Exception:
             pass
     return cfg
@@ -89,9 +93,21 @@ def write_engine_json(storage: Path, cfg: dict) -> None:
     (storage / "engine.json").write_text(json.dumps(engine_cfg, indent=2) + "\n", encoding="utf-8")
 
 
+def resolve_online_mode(cfg: dict, *, offline: bool = False, online_mode: str | None = None) -> str:
+    if online_mode in ("official", "p2p", "offline"):
+        return online_mode
+    if offline:
+        return "offline"
+    cfg_mode = str(cfg.get("onlineMode", "")).strip().lower()
+    if cfg_mode in ("official", "p2p", "offline"):
+        return cfg_mode
+    return "offline" if cfg.get("offlineMode", False) else "official"
+
+
 def build_launch_env(info: paths.InstallInfo, storage: Path, client_dir: Path, cfg: dict,
                      *, offline: bool, seconds: float | None, shots: list[str] | None, log_file: Path,
-                     plat: platforms.PlatformBackend | None = None) -> dict[str, str]:
+                     plat: platforms.PlatformBackend | None = None,
+                     online_mode: str | None = None) -> dict[str, str]:
     backend = plat or platforms.current()
     env = dict(os.environ)
     env["BH_PORT_APP_DIR"] = str(info.resources_dir)
@@ -112,10 +128,19 @@ def build_launch_env(info: paths.InstallInfo, storage: Path, client_dir: Path, c
     env["HL_GC_MIN_BASE"] = str(int(cfg.get("gcMinBaseMb", 128)) * 1024 * 1024)
     env["HL_GC_THREADS"] = str(min(8, max(2, (os.cpu_count() or 4) // 2)))
 
-    effective_offline = bool(offline or cfg.get("offlineMode", False))
-    if effective_offline:
+    mode = resolve_online_mode(cfg, offline=offline, online_mode=online_mode)
+    env["DOPAMINE_ONLINE_MODE"] = mode
+    if mode == "official":
+        env["DOPAMINE_STEAM_P2P"] = "1"
+    elif mode == "p2p":
         env["BH_PORT_OFFLINE"] = "1"
         env["DOPAMINE_OFFLINE"] = "1"
+        env["DOPAMINE_STEAM_P2P"] = "1"
+    else:
+        env["BH_PORT_OFFLINE"] = "1"
+        env["DOPAMINE_OFFLINE"] = "1"
+        env["DOPAMINE_STEAM_P2P"] = "0"
+    effective_offline = mode == "offline"
     if cfg.get("audioMode") == "muted":
         env["DOPAMINE_MUTE_AUDIO"] = "1"
     helper = client_dir / "dopamine-audio-helper"
@@ -215,9 +240,13 @@ def cmd_run(args: argparse.Namespace) -> int:
     if log_file.exists():
         log_file.unlink()
 
+    req_mode = getattr(args, "mode", None)
+    if getattr(args, "p2p", False):
+        req_mode = "p2p"
     env = build_launch_env(
         info, storage, client_dir, cfg,
-        offline=args.offline, seconds=args.seconds, shots=args.shots, log_file=log_file,
+        offline=args.offline, online_mode=req_mode,
+        seconds=args.seconds, shots=args.shots, log_file=log_file,
     )
     cmd = [str(bin_path)] + list(cfg.get("extraArgs", [])) + (args.extra or [])
     cmd = platforms.current().wrap_launch_cmd(cmd, cfg)
@@ -495,7 +524,10 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--game", type=Path, default=None)
     p_run.add_argument("--out", type=Path, default=None)
     p_run.add_argument("--storage", type=Path, default=None)
-    p_run.add_argument("--offline", action="store_true")
+    p_run.add_argument("--offline", action="store_true", help="Alias for --mode offline")
+    p_run.add_argument("--p2p", action="store_true", help="Alias for --mode p2p (P2P Online Training without BMG servers)")
+    p_run.add_argument("--mode", choices=("official", "p2p", "offline"), default=None,
+                       help="Network mode: official (BMG + P2P), p2p (Steam P2P only), offline (no network)")
     p_run.add_argument("--seconds", type=float, default=None)
     p_run.add_argument("--shots", nargs="*", default=None)
     p_run.add_argument("--fps", type=int, default=None)

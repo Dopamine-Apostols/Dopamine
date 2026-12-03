@@ -19,4 +19,6 @@ class Hooks {
     public static final trainingRowChange = new Hook("trainingRowChange");
     public static final rankedPreviewShown = new Hook("rankedPreviewShown");
     public static final rankedPreviewCleared = new Hook("rankedPreviewCleared");
+    public static final pauseMenuPausing = new Hook("pauseMenuPausing");
+    public static final beforeSimulation = new Hook("beforeSimulation");
 }

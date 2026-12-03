@@ -728,10 +728,10 @@ impl<P: PlatformLauncher> StudioApp<P> {
                 );
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.cfg.offline_mode {
-                    pill(ui, "OFFLINE ISOLATED", STATUS_WARN);
-                } else {
-                    pill(ui, "ONLINE READY", STATUS_OK);
+                match self.cfg.effective_online_mode() {
+                    "offline" => pill(ui, "OFFLINE ISOLATED", STATUS_WARN),
+                    "p2p" => pill(ui, "P2P TRAINING ONLY", accent),
+                    _ => pill(ui, "OFFICIAL + P2P", STATUS_OK),
                 }
             });
         });
@@ -803,8 +803,13 @@ impl<P: PlatformLauncher> StudioApp<P> {
                 .clicked()
                 {
                     let mut args = vec!["run".to_string()];
-                    if self.cfg.offline_mode {
-                        args.push("--offline".to_string());
+                    match self.cfg.effective_online_mode() {
+                        "offline" => args.push("--offline".to_string()),
+                        "p2p" => {
+                            args.push("--mode".to_string());
+                            args.push("p2p".to_string());
+                        }
+                        _ => {}
                     }
                     self.run_action("Launch", args);
                 }
@@ -1196,10 +1201,27 @@ impl<P: PlatformLauncher> StudioApp<P> {
 
             setting_row(
                 ui,
-                "Offline Mode",
-                "Launch isolated from Ubisoft servers with separate local saves.",
+                "Online Mode",
+                "Official (BMG servers + Steam P2P training), P2P Only (blocks BMG servers, keeps Steam P2P), or Offline (no network).",
                 |ui| {
-                    ui.checkbox(&mut self.cfg.offline_mode, "");
+                    let cur = self.cfg.effective_online_mode();
+                    let label = match cur {
+                        "p2p" => "P2P Only (No BMG)",
+                        "offline" => "Offline (Isolated)",
+                        _ => "Official + P2P",
+                    };
+                    let mut chosen = cur;
+                    egui::ComboBox::from_id_salt("online_mode_combo")
+                        .selected_text(label)
+                        .width(190.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut chosen, "official", "Official + P2P");
+                            ui.selectable_value(&mut chosen, "p2p", "P2P Only (No BMG)");
+                            ui.selectable_value(&mut chosen, "offline", "Offline (Isolated)");
+                        });
+                    if chosen != cur {
+                        self.cfg.set_online_mode(chosen);
+                    }
                 },
             );
             ui.separator();

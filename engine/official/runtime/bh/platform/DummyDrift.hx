@@ -86,9 +86,11 @@ class DummyDrift {
         return true;
     }
 
-    static function bitsFor(m:UInt, attackerX:Float, x:Float):UInt {
+    static function bitsFor(m:UInt, attackerX:Float, x:Float, time:UInt):UInt {
         if (m == 7) {
-            m = 1 + Std.int(Math.random() * 6);
+            m = OnlineTraining.active
+                ? cast (1 + OnlineTraining.detRand(time, 0xD1, 6))
+                : 1 + Std.int(Math.random() * 6);
         }
         var away:UInt = attackerX <= x ? RIGHT : LEFT;
         var toward:UInt = away == RIGHT ? LEFT : RIGHT;
@@ -163,19 +165,17 @@ class DummyDrift {
         if (core == null || (port.runtime.As3.toUInt(core.mGameState) & TRAINING_MODE) == 0) {
             return false;
         }
-        var players:Dynamic = core.mEntities;
-        if (players == null || port.runtime.As3.toInt(players.length) < 2) return false;
-        var dummy:Dynamic = port.runtime.As3.index(players, 1);
+        var dummy:Dynamic = OnlineTraining.findDummy(core);
         if (dummy == null || dummy.mPlayerInput != state) return false;
 
-        var attacker:Dynamic = port.runtime.As3.index(players, 0);
+        var attacker:Dynamic = OnlineTraining.findNearestAttacker(core, dummy);
         var stunned = port.runtime.As3.toBool(dummy.mbStunned());
         var combo = m != 0 && sameMoveTrueCombo(attacker, dummy, stunned);
 
         if (m != 0 && stunned && (holding || combo)) {
             if (!holding) {
                 holding = true;
-                bits = lastBits = bitsFor(m, port.runtime.As3.toFloat(attacker.get_mPhysPosX()), port.runtime.As3.toFloat(dummy.get_mPhysPosX()));
+                bits = lastBits = bitsFor(m, port.runtime.As3.toFloat(attacker.get_mPhysPosX()), port.runtime.As3.toFloat(dummy.get_mPhysPosX()), time);
                 held++;
             }
             stunEnd = -1;

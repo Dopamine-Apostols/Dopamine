@@ -586,7 +586,19 @@ class TestPlatformIsolation(unittest.TestCase):
             )
             self.assertEqual(lin_online.get("SteamAppId"), "291550")
             self.assertEqual(lin_online.get("SteamGameId"), "291550")
+            self.assertEqual(lin_online.get("DOPAMINE_ONLINE_MODE"), "official")
+            self.assertEqual(lin_online.get("DOPAMINE_STEAM_P2P"), "1")
             self.assertNotIn("DOPAMINE_OFFLINE", lin_online)
+
+            lin_p2p = dopamine.build_launch_env(
+                info, d / "storage", d / "client", dict(dopamine.DEFAULT_CONFIG, onlineMode="p2p"),
+                offline=False, seconds=None, shots=None, log_file=d / "boot.txt", plat=lin,
+            )
+            self.assertEqual(lin_p2p.get("DOPAMINE_ONLINE_MODE"), "p2p")
+            self.assertEqual(lin_p2p.get("DOPAMINE_OFFLINE"), "1")
+            self.assertEqual(lin_p2p.get("BH_PORT_OFFLINE"), "1")
+            self.assertEqual(lin_p2p.get("DOPAMINE_STEAM_P2P"), "1")
+            self.assertEqual(lin_p2p.get("SteamAppId"), "291550")
 
             win_cfg = dict(dopamine.DEFAULT_CONFIG, windows={"gcThreadPriority": "above-normal"})
             win_env = dopamine.build_launch_env(

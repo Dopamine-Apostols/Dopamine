@@ -45,6 +45,27 @@ int dopamine_steam_userdata(char *hex, size_t cap);
 
 void dopamine_steam_shutdown(void);
 
+/* Cross-platform Steam P2P Networking & Friends (Online Training Mode).
+ * Reuses the active Steam session when already initialized, or opens a P2P-only
+ * Steam session when DOPAMINE_STEAM_P2P=1. */
+int dopamine_steam_p2p_open(void);
+void dopamine_steam_p2p_pump(void);
+int dopamine_steam_p2p_status(char *out, size_t cap);
+int dopamine_steam_p2p_link(const char *steam_id_str, char *out, size_t cap);
+int dopamine_steam_p2p_me(char *out, size_t cap);
+/* Allocates a NUL-terminated heap string (caller frees); writes length to *out_len. */
+char *dopamine_steam_p2p_friends(int *out_len);
+int dopamine_steam_p2p_send(const char *steam_id_str, const void *data, int length, int channel, int reliable);
+/* Receives one message on channel. Writes [8-byte sender steam_id LE][payload] into
+ * a malloc'd buffer returned to caller (caller frees), total byte length in *out_len. */
+uint8_t *dopamine_steam_p2p_receive(int channel, int *out_len);
+int dopamine_steam_p2p_request(char *out, size_t cap);
+int dopamine_steam_p2p_accept(const char *steam_id_str);
+int dopamine_steam_p2p_close(const char *steam_id_str);
+int dopamine_steam_p2p_state(const char *steam_id_str);
+/* Allocates RGBA buffer (w*h*4 bytes, caller frees) and sets *out_w, *out_h. */
+uint8_t *dopamine_steam_p2p_avatar(const char *steam_id_str, int *out_w, int *out_h);
+
 #ifdef __cplusplus
 }
 #endif

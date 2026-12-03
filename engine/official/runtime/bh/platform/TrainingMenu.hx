@@ -64,7 +64,10 @@ class TrainingMenu {
                 label: "Bot DI and Drift (Ctrl+F4)",
                 values: DummyDrift.NAMES,
                 get: function():Int return cast DummyDrift.mode,
-                set: function(i:Int):Void DummyDrift.mode = cast i,
+                set: function(i:Int):Void {
+                    if (bh.platform.net.TrainingSync.usable) bh.platform.net.TrainingSync.setDrift(i);
+                    else DummyDrift.mode = cast i;
+                },
                 index: 0,
                 enumValue: null
             },
@@ -73,7 +76,28 @@ class TrainingMenu {
                 label: "Bot Recovery (Shift+F4)",
                 values: DummyRecovery.NAMES,
                 get: function():Int return cast DummyRecovery.mode,
-                set: function(i:Int):Void DummyRecovery.mode = cast i,
+                set: function(i:Int):Void {
+                    if (bh.platform.net.TrainingSync.usable) bh.platform.net.TrainingSync.setRecovery(i);
+                    else DummyRecovery.mode = cast i;
+                },
+                index: 0,
+                enumValue: null
+            },
+            {
+                name: "Online_BhTraining",
+                label: "Online Training 2v2 (F8)",
+                values: ["Open Panel"],
+                get: function():Int return 0,
+                set: function(_:Int):Void OnlineTrainingPanel.open(),
+                index: 0,
+                enumValue: null
+            },
+            {
+                name: "Online_BhTeamDamage",
+                label: "2v2 Team Damage",
+                values: ["Off", "On"],
+                get: function():Int return OnlineTraining.teamDamage ? 1 : 0,
+                set: function(i:Int):Void bh.platform.net.TrainingSync.setTeamDamage(i != 0),
                 index: 0,
                 enumValue: null
             }
