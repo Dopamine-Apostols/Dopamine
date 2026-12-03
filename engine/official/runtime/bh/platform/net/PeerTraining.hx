@@ -130,6 +130,25 @@ class PeerTraining {
         return 3; // Bodvar
     }
 
+    static function isValidHeroId(id:Int):Bool {
+        if (id == 0) return false;
+        try return port.runtime.As3.index(HeroType.gHeroTypesByID, id & 0xFFFF) != null catch (_:Dynamic) return false;
+    }
+
+    static function resolveHeroId(id:Int, allowRandom:Bool):Int {
+        if (isValidHeroId(id)) return id;
+        if (allowRandom) {
+            try {
+                var h:Dynamic = GameUtil.GetRandomHeroTypeForBot(null, null);
+                if (h != null) {
+                    var packed = port.runtime.As3.toInt(HeroType.method_5732(h, null));
+                    if (isValidHeroId(packed)) return packed;
+                }
+            } catch (_:Dynamic) {}
+        }
+        return defaultHeroId();
+    }
+
     public static function localRecords(coreObj:Dynamic, ?fallbackName:String):Array<Dynamic> {
         var c:Dynamic = coreObj != null ? coreObj : OnlineTraining.core();
         var out:Array<Dynamic> = [];
@@ -142,8 +161,10 @@ class PeerTraining {
                 var kind = port.runtime.As3.toInt(p.var_12739);
                 if (kind != 2 && kind != 3) continue;
                 var hd:Dynamic = p.mHeroData;
-                var heroId = hd != null ? port.runtime.As3.toInt(hd.var_12052) : defaultHeroId();
-                var costumeId = hd != null ? port.runtime.As3.toInt(hd.mCostumeID) : 0;
+                var rawHeroId = hd != null ? port.runtime.As3.toInt(hd.var_12052) : 0;
+                var validRaw = isValidHeroId(rawHeroId);
+                var heroId = resolveHeroId(rawHeroId, kind == 3);
+                var costumeId = (validRaw && hd != null) ? port.runtime.As3.toInt(hd.mCostumeID) : 0;
                 var colorId = port.runtime.As3.toInt(p.mColorID);
                 var weaponSkins = hd != null ? port.runtime.As3.toInt(hd.mWeaponSkinValues) : 0;
                 var rune = hd != null ? port.runtime.As3.toInt(hd.mRuneIndex) : 0;
@@ -200,7 +221,7 @@ class PeerTraining {
         for (i in 0...records.length) {
             var r:Array<Dynamic> = records[i];
             var kind = Std.int(r[0]);
-            var heroId = Std.int(r[1]);
+            var heroId = resolveHeroId(Std.int(r[1]), false);
             var costumeId = Std.int(r[2]);
             var colorId = Std.int(r[3]);
             var weaponSkins = Std.int(r[4]);
@@ -253,7 +274,8 @@ class PeerTraining {
         resetTrainingDefaults(c);
 
         P2PSession.start(room, localSlot);
-        Platform.log("peer training: launched room=" + room + " seed=" + seed + " level=" + level + " slot=" + localSlot + " teamDamage=" + teamDamage);
+        var heroIds = [for (r in lastRecords) Std.string(Std.int(r[1]) & 0xFFFF)].join("/");
+        Platform.log("peer training: launched room=" + room + " seed=" + seed + " level=" + level + " slot=" + localSlot + " teamDamage=" + teamDamage + " heroes=" + heroIds);
         return true;
     }
 
