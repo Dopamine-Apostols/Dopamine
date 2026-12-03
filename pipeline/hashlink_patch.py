@@ -126,6 +126,24 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
             "ui_win_rsp_cast",
         )
 
+    # 0c. Enable Win32 mbedTLS threading mutex callbacks under Clang/MinGW (_WIN32), not only MSVC (_MSC_VER).
+    # mbedtls_user_config.h enables MBEDTLS_THREADING_ALT under _WIN32; without these callbacks, every TLS
+    # connection fails with MBEDTLS_ERR_THREADING_BAD_INPUT_DATA.
+    ssl_c = staged / "libs" / "ssl" / "ssl.c"
+    if ssl_c.exists():
+        _replace_once(
+            ssl_c,
+            "#if _MSC_VER\n\nstatic void threading_mutex_init_alt",
+            "#ifdef _WIN32\n\nstatic void threading_mutex_init_alt",
+            "ssl_win32_threading_funcs",
+        )
+        _replace_once(
+            ssl_c,
+            "#if _MSC_VER\n\tmbedtls_threading_set_alt",
+            "#ifdef _WIN32\n\tmbedtls_threading_set_alt",
+            "ssl_win32_threading_init",
+        )
+
     # 1. Cross-platform GC mark telemetry headers + monotonic timer
     _replace_once(
         gc_c,

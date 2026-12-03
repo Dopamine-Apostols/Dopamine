@@ -413,8 +413,8 @@ class RankedStats {
         });
         loader.addEventListener("ioError", function(_:Dynamic):Void {
             try {
-                // v1 occasionally answers transient 404 for existing players: ask once more.
-                if (status == 404 && !retried) {
+                // v1 occasionally answers transient 404 / 502 / 503 for existing players: ask once more.
+                if ((status == 404 || status == 502 || status == 503) && !retried) {
                     haxe.Timer.delay(function():Void {
                         try {
                             fetch(line, done, true);
