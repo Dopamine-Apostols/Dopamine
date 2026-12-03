@@ -21,4 +21,5 @@ class Hooks {
     public static final rankedPreviewCleared = new Hook("rankedPreviewCleared");
     public static final pauseMenuPausing = new Hook("pauseMenuPausing");
     public static final beforeSimulation = new Hook("beforeSimulation");
+    public static final inputsFlushed = new Hook("inputsFlushed");
 }

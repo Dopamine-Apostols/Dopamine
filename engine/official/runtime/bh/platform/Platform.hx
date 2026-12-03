@@ -23,6 +23,7 @@ class Platform {
         safeInit("DiscordPresenceMod", bh.mods.discordpresence.DiscordPresenceMod.register);
         Hooks.frameStarting.add(port.runtime.NcTrainLink.tick);
         Hooks.beforeSimulation.add(bh.platform.net.P2PSession.beforeSimulation);
+        Hooks.inputsFlushed.add(bh.platform.net.P2PSession.onInputsFlushed);
         Hooks.trainingRowChange.add(bh.platform.net.TrainingSync.onMenuChange);
     }
 

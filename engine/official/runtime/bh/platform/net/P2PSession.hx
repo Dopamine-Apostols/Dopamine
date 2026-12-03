@@ -42,7 +42,7 @@ class P2PSession {
     public static var pipe:Null<Pipe> = null;
     public static var pathName:String = "";
     public static var ping:Int = 0;
-    public static var inputDelay:Int = 2;
+    public static var inputDelay:Int = 0;
     public static var rollbackCount:Int = 0;
     public static var deepestRollback:Int = 0;
     public static var waitCount:Int = 0;
@@ -53,6 +53,7 @@ class P2PSession {
     public static var onCommand:Null<(Int, Int, Int)->Void> = null;
     public static var onDesync:Null<(Int, Int, Int)->Void> = null;
 
+    static var startStamp:Float = haxe.Timer.stamp();
     static var registered:Bool = false;
     static var active:Bool = false;
     static var roomId:Int = 0;
@@ -73,10 +74,12 @@ class P2PSession {
     static var localHashes:IntMap<Int> = new IntMap();
     static var remoteHashes:IntMap<Int> = new IntMap();
 
+    static var lastLocalHumanBits:UInt = 0;
+    static var lastLocalBotBits:UInt = 0;
     static var localLatestFrame:Int = -1;
     static var remoteConfirmedFrame:Int = -1;
     static var lastSimulatedFrame:Int = -1;
-    static var lastHashedFrame:Int = -1;
+    static var nextHashFrame:Int = HASH_INTERVAL;
     static var earliestMispredict:Int = 0x7fffffff;
 
     static var nextCmdSeq:Int = 1;
@@ -84,8 +87,9 @@ class P2PSession {
     static var inCmdQueue:Array<PendingCmd> = [];
     static var seenRemoteSeq:IntMap<Bool> = new IntMap();
 
+    // Relative monotonic milliseconds (avoids 32-bit Int overflow of epoch ms on HashLink).
     static function now():Float {
-        return haxe.Timer.stamp() * 1000.0;
+        return (haxe.Timer.stamp() - startStamp) * 1000.0;
     }
 
     public static function register():Void {
@@ -102,8 +106,8 @@ class P2PSession {
         localSlot = slot;
         pathName = pipe != null ? pipe.name : "none";
         ping = 0;
-        // Fixed match input delay so GameCore never skips or duplicates local frames mid-match.
-        inputDelay = (pipe != null && pipe.name == "local link") ? 1 : 2;
+        // Start at 0-frame local delay for instant feel; raised to 1f/2f before frame 1 only if ping > 60/120ms.
+        inputDelay = 0;
         rollbackCount = 0;
         deepestRollback = 0;
         waitCount = 0;
@@ -124,17 +128,19 @@ class P2PSession {
         predictedBotInputs = new IntMap();
         localHashes = new IntMap();
         remoteHashes = new IntMap();
+        lastLocalHumanBits = 0;
+        lastLocalBotBits = 0;
         localLatestFrame = -1;
         remoteConfirmedFrame = -1;
         lastSimulatedFrame = -1;
-        lastHashedFrame = -1;
+        nextHashFrame = HASH_INTERVAL;
         earliestMispredict = 0x7fffffff;
         nextCmdSeq = 1;
         outCmds = [];
         inCmdQueue = [];
         seenRemoteSeq = new IntMap();
         sendPing();
-        Platform.log("p2p: session started room=" + room + " slot=" + slot + " delay=" + inputDelay + " via " + pathName);
+        Platform.log("p2p: session started room=" + room + " slot=" + slot + " via " + pathName);
     }
 
     public static function stop():Void {
@@ -146,7 +152,8 @@ class P2PSession {
         OnlineTraining.active = false;
         outCmds = [];
         inCmdQueue = [];
-        Platform.log("p2p: session stopped (rollbacks=" + rollbackCount + ", deepest=" + deepestRollback + ", waits=" + waitCount + ", desyncs=" + desyncCount + ", ping=" + ping + "ms)");
+        Platform.log("p2p: session stopped (rollbacks=" + rollbackCount + ", deepest=" + deepestRollback
+            + ", waits=" + waitCount + ", desyncs=" + desyncCount + ", ping=" + ping + "ms, delay=" + inputDelay + "f)");
     }
 
     public static function isActive():Bool {
@@ -253,8 +260,8 @@ class P2PSession {
         b.writeInt(remoteConfirmedFrame);
         b.writeByte(count);
         for (f in start...(upToFrame + 1)) {
-            var bits:UInt = localInputs.exists(f) ? localInputs.get(f) : 0;
-            var botBits:UInt = localBotInputs.exists(f) ? localBotInputs.get(f) : 0;
+            var bits:UInt = localInputs.exists(f) ? localInputs.get(f) : lastLocalHumanBits;
+            var botBits:UInt = localBotInputs.exists(f) ? localBotInputs.get(f) : lastLocalBotBits;
             b.writeInt(f);
             b.writeShort(cast (bits & 0xffff));
             b.writeShort(cast (botBits & 0xffff));
@@ -263,6 +270,8 @@ class P2PSession {
         lastInputSendAt = now();
     }
 
+    // Records each local entity's bits during GameCore's entity sampling loop WITHOUT sending yet;
+    // onInputsFlushed() sends ONE atomic packet after BOTH Host and Dummy are sampled for the tick.
     static function onLocalInputSampled(state:Dynamic, time:UInt, bits:UInt):Void {
         if (!isActive() || !OnlineTraining.active) return;
         var core:Dynamic = state != null ? state.owner : null;
@@ -270,33 +279,44 @@ class P2PSession {
         var frame = Std.int(time) >> 4;
         if (frame < 0) return;
 
-        // Host (slot 0) captures authoritative dummy bot inputs to mirror onto Guest.
         if (localSlot == 0 && OnlineTraining.isBot(state.mPlayerEnt)) {
             localBotInputs.set(frame, bits);
-            var bprune = frame - 128;
-            if (bprune >= 0 && localBotInputs.exists(bprune)) localBotInputs.remove(bprune);
-            // Re-send if human input for this frame was already sent earlier in the same tick.
-            if (frame <= localLatestFrame) sendLocalInputs(localLatestFrame);
+            lastLocalBotBits = bits;
             return;
         }
 
         var localEnt = OnlineTraining.findLocalHuman(core);
-        if (state.mPlayerEnt != localEnt) return;
+        if (state.mPlayerEnt == localEnt) {
+            localInputs.set(frame, bits);
+            lastLocalHumanBits = bits;
+        }
+    }
+
+    public static function onInputsFlushed(time:UInt):Void {
+        if (!isActive() || !OnlineTraining.active || !ready) return;
+        var frame = Std.int(time) >> 4;
+        if (frame < 0) return;
 
         var prev = localLatestFrame;
+        var prevH:UInt = (prev >= 0 && localInputs.exists(prev)) ? localInputs.get(prev) : lastLocalHumanBits;
+        var prevB:UInt = (prev >= 0 && localBotInputs.exists(prev)) ? localBotInputs.get(prev) : lastLocalBotBits;
         if (prev >= 0 && frame > prev + 1) {
-            var held:UInt = localInputs.exists(prev) ? localInputs.get(prev) : 0;
-            var heldBot:UInt = localBotInputs.exists(prev) ? localBotInputs.get(prev) : 0;
             for (f in (prev + 1)...frame) {
-                localInputs.set(f, held);
-                if (localSlot == 0 && !localBotInputs.exists(f)) localBotInputs.set(f, heldBot);
+                if (!localInputs.exists(f)) localInputs.set(f, prevH);
+                if (localSlot == 0 && !localBotInputs.exists(f)) localBotInputs.set(f, prevB);
             }
         }
-        localInputs.set(frame, bits);
+        if (!localInputs.exists(frame)) localInputs.set(frame, prevH);
+        if (localSlot == 0 && !localBotInputs.exists(frame)) localBotInputs.set(frame, prevB);
+
         if (frame > localLatestFrame) localLatestFrame = frame;
         sendLocalInputs(localLatestFrame);
+
         var prune = localLatestFrame - 128;
-        if (prune >= 0 && localInputs.exists(prune)) localInputs.remove(prune);
+        if (prune >= 0) {
+            if (localInputs.exists(prune)) localInputs.remove(prune);
+            if (localBotInputs.exists(prune)) localBotInputs.remove(prune);
+        }
     }
 
     public static function pipeReceived(b:ByteArray):Void {
@@ -391,12 +411,9 @@ class P2PSession {
                 var rtt = cur - sent;
                 if (rtt >= 0 && rtt < 5000) {
                     ping = ping == 0 ? rtt : Std.int((ping * 3 + rtt) / 4);
-                    // Only adjust inputDelay BEFORE simulation starts so mInputDelay never jumps mid-match.
+                    // Keep input delay minimal (0f under 60ms, 1f under 120ms, 2f above) and lock before frame 1.
                     if (!ready) {
-                        var target = Std.int(Math.ceil(ping / 32.0));
-                        if (target < 2) target = 2;
-                        if (target > 5) target = 5;
-                        inputDelay = target;
+                        inputDelay = ping >= 120 ? 2 : (ping >= 60 ? 1 : 0);
                     }
                 }
             case PKT_HASH:
@@ -510,8 +527,7 @@ class P2PSession {
 
         // Wait until the Match Preview finishes (mbHasReceivedGameTime == true) on BOTH peers
         // before letting simulation frame 1 begin.
-        var gameTimeLive = port.runtime.As3.toBool(core.mbHasReceivedGameTime);
-        if (!gameTimeLive) {
+        if (!port.runtime.As3.toBool(core.mbHasReceivedGameTime)) {
             return;
         }
         if (!readyLocal) {
@@ -529,7 +545,6 @@ class P2PSession {
         }
         if (!ready) {
             ready = true;
-            // Seed frame 0..inputDelay with neutral inputs so neither peer stalls on startup.
             for (f in 0...(inputDelay + 1)) {
                 if (!localInputs.exists(f)) localInputs.set(f, 0);
                 if (localSlot == 0 && !localBotInputs.exists(f)) localBotInputs.set(f, 0);
@@ -540,11 +555,9 @@ class P2PSession {
         }
         if (t - lastRecvAt > PEER_TIMEOUT_MS) peerLost = true;
 
-        // Retransmit unacked training commands
         for (c in outCmds) {
             if (t - c.sentAt >= CMD_RESEND_MS) sendCmdPacket(c);
         }
-        // Periodic retransmit of already-sampled inputs so packet loss heals even when stalled/paused
         if (localLatestFrame >= 0 && t - lastInputSendAt >= RESEND_INPUT_MS) {
             sendLocalInputs(localLatestFrame);
         }
@@ -555,15 +568,18 @@ class P2PSession {
         var curFrame = Std.int(curTime) >> 4;
         var lastFrame = Std.int(lastTime) >> 4;
 
-        // Bound prediction lead so rollback window stays tight
-        var maxLead = remoteConfirmedFrame < 0 ? MAX_PREDICTION : (remoteConfirmedFrame + MAX_PREDICTION);
-        if (!paused && curFrame > maxLead) {
-            core.mServerTimeThisTick = lastTime;
-            curFrame = lastFrame;
-            waitCount++;
+        // Smooth 1ms clock nudge when drifting > 2 frames ahead of peer (prevents stall hitches),
+        // plus hard cap at MAX_PREDICTION frames.
+        if (!paused && remoteConfirmedFrame >= 0) {
+            if (curFrame > remoteConfirmedFrame + MAX_PREDICTION) {
+                core.mServerTimeThisTick = lastTime;
+                curFrame = lastFrame;
+                waitCount++;
+            } else if (curFrame > remoteConfirmedFrame + 2 + inputDelay) {
+                core.var_883 = -1;
+            }
         }
 
-        // Fill predicted inputs for remote frames not yet confirmed (human + host-authoritative dummy on Guest)
         var remoteEnt = OnlineTraining.findRemoteHuman(core);
         var dummyEnt = localSlot == 1 ? OnlineTraining.findDummy(core) : null;
         if (curFrame > remoteConfirmedFrame) {
@@ -584,7 +600,6 @@ class P2PSession {
             }
         }
 
-        // Execute due scheduled training commands deterministically
         if (inCmdQueue.length > 0) {
             var keep:Array<PendingCmd> = [];
             for (c in inCmdQueue) {
@@ -597,12 +612,11 @@ class P2PSession {
             inCmdQueue = keep;
         }
 
-        // Trigger native GameCore rollback on misprediction
         if (earliestMispredict <= lastSimulatedFrame && earliestMispredict >= 0) {
+            if (earliestMispredict < 1) earliestMispredict = 1;
             var depth = lastSimulatedFrame - earliestMispredict;
             rollbackCount++;
             if (depth > deepestRollback) deepestRollback = depth;
-            // Re-propagate updated remote hold prediction from remoteConfirmedFrame+1..curFrame
             if (curFrame > remoteConfirmedFrame && remoteConfirmedFrame >= 0) {
                 var newHold:UInt = remoteInputs.exists(remoteConfirmedFrame) ? remoteInputs.get(remoteConfirmedFrame) : 0;
                 var newHoldB:UInt = remoteBotInputs.exists(remoteConfirmedFrame) ? remoteBotInputs.get(remoteConfirmedFrame) : 0;
@@ -623,14 +637,15 @@ class P2PSession {
 
         if (curFrame > lastSimulatedFrame) lastSimulatedFrame = curFrame;
 
-        // Periodic desync check on confirmed frames
-        if (remoteConfirmedFrame > 0 && curFrame == remoteConfirmedFrame &&
-            curFrame >= lastHashedFrame + HASH_INTERVAL) {
-            lastHashedFrame = curFrame;
+        // Deterministic state hash every HASH_INTERVAL frames once confirmed.
+        if (curFrame == nextHashFrame && remoteConfirmedFrame >= nextHashFrame) {
             var h = computeStateHash(core);
-            localHashes.set(curFrame, h);
-            sendHash(curFrame, h);
-            checkHash(curFrame);
+            localHashes.set(nextHashFrame, h);
+            sendHash(nextHashFrame, h);
+            checkHash(nextHashFrame);
+            nextHashFrame += HASH_INTERVAL;
+        } else if (curFrame > nextHashFrame) {
+            nextHashFrame = ((Std.int(curFrame / HASH_INTERVAL) + 1) * HASH_INTERVAL);
         }
     }
 }
