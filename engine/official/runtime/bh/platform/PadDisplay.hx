@@ -65,9 +65,10 @@ class PadDisplay {
         box.graphics.drawRoundRect(0, 0, W, H, 10, 10);
         box.graphics.endFill();
 
+        var ci:Dynamic = InputDisplay.controllerInput(state);
         var type:Dynamic = null;
         try {
-            type = state.mControllerInput.method_7928();
+            type = ci != null ? ci.method_7928() : null;
             padKind = kindOf(type);
             invertY = type != null && port.runtime.As3.toBool(type.mbInvertYAxis);
             if (type != null && type.buttons != null) {
@@ -120,7 +121,7 @@ class PadDisplay {
             y += 16;
         }
         try {
-            poll(state.mControllerInput.mController, 0);
+            if (ci != null) poll(ci.mController, 0);
         } catch (_:Dynamic) {}
     }
 
