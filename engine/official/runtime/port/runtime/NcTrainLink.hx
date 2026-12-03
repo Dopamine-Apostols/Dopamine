@@ -122,8 +122,9 @@ class NcTrainLink {
         var m:Dynamic = try haxe.Json.parse(data.toString()) catch (_:Dynamic) null;
         if (m == null) return;
         if (m.v != PROTOCOL) {
-            NcLog.say("online training: " + from + " runs another version (protocol " + m.v + ")");
+            say("Version mismatch with " + friendName(from) + " (protocol " + m.v + " vs " + PROTOCOL + ") - update both clients");
             if (m.t == "invite") control({t: "decline", why: "different DopamineBH versions"}, from);
+            if (from == partner && (state == "inviting" || state == "accepting")) reset();
             return;
         }
         switch (Std.string(m.t)) {
