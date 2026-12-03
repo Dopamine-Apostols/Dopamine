@@ -246,18 +246,102 @@ class PeerTraining {
 
         c.BeginStateTraining();
 
-        // Post-spawn wiring: strip LOCAL from remote human so only P2PSession feeds its inputs,
-        // and re-apply 2v2 team flags cleanly.
+        // Post-spawn wiring: bind devices strictly by slot so Host/Guest always control their own
+        // entity regardless of whether they joined from Main Menu, Character Select, or Training.
         OnlineTraining.applyTeamFlags(c, teamDamage);
-        var remoteEnt = OnlineTraining.findRemoteHuman(c);
-        if (remoteEnt != null) {
-            var flags:UInt = port.runtime.As3.toUInt(remoteEnt.var_7849);
-            remoteEnt.var_7849 = flags & ~Entity.LOCAL;
-        }
+        bindEntities(c, localSlot);
+        resetTrainingDefaults(c);
 
         P2PSession.start(room, localSlot);
         Platform.log("peer training: launched room=" + room + " seed=" + seed + " level=" + level + " slot=" + localSlot + " teamDamage=" + teamDamage);
         return true;
+    }
+
+    static function bindEntities(c:Dynamic, slot:Int):Void {
+        var localEnt = OnlineTraining.findLocalHuman(c);
+        var remoteEnt = OnlineTraining.findRemoteHuman(c);
+        var dummyEnt = OnlineTraining.findDummy(c);
+
+        // Detach all controllers first so stale bindings cannot stick to the wrong entity
+        try {
+            var ctrls:Dynamic = DeviceManager.mControllerInputs;
+            if (ctrls != null) {
+                var n = port.runtime.As3.toInt(ctrls.length);
+                for (i in 0...n) {
+                    var ctrl:Dynamic = port.runtime.As3.index(ctrls, i);
+                    if (ctrl != null) ctrl.ClearPlayer();
+                }
+            }
+        } catch (_:Dynamic) {}
+
+        if (remoteEnt != null) {
+            var rflags:UInt = port.runtime.As3.toUInt(remoteEnt.var_7849);
+            remoteEnt.var_7849 = rflags & ~Entity.LOCAL;
+            if (remoteEnt.mPlayerInput != null) {
+                remoteEnt.mPlayerInput.mKeyboardInput = null;
+                remoteEnt.mPlayerInput.var_1225 = null;
+            }
+        }
+
+        if (localEnt != null) {
+            var lflags:UInt = port.runtime.As3.toUInt(localEnt.var_7849);
+            localEnt.var_7849 = lflags | Entity.LOCAL;
+            c.mClientEnt = localEnt;
+            if (localEnt.mPlayerInput != null) {
+                if (c.mKeyboardInput != null) {
+                    localEnt.mPlayerInput.mKeyboardInput = c.mKeyboardInput;
+                    c.mKeyboardInput.mPlayerInput = localEnt.mPlayerInput;
+                }
+                // Attach the first connected controller so gamepad players can always move
+                try {
+                    var ctrls:Dynamic = DeviceManager.mControllerInputs;
+                    if (ctrls != null && port.runtime.As3.toInt(ctrls.length) > 0) {
+                        var ctrl:Dynamic = port.runtime.As3.index(ctrls, 0);
+                        if (ctrl != null) ctrl.AssignPlayer(localEnt);
+                    }
+                } catch (_:Dynamic) {}
+            }
+        }
+
+        // Host (slot 0) is authoritative for the dummy bot's inputs; Guest receives bot inputs
+        // over P2PSession so the dummy can never desync across OSes or rollbacks.
+        if (dummyEnt != null) {
+            var dflags:UInt = port.runtime.As3.toUInt(dummyEnt.var_7849);
+            if (slot == 0) {
+                dummyEnt.var_7849 = dflags | Entity.LOCAL;
+            } else {
+                dummyEnt.var_7849 = dflags & ~Entity.LOCAL;
+            }
+        }
+        Platform.log("peer training: bound slot=" + slot
+            + " local=" + (localEnt != null ? Std.string(localEnt.mEntFlags) : "null")
+            + " remote=" + (remoteEnt != null ? Std.string(remoteEnt.mEntFlags) : "null")
+            + " dummy=" + (dummyEnt != null ? Std.string(dummyEnt.mEntFlags) : "null"));
+    }
+
+    static function resetTrainingDefaults(c:Dynamic):Void {
+        try {
+            var m:Dynamic = ScreenManager.screenTrainingMenu;
+            if (m == null) return;
+            m.var_899 = false; // item spawns OFF
+            m.var_2832 = false; // damage reset OFF
+            m.var_8125 = false; // position reset OFF
+            m.var_11913 = false; // reset mode Grounded
+            m.var_3054 = 0; // bot damage 0
+            m.var_1677 = port.runtime.As3.toUInt(0); // bot AI standing
+            m.var_12994 = port.runtime.As3.toUInt(0); // bot constraint
+            m.var_1075 = port.runtime.As3.toUInt(0); // bot dodge OFF
+            m.var_12755 = port.runtime.As3.toUInt(0); // bot jump OFF
+            m.var_10595 = port.runtime.As3.toUInt(0); // bot attack OFF
+            m.method_7839();
+            m.method_2221();
+            m.method_5021();
+            m.method_1044();
+            m.method_3663();
+            if (c != null && c.mItemManager != null) c.mItemManager.method_2259();
+        } catch (e:Dynamic) {
+            Platform.log("peer training defaults: " + Std.string(e));
+        }
     }
 
     public static function leaveMatch():Void {

@@ -39,13 +39,31 @@ class OnlineTraining {
         return len >= 2 ? port.runtime.As3.index(list, 1) : null;
     }
 
-    public static function findRemoteHuman(c:Dynamic):Dynamic {
-        if (c == null || c.mEntities == null) return null;
+    public static function findHumans(c:Dynamic):Array<Dynamic> {
+        var out:Array<Dynamic> = [];
+        if (c == null || c.mEntities == null) return out;
         var list:Dynamic = c.mEntities;
         var len:Int = port.runtime.As3.toInt(list.length);
         for (i in 0...len) {
             var ent:Dynamic = port.runtime.As3.index(list, i);
-            if (ent != null && ent != c.mClientEnt && !isBot(ent)) return ent;
+            if (ent != null && !isBot(ent)) out.push(ent);
+        }
+        return out;
+    }
+
+    public static function findLocalHuman(c:Dynamic):Dynamic {
+        var humans = findHumans(c);
+        if (active && localSlot >= 0 && localSlot < humans.length) return humans[localSlot];
+        if (c != null && c.mClientEnt != null) return c.mClientEnt;
+        return humans.length > 0 ? humans[0] : null;
+    }
+
+    public static function findRemoteHuman(c:Dynamic):Dynamic {
+        var humans = findHumans(c);
+        var rslot = localSlot == 0 ? 1 : 0;
+        if (active && rslot >= 0 && rslot < humans.length) return humans[rslot];
+        for (ent in humans) {
+            if (ent != c.mClientEnt) return ent;
         }
         return null;
     }

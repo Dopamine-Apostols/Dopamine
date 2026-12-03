@@ -85,6 +85,7 @@ class DummyRecovery {
     }
 
     static function onFrame(core:Dynamic):Void {
+        if (OnlineTraining.active && OnlineTraining.localSlot != 0) return;
         if (brain == null && mode == 0) return;
         var b:Dynamic = dummyBrain(core);
         if (brain != null && (b != brain || !recovering(b))) {

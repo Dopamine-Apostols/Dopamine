@@ -159,6 +159,7 @@ class DummyDrift {
     }
 
     static function onSampling(state:Dynamic, time:UInt):Bool {
+        if (OnlineTraining.active && OnlineTraining.localSlot != 0) return false;
         var m = mode;
         if (m == 0 && !holding) return false;
         var core:Dynamic = state.owner;

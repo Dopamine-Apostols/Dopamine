@@ -13,7 +13,7 @@ typedef TrainInvite = {id:String, name:String, at:Float};
 class NcTrainLink {
     static inline var CONTROL:Int = 0;
     static inline var GAME:Int = 1;
-    static inline var PROTOCOL:Int = 1;
+    static inline var PROTOCOL:Int = 2;
     static inline var INVITE_MS:Float = 30000.0;
     static inline var START_GRACE_MS:Float = 5000.0;
     static inline var JOIN_MS:Float = 15000.0;
