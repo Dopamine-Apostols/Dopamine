@@ -76,6 +76,34 @@ class InputDisplay {
     static var order:Array<InputPanel> = [];
     static var dimTick:Int = 0;
     static var logged:Int = 0;
+    static var controllerField:Null<String> = null;
+
+    public static function controllerInput(state:Dynamic):Dynamic {
+        if (state == null) return null;
+        if (controllerField != null) {
+            try return Reflect.field(state, controllerField) catch (_:Dynamic) {}
+        }
+        try {
+            var direct:Dynamic = Reflect.field(state, "mControllerInput");
+            if (direct != null && Std.isOfType(direct, ControllerInput)) {
+                controllerField = "mControllerInput";
+                return direct;
+            }
+        } catch (_:Dynamic) {}
+        var cls = Type.getClass(state);
+        if (cls != null) {
+            for (name in Type.getInstanceFields(cls)) {
+                try {
+                    var val:Dynamic = Reflect.field(state, name);
+                    if (val != null && !Reflect.isFunction(val) && Std.isOfType(val, ControllerInput)) {
+                        controllerField = name;
+                        return val;
+                    }
+                } catch (_:Dynamic) {}
+            }
+        }
+        return null;
+    }
 
     public static var bodiesSeen:Array<Rectangle> = [];
     public static var position(get, set):Int;
@@ -195,7 +223,10 @@ class InputDisplay {
         }
         if (p.pad != null) {
             try {
-                p.pad.poll(state.mControllerInput.mController, shown(p, port.runtime.As3.toUInt(state.mCurrState)));
+                var ci:Dynamic = controllerInput(state);
+                if (ci != null) {
+                    p.pad.poll(ci.mController, shown(p, port.runtime.As3.toUInt(state.mCurrState)));
+                }
             } catch (_:Dynamic) {}
         }
     }
@@ -313,7 +344,8 @@ class InputDisplay {
             if (p.device == 1) {
                 lightOnly = port.runtime.As3.toBool(state.owner.mKeybindManager.mbLightAttackOnly);
             } else if (p.device == 2) {
-                lightOnly = port.runtime.As3.toBool(state.mControllerInput.mController.mMapping.mbLightAttackOnly);
+                var ci:Dynamic = controllerInput(state);
+                lightOnly = ci != null && port.runtime.As3.toBool(ci.mController.mMapping.mbLightAttackOnly);
             } else if (p.device == 3) {
                 lightOnly = port.runtime.As3.toBool(state.mRawKeyboardInput.mKeybindManager.mbLightAttackOnly);
             }
@@ -375,7 +407,8 @@ class InputDisplay {
         var p:InputPanel = {box: pad.box, title: pad.title, caps: null, pad: pad, bits: 0, device: 2, state: state, other: false};
         var name = "CONTROLLER";
         try {
-            var type:Dynamic = state.mControllerInput.method_7928();
+            var ci:Dynamic = controllerInput(state);
+            var type:Dynamic = ci != null ? ci.method_7928() : null;
             if (type != null && type.mDisplayName != null && Std.string(type.mDisplayName) != "") {
                 name = Std.string(type.mDisplayName).toUpperCase();
             }
@@ -420,11 +453,12 @@ class InputDisplay {
                 name = (port.runtime.As3.toUInt(state.mPlayerEnt.mEntFlags) & BOT) != 0 ? "BOT" : "PLAYER";
             } else {
                 name = "CONTROLLER";
-                var type:Dynamic = state.mControllerInput.method_7928();
+                var ci:Dynamic = controllerInput(state);
+                var type:Dynamic = ci != null ? ci.method_7928() : null;
                 if (type != null && type.mDisplayName != null && Std.string(type.mDisplayName) != "") {
                     name = Std.string(type.mDisplayName).toUpperCase();
                 }
-                pad = state.mControllerInput.mController.mMapping;
+                pad = ci != null ? ci.mController.mMapping : null;
                 playStation = type != null && type.var_15544 != null && StringTools.startsWith(Std.string(type.var_15544), "PS");
             }
         } catch (_:Dynamic) {}
