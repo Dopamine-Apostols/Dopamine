@@ -410,10 +410,12 @@ class P2PSession {
                 var cur:Int = Std.int(now()) & 0x7fffffff;
                 var rtt = cur - sent;
                 if (rtt >= 0 && rtt < 5000) {
-                    ping = ping == 0 ? rtt : Std.int((ping * 3 + rtt) / 4);
-                    // Keep input delay minimal (0f under 60ms, 1f under 120ms, 2f above) and lock before frame 1.
                     if (!ready) {
+                        // Ignore preview asset-load hitches by keeping the lowest RTT before frame 1.
+                        ping = (ping == 0 || rtt < ping) ? rtt : ping;
                         inputDelay = ping >= 120 ? 2 : (ping >= 60 ? 1 : 0);
+                    } else {
+                        ping = ping == 0 ? rtt : Std.int((ping * 3 + rtt) / 4);
                     }
                 }
             case PKT_HASH:
@@ -577,6 +579,20 @@ class P2PSession {
                 waitCount++;
             } else if (curFrame > remoteConfirmedFrame + 2 + inputDelay) {
                 core.var_883 = -1;
+            }
+        }
+
+        // During intro/spawn-in (mGameStartTime == 0), GameCore skips input sampling so
+        // Hooks.inputsFlushed does not fire; send neutral (0) frames so peers don't stall at MAX_PREDICTION.
+        if (!paused && port.runtime.As3.toUInt(core.mGameStartTime) == 0) {
+            var target = curFrame + inputDelay;
+            if (target > localLatestFrame) {
+                for (f in (localLatestFrame + 1)...(target + 1)) {
+                    if (!localInputs.exists(f)) localInputs.set(f, 0);
+                    if (localSlot == 0 && !localBotInputs.exists(f)) localBotInputs.set(f, 0);
+                }
+                localLatestFrame = target;
+                sendLocalInputs(localLatestFrame);
             }
         }
 
