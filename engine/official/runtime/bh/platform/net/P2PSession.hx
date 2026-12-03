@@ -619,7 +619,7 @@ class P2PSession {
         if (inCmdQueue.length > 0) {
             var keep:Array<PendingCmd> = [];
             for (c in inCmdQueue) {
-                if (!c.executed && c.execFrame <= curFrame) {
+                if (!c.executed && (c.execFrame <= curFrame || (paused && c.execFrame <= curFrame + MAX_PREDICTION + 4))) {
                     c.executed = true;
                     if (onCommand != null) onCommand(c.cmdId, c.arg1, c.arg2);
                 }
