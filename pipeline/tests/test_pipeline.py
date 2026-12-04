@@ -423,6 +423,8 @@ class TestLinuxWineAudioHelper(unittest.TestCase):
         sdl_flags = lin.sdl2_cflags()
         self.assertIn("-idirafter", sdl_flags)
         self.assertTrue(any(f.endswith("gl_fallback") for f in sdl_flags))
+        self.assertIn("-fno-strict-aliasing", lin.hashlink_base_flags(Path("/tmp/hl"), "x86_64"))
+        self.assertIn("-fno-strict-aliasing", lin.hlc_compile_flags(Path("/tmp/c"), Path("/tmp/hl"), "gcc"))
 
 
 class TestPlatformIsolation(unittest.TestCase):

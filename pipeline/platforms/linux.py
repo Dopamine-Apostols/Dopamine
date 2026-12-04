@@ -207,7 +207,7 @@ class LinuxPlatform(PlatformBackend):
     def hashlink_base_flags(self, staged: Path, arch: str) -> list[str]:
         del arch
         flags = [
-            "-O3", "-std=c11", "-fPIC", "-DLIBHL_EXPORTS", "-DHL_STATIC",
+            "-O3", "-std=c11", "-fPIC", "-fno-strict-aliasing", "-DLIBHL_EXPORTS", "-DHL_STATIC",
             "-D_GNU_SOURCE",
             f"-I{staged / 'src'}", f"-I{staged / 'include'}",
         ]
@@ -285,6 +285,7 @@ class LinuxPlatform(PlatformBackend):
         warn_flags = ["-Wno-everything"] if is_clang else ["-w", "-Wno-int-conversion", "-Wno-incompatible-pointer-types"]
         return [
             "-O2",
+            "-fno-strict-aliasing",
             *warn_flags,
             "-DHL_THREADS",
             f"-I{hlc_dir}",
