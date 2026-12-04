@@ -22,9 +22,72 @@ impl LinuxLauncher {
     pub fn new() -> Self {
         Self {
             has_gamemode: binary_in_path("gamemoderun"),
-            has_wine: binary_in_path("wine"),
+            has_wine: binary_in_path("wine") || binary_in_path("wine64") || has_proton_wine(),
         }
     }
+}
+
+fn has_proton_wine() -> bool {
+    let Ok(home) = std::env::var("HOME") else {
+        return false;
+    };
+    let h = PathBuf::from(home);
+    let roots = [
+        h.join(".local/share/Steam"),
+        h.join(".steam/steam"),
+        h.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
+    ];
+    for root in roots {
+        for sub in ["compatibilitytools.d", "steamapps/common"] {
+            let Ok(rd) = std::fs::read_dir(root.join(sub)) else {
+                continue;
+            };
+            for entry in rd.flatten() {
+                if sub == "steamapps/common"
+                    && !entry.file_name().to_string_lossy().starts_with("Proton")
+                {
+                    continue;
+                }
+                let p = entry.path();
+                if p.join("files/bin/wine").is_file() || p.join("dist/bin/wine").is_file() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn parse_steam_library_vdf(content: &str) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for line in content.lines() {
+        let mut quoted: Vec<String> = Vec::new();
+        let mut chars = line.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '"' {
+                let mut buf = String::new();
+                while let Some(nc) = chars.next() {
+                    if nc == '\\' {
+                        if let Some(esc) = chars.next() {
+                            buf.push(esc);
+                        }
+                    } else if nc == '"' {
+                        break;
+                    } else {
+                        buf.push(nc);
+                    }
+                }
+                quoted.push(buf);
+            }
+        }
+        if quoted.len() >= 2 && quoted[0].eq_ignore_ascii_case("path") {
+            let p = PathBuf::from(&quoted[1]);
+            if !paths.contains(&p) {
+                paths.push(p);
+            }
+        }
+    }
+    paths
 }
 
 fn binary_in_path(name: &str) -> bool {
@@ -83,16 +146,32 @@ impl PlatformLauncher for LinuxLauncher {
     }
 
     fn steam_game_candidates(&self) -> Vec<PathBuf> {
-        let mut out = Vec::new();
+        let mut roots = Vec::new();
         if let Ok(home) = std::env::var("HOME") {
             let h = PathBuf::from(home);
-            out.push(h.join(".steam/steam/steamapps/common/Brawlhalla"));
-            out.push(h.join(".local/share/Steam/steamapps/common/Brawlhalla"));
-            out.push(
-                h.join(".var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/Brawlhalla"),
+            roots.push(h.join(".steam/steam"));
+            roots.push(h.join(".local/share/Steam"));
+            roots.push(
+                h.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
             );
         }
-        out
+        let mut libs: Vec<PathBuf> = Vec::new();
+        for root in &roots {
+            if !libs.contains(root) {
+                libs.push(root.clone());
+            }
+            let vdf = root.join("steamapps/libraryfolders.vdf");
+            if let Ok(text) = std::fs::read_to_string(&vdf) {
+                for lib in parse_steam_library_vdf(&text) {
+                    if !libs.contains(&lib) {
+                        libs.push(lib);
+                    }
+                }
+            }
+        }
+        libs.into_iter()
+            .map(|lib| lib.join("steamapps/common/Brawlhalla"))
+            .collect()
     }
 
     fn exclusive_section_title(&self) -> &'static str {

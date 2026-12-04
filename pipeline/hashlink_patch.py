@@ -50,6 +50,7 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
     thread_c = staged / "src" / "std" / "thread.c"
     ui_win_c = staged / "libs" / "ui" / "ui_win.c"
     fmt_c = staged / "libs" / "fmt" / "fmt.c"
+    sdl_gl_c = staged / "libs" / "sdl" / "gl.c"
 
     # 0. Allow Clang/LLVM on Windows (MSYS2 CLANG64) to use native Win32 wchar_t + <windows.h>
     _replace_once(
@@ -356,6 +357,16 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
         "#endif",
         "fmt_vorbis_end",
     )
+
+    # 9. HashLink's Linux libs/sdl/gl.c includes <GL/glu.h> solely for <GL/gl.h> (zero glu* calls).
+    # Switching to <GL/gl.h> avoids requiring mesa-libGLU-devel on Fedora/Ubuntu/immutable Linux.
+    if sdl_gl_c.exists():
+        _replace_once(
+            sdl_gl_c,
+            "#\tinclude <GL/glu.h>",
+            "#\tinclude <GL/gl.h>",
+            "sdl_gl_no_glu",
+        )
 
     return staged
 
