@@ -150,6 +150,7 @@ pub(crate) fn resolve_python(fallback: &str) -> String {
     for standard in [
         "/usr/bin/python3",
         "/usr/local/bin/python3",
+        "/home/linuxbrew/.linuxbrew/bin/python3",
         "/opt/homebrew/bin/python3",
     ] {
         let cand = PathBuf::from(standard);
@@ -228,20 +229,35 @@ fn apply_spawn_extras(cmd: &mut Command, py_exe: &str) {
 }
 
 #[cfg(all(not(windows), not(target_os = "macos")))]
-fn apply_spawn_extras(cmd: &mut Command, py_exe: &str) {
-    // Desktop (.desktop) launches can inherit a minimal PATH; append missing standard bin dirs.
+fn linux_augmented_path(py_exe: Option<&str>) -> Option<std::ffi::OsString> {
+    // Desktop (.desktop) / Steam Gaming Mode launches can inherit a minimal PATH without
+    // ~/.cargo/bin or Linuxbrew (/home/linuxbrew/.linuxbrew/bin on Bazzite).
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
     let mut extras = Vec::new();
-    if let Some(parent) = PathBuf::from(py_exe).parent() {
-        if parent.is_dir() {
-            extras.push(parent.to_path_buf());
+    if let Some(py) = py_exe {
+        if let Some(parent) = PathBuf::from(py).parent() {
+            if parent.is_dir() {
+                extras.push(parent.to_path_buf());
+            }
         }
     }
     if let Ok(home) = std::env::var("HOME") {
-        extras.push(PathBuf::from(home).join(".local").join("bin"));
+        let h = PathBuf::from(home);
+        extras.push(h.join(".cargo").join("bin"));
+        extras.push(h.join(".local").join("bin"));
+        extras.push(h.join(".linuxbrew").join("bin"));
     }
+    if let Ok(prefix) = std::env::var("HOMEBREW_PREFIX") {
+        let t = prefix.trim();
+        if !t.is_empty() {
+            extras.push(PathBuf::from(t).join("bin"));
+            extras.push(PathBuf::from(t).join("sbin"));
+        }
+    }
+    extras.push(PathBuf::from("/home/linuxbrew/.linuxbrew/bin"));
+    extras.push(PathBuf::from("/home/linuxbrew/.linuxbrew/sbin"));
     extras.push(PathBuf::from("/usr/local/bin"));
     extras.push(PathBuf::from("/usr/bin"));
     for extra in extras {
@@ -249,7 +265,12 @@ fn apply_spawn_extras(cmd: &mut Command, py_exe: &str) {
             dirs.push(extra);
         }
     }
-    if let Ok(joined) = std::env::join_paths(&dirs) {
+    std::env::join_paths(&dirs).ok()
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn apply_spawn_extras(cmd: &mut Command, py_exe: &str) {
+    if let Some(joined) = linux_augmented_path(Some(py_exe)) {
         cmd.env("PATH", joined);
     }
 }
@@ -445,6 +466,12 @@ pub fn stream_command(
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        if let Some(joined) = linux_augmented_path(None) {
+            cmd.env("PATH", joined);
+        }
     }
 
     let _ = tx.send(TaskEvent::Line(format!(

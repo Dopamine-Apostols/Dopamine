@@ -402,6 +402,27 @@ class TestLinuxWineAudioHelper(unittest.TestCase):
                 self.assertTrue((out / "wine-audio" / "dopamine_air.dll.so").is_file())
                 self.assertTrue((out / "wine-audio" / "x86_64-unix" / "dopamine_air.dll.so").is_file())
                 self.assertTrue((out / "wine-audio" / "DopamineBH-Audio.exe.so").is_file())
+            elif shutil.which("x86_64-w64-mingw32-gcc"):
+                self.assertIn("audio_helper", helpers)
+                wrapper = out / "dopamine-audio-helper"
+                self.assertTrue(wrapper.is_file())
+                self.assertTrue(os.access(wrapper, os.X_OK))
+                self.assertTrue((out / "wine-audio" / "Adobe AIR.dll").is_file())
+                self.assertTrue((out / "wine-audio" / "DopamineBH-Audio.exe").is_file())
+
+    def test_bazzite_linuxbrew_and_gl_fallback_wiring(self) -> None:
+        from pipeline.platforms import linux as linux_plat
+
+        self.assertTrue((ROOT / "native" / "linux" / "gl_fallback" / "GL" / "gl.h").is_file())
+        self.assertTrue((ROOT / "native" / "linux" / "gl_fallback" / "GL" / "glext.h").is_file())
+        self.assertIn("DopamineBH-Audio.exe.so", linux_plat.WINE_HELPER_WRAPPER)
+        self.assertIn("DopamineBH-Audio.exe", linux_plat.WINE_HELPER_WRAPPER)
+        self.assertIn("com.valvesoftware.Steam", linux_plat.WINE_HELPER_WRAPPER)
+
+        lin = platforms.get_platform("Linux", "x86_64")
+        sdl_flags = lin.sdl2_cflags()
+        self.assertIn("-idirafter", sdl_flags)
+        self.assertTrue(any(f.endswith("gl_fallback") for f in sdl_flags))
 
 
 class TestPlatformIsolation(unittest.TestCase):
@@ -451,6 +472,7 @@ class TestPlatformIsolation(unittest.TestCase):
 
         rel_ci = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
         for expected in (
+            "runs-on: ubuntu-24.04",
             "DopamineBH-Updater-windows-x64.exe",
             "DopamineBH-Updater-linux-x86_64",
             "DopamineBH-Updater-macos-arm64",
