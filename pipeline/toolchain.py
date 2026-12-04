@@ -264,9 +264,8 @@ def doctor() -> dict[str, object]:
     plat = platforms.current()
     cc = shutil.which("clang")
     if cc is None:
-        cand = Path(plat.c_compiler())
-        if cand.is_file():
-            cc = str(cand)
+        raw_cc = plat.c_compiler()
+        cc = shutil.which(raw_cc) or (raw_cc if Path(raw_cc).is_file() else None)
     return {
         "os": platform.system(),
         "arch": platform.machine(),

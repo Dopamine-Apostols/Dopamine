@@ -18,11 +18,20 @@ WINE_BIN="${DOPAMINE_WINE:-}"
 if [ -z "$WINE_BIN" ]; then
     if command -v wine >/dev/null 2>&1; then
         WINE_BIN="$(command -v wine)"
+    elif command -v wine64 >/dev/null 2>&1; then
+        WINE_BIN="$(command -v wine64)"
     else
         for cand in \\
             "$HOME/.local/share/Steam/compatibilitytools.d"/*/files/bin/wine \\
+            "$HOME/.steam/steam/compatibilitytools.d"/*/files/bin/wine \\
+            "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam/compatibilitytools.d"/*/files/bin/wine \\
             "/usr/share/steam/compatibilitytools.d"/*/files/bin/wine \\
-            "$HOME/.local/share/Steam/steamapps/common"/Proton*/files/bin/wine; do
+            "$HOME/.local/share/Steam/steamapps/common"/Proton*/files/bin/wine \\
+            "$HOME/.local/share/Steam/steamapps/common"/Proton*/dist/bin/wine \\
+            "$HOME/.steam/steam/steamapps/common"/Proton*/files/bin/wine \\
+            "$HOME/.steam/steam/steamapps/common"/Proton*/dist/bin/wine \\
+            "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common"/Proton*/files/bin/wine \\
+            "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common"/Proton*/dist/bin/wine; do
             if [ -x "$cand" ]; then
                 WINE_BIN="$cand"
                 break
@@ -34,6 +43,18 @@ fi
 if [ -z "$WINE_BIN" ] || [ ! -x "$WINE_BIN" ]; then
     echo "dopamine-audio-helper: wine binary not found" >&2
     exit 127
+fi
+
+# When using Steam Proton's wine standalone, add its bundled lib dirs if present.
+WINE_BIN_DIR="$(dirname "$WINE_BIN")"
+WINE_ROOT_DIR="$(dirname "$WINE_BIN_DIR")"
+for libdir in "$WINE_ROOT_DIR/lib64" "$WINE_ROOT_DIR/lib"; do
+    if [ -d "$libdir" ]; then
+        LD_LIBRARY_PATH="$libdir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    fi
+done
+if [ -n "${LD_LIBRARY_PATH:-}" ]; then
+    export LD_LIBRARY_PATH
 fi
 
 WINEPREFIX="${DOPAMINE_WINEPREFIX:-${XDG_CACHE_HOME:-$HOME/.cache}/dopaminebh/wineprefix}"
@@ -48,8 +69,100 @@ export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-mscoree,mshtml=}"
 unset DISPLAY
 unset WAYLAND_DISPLAY
 
-exec "$WINE_BIN" "$WINE_DIR/DopamineBH-Audio.exe.so" "$@"
+if [ -f "$WINE_DIR/DopamineBH-Audio.exe.so" ]; then
+    exec "$WINE_BIN" "$WINE_DIR/DopamineBH-Audio.exe.so" "$@"
+elif [ -f "$WINE_DIR/DopamineBH-Audio.exe" ]; then
+    exec "$WINE_BIN" "$WINE_DIR/DopamineBH-Audio.exe" "$@"
+else
+    echo "dopamine-audio-helper: audio helper binary missing in $WINE_DIR" >&2
+    exit 127
+fi
 """
+
+_SYSTEM_LIB_DIRS = (
+    Path("/usr/lib64"),
+    Path("/usr/lib/x86_64-linux-gnu"),
+    Path("/usr/lib/aarch64-linux-gnu"),
+    Path("/usr/lib"),
+    Path("/lib64"),
+    Path("/lib"),
+)
+
+_BREW_LINK_PKGS = ("libpng", "jpeg-turbo", "libuv", "zlib", "zlib-ng-compat", "sdl2-compat", "sdl2")
+
+
+def _linuxbrew_root() -> Path | None:
+    candidates: list[Path] = []
+    env_prefix = os.environ.get("HOMEBREW_PREFIX", "").strip()
+    if env_prefix:
+        candidates.append(Path(env_prefix))
+    candidates.extend([
+        Path("/home/linuxbrew/.linuxbrew"),
+        Path.home() / ".linuxbrew",
+    ])
+    for cand in candidates:
+        if cand.is_dir():
+            return cand
+    return None
+
+
+def _linuxbrew_opt(pkg: str) -> Path | None:
+    brew = _linuxbrew_root()
+    if brew is None:
+        return None
+    p = brew / "opt" / pkg
+    return p if p.is_dir() else None
+
+
+def _linuxbrew_pkgconfig_env() -> dict[str, str]:
+    env = dict(os.environ)
+    brew = _linuxbrew_root()
+    if brew is None:
+        return env
+    extra: list[str] = []
+    for d in (brew / "lib" / "pkgconfig", brew / "share" / "pkgconfig"):
+        if d.is_dir():
+            extra.append(str(d))
+    for pkg in _BREW_LINK_PKGS:
+        p = brew / "opt" / pkg / "lib" / "pkgconfig"
+        if p.is_dir():
+            extra.append(str(p))
+    if extra:
+        cur = env.get("PKG_CONFIG_PATH", "")
+        parts = ([cur] if cur else []) + [d for d in extra if d not in cur.split(os.pathsep)]
+        env["PKG_CONFIG_PATH"] = os.pathsep.join(parts)
+    return env
+
+
+def _system_linkable_lib(name: str) -> bool:
+    for d in _SYSTEM_LIB_DIRS:
+        if (d / f"lib{name}.so").exists() or (d / f"lib{name}.a").exists():
+            return True
+    return False
+
+
+def _find_system_versioned_so(soname: str) -> Path | None:
+    for d in _SYSTEM_LIB_DIRS:
+        cand = d / soname
+        if cand.exists():
+            return cand
+    return None
+
+
+def _find_tool(name: str) -> str | None:
+    found = shutil.which(name)
+    if found:
+        return found
+    brew = _linuxbrew_root()
+    if brew is not None:
+        cand = brew / "bin" / name
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return str(cand)
+    return None
+
+
+def _gl_fallback_dir() -> Path:
+    return Path(__file__).resolve().parents[2] / "native" / "linux" / "gl_fallback"
 
 
 class LinuxPlatform(PlatformBackend):
@@ -65,10 +178,14 @@ class LinuxPlatform(PlatformBackend):
         return "async-helper"
 
     def c_compiler(self) -> str:
-        return os.environ.get("CC") or ("clang" if shutil.which("clang") else "cc")
+        return os.environ.get("CC") or (
+            "clang" if shutil.which("clang") else (_find_tool("cc") or _find_tool("gcc") or "cc")
+        )
 
     def cxx_compiler(self) -> str:
-        return os.environ.get("CXX") or ("clang++" if shutil.which("clang++") else "c++")
+        return os.environ.get("CXX") or (
+            "clang++" if shutil.which("clang++") else (_find_tool("c++") or _find_tool("g++") or "c++")
+        )
 
     def steam_roots(self) -> list[Path]:
         home = Path.home()
@@ -89,101 +206,182 @@ class LinuxPlatform(PlatformBackend):
 
     def hashlink_base_flags(self, staged: Path, arch: str) -> list[str]:
         del arch
-        return [
-            "-O3", "-std=c11", "-fPIC", "-DLIBHL_EXPORTS", "-DHL_STATIC",
+        flags = [
+            "-O3", "-std=c11", "-fPIC", "-fno-strict-aliasing", "-DLIBHL_EXPORTS", "-DHL_STATIC",
             "-D_GNU_SOURCE",
             f"-I{staged / 'src'}", f"-I{staged / 'include'}",
         ]
+        brew = _linuxbrew_root()
+        if brew is not None:
+            inc = brew / "include"
+            if inc.is_dir():
+                flags += ["-idirafter", str(inc)]
+            for pkg in _BREW_LINK_PKGS:
+                opt = _linuxbrew_opt(pkg)
+                if opt and (opt / "include").is_dir():
+                    flags += ["-idirafter", str(opt / "include")]
+        return flags
 
     def sdl2_cflags(self) -> list[str]:
-        if shutil.which("pkg-config"):
+        flags: list[str] = []
+        pkg_cfg = _find_tool("pkg-config") or _find_tool("pkgconf")
+        if pkg_cfg:
             try:
-                out = subprocess.check_output(["pkg-config", "--cflags", "sdl2"], text=True).strip()
+                out = subprocess.check_output(
+                    [pkg_cfg, "--cflags", "sdl2"],
+                    env=_linuxbrew_pkgconfig_env(),
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                ).strip()
                 if out:
-                    return shlex.split(out)
+                    flags.extend(shlex.split(out))
             except Exception:
                 pass
-        return ["-I/usr/include/SDL2"]
+        if not flags:
+            brew = _linuxbrew_root()
+            candidates: list[Path] = [Path("/usr/include/SDL2")]
+            if brew is not None:
+                candidates.append(brew / "include" / "SDL2")
+            for opt_name in ("sdl2-compat", "sdl2"):
+                opt = _linuxbrew_opt(opt_name)
+                if opt is not None:
+                    candidates.append(opt / "include" / "SDL2")
+            for cand in candidates:
+                if cand.is_dir():
+                    flags.append(f"-I{cand}")
+                    if cand.parent.is_dir() and cand.parent != Path("/usr/include"):
+                        flags.append(f"-I{cand.parent}")
+                    break
+        if not flags:
+            flags.append("-I/usr/include/SDL2")
+        # Ensure parent of SDL2/ is searchable for `#include <SDL2/SDL.h>` when SDL2 lives in Linuxbrew.
+        for f in list(flags):
+            if f.startswith("-I") and f.endswith("/SDL2"):
+                parent = Path(f[2:]).parent
+                if parent != Path("/usr/include") and f"-I{parent}" not in flags:
+                    flags.append(f"-I{parent}")
+        gl_fb = _gl_fallback_dir()
+        if gl_fb.is_dir():
+            flags += ["-idirafter", str(gl_fb)]
+        if "clang" not in Path(self.c_compiler()).name.lower():
+            flags += ["-Wno-int-conversion"]
+        return flags
 
     def native_compile_flags(self, hl_src_patched: Path, native_dir: Path) -> list[str]:
-        return [
+        flags = [
             "-O3", "-fPIC", "-D_GNU_SOURCE",
             f"-I{hl_src_patched / 'src'}",
             f"-I{native_dir / 'common'}",
             f"-I{native_dir}",
             "-DDOPAMINE_HL_NATIVE",
         ]
+        brew = _linuxbrew_root()
+        if brew is not None and (brew / "include").is_dir():
+            flags += ["-idirafter", str(brew / "include")]
+        return flags
 
     def hlc_compile_flags(self, hlc_dir: Path, hl_src_patched: Path, cc: str) -> list[str]:
-        warn_suppress = "-Wno-everything" if "clang" in Path(cc).name.lower() else "-w"
+        is_clang = "clang" in Path(cc).name.lower()
+        warn_flags = ["-Wno-everything"] if is_clang else ["-w", "-Wno-int-conversion", "-Wno-incompatible-pointer-types"]
         return [
             "-O2",
-            warn_suppress,
+            "-fno-strict-aliasing",
+            *warn_flags,
             "-DHL_THREADS",
             f"-I{hlc_dir}",
             f"-I{hl_src_patched / 'src'}",
         ]
 
     def _build_wine_audio_helper(self, out_dir: Path, native_dir: Path, run_cmd: RunCmdFn, cwd: Path) -> Path | None:
-        winegcc = shutil.which("winegcc")
-        winebuild = shutil.which("winebuild")
-        if not winegcc or not winebuild:
-            print(
-                "  | note: winegcc/winebuild not found; skipping Linux Wwise audio helper "
-                "(install wine for game audio)",
-                flush=True,
-            )
-            return None
+        winegcc = _find_tool("winegcc")
+        winebuild = _find_tool("winebuild")
+        mingw_gcc = _find_tool("x86_64-w64-mingw32-gcc")
 
         common_dir = native_dir / "common"
         linux_dir = native_dir / "linux"
         wine_dir = out_dir / "wine-audio"
-        unix_dir = wine_dir / "x86_64-unix"
-        wine_dir.mkdir(parents=True, exist_ok=True)
-        unix_dir.mkdir(parents=True, exist_ok=True)
 
-        spec_file = linux_dir / "dopamine_air.spec"
-        air_dll_target = wine_dir / "dopamine_air.dll"
-        air_so = wine_dir / "dopamine_air.dll.so"
-        air_fake_pe = wine_dir / "Adobe AIR.dll"
-        helper_exe_target = wine_dir / "DopamineBH-Audio.exe"
+        if winegcc and winebuild:
+            unix_dir = wine_dir / "x86_64-unix"
+            wine_dir.mkdir(parents=True, exist_ok=True)
+            unix_dir.mkdir(parents=True, exist_ok=True)
 
-        # 1. MS-ABI Winelib FRE shim (no spaces in output name to avoid winegcc nm quoting bug)
-        run_cmd(
-            [
-                winegcc, "-m64", "-O2", "-shared",
-                str(spec_file),
-                f"-I{common_dir}",
-                str(common_dir / "dopamine_fre.c"),
-                "-o", str(air_dll_target),
-            ],
-            cwd=cwd,
-        )
-        shutil.copy2(air_so, unix_dir / "dopamine_air.dll.so")
+            spec_file = linux_dir / "dopamine_air.spec"
+            air_dll_target = wine_dir / "dopamine_air.dll"
+            air_so = wine_dir / "dopamine_air.dll.so"
+            air_fake_pe = wine_dir / "Adobe AIR.dll"
+            helper_exe_target = wine_dir / "DopamineBH-Audio.exe"
 
-        # 2. Fake PE module named "Adobe AIR.dll" pointing to builtin dopamine_air.dll.so
-        run_cmd(
-            [
-                winebuild, "--dll", "--fake-module", "-m64",
-                "-E", str(spec_file),
-                "-o", str(air_fake_pe),
-            ],
-            cwd=cwd,
-        )
+            # 1. MS-ABI Winelib FRE shim (no spaces in output name to avoid winegcc nm quoting bug)
+            run_cmd(
+                [
+                    winegcc, "-m64", "-O2", "-shared",
+                    str(spec_file),
+                    f"-I{common_dir}",
+                    str(common_dir / "dopamine_fre.c"),
+                    "-o", str(air_dll_target),
+                ],
+                cwd=cwd,
+            )
+            shutil.copy2(air_so, unix_dir / "dopamine_air.dll.so")
 
-        # 3. Winelib audio helper (loopback TCP IPC + COM/WASAPI + POSIX->Wine path translation)
-        run_cmd(
-            [
-                winegcc, "-m64", "-O2",
-                f"-I{common_dir}",
-                str(linux_dir / "audio_helper_linux_wine.c"),
-                "-lole32", "-lws2_32",
-                "-o", str(helper_exe_target),
-            ],
-            cwd=cwd,
-        )
+            # 2. Fake PE module named "Adobe AIR.dll" pointing to builtin dopamine_air.dll.so
+            run_cmd(
+                [
+                    winebuild, "--dll", "--fake-module", "-m64",
+                    "-E", str(spec_file),
+                    "-o", str(air_fake_pe),
+                ],
+                cwd=cwd,
+            )
 
-        # 4. Headless launcher wrapper invoked by native/linux/ane_linux.c
+            # 3. Winelib audio helper (loopback TCP IPC + COM/WASAPI + POSIX->Wine path translation)
+            run_cmd(
+                [
+                    winegcc, "-m64", "-O2",
+                    f"-I{common_dir}",
+                    str(linux_dir / "audio_helper_linux_wine.c"),
+                    "-lole32", "-lws2_32",
+                    "-o", str(helper_exe_target),
+                ],
+                cwd=cwd,
+            )
+        elif mingw_gcc:
+            # Cross-compile standalone Windows x86_64 PE helper + Adobe AIR.dll for Proton/Wine
+            # on immutable distros (e.g. Bazzite) where wine-devel/winegcc is not layered.
+            wine_dir.mkdir(parents=True, exist_ok=True)
+            for stale in (wine_dir / "DopamineBH-Audio.exe.so", wine_dir / "dopamine_air.dll.so"):
+                stale.unlink(missing_ok=True)
+            air_pe = wine_dir / "Adobe AIR.dll"
+            helper_exe = wine_dir / "DopamineBH-Audio.exe"
+            run_cmd(
+                [
+                    mingw_gcc, "-O2", "-shared", "-static-libgcc",
+                    f"-I{common_dir}",
+                    str(common_dir / "dopamine_fre.c"),
+                    "-o", str(air_pe),
+                ],
+                cwd=cwd,
+            )
+            run_cmd(
+                [
+                    mingw_gcc, "-O2", "-static-libgcc",
+                    f"-I{common_dir}",
+                    str(linux_dir / "audio_helper_linux_wine.c"),
+                    "-lole32", "-lws2_32",
+                    "-o", str(helper_exe),
+                ],
+                cwd=cwd,
+            )
+        else:
+            print(
+                "  | note: winegcc/winebuild and x86_64-w64-mingw32-gcc not found; skipping Linux Wwise audio helper "
+                "(install wine or `brew install mingw-w64` for game audio)",
+                flush=True,
+            )
+            return None
+
+        # Headless launcher wrapper invoked by native/linux/ane_linux.c
         helper_wrapper = out_dir / "dopamine-audio-helper"
         helper_wrapper.write_text(WINE_HELPER_WRAPPER, encoding="utf-8")
         helper_wrapper.chmod(0o755)
@@ -216,11 +414,63 @@ class LinuxPlatform(PlatformBackend):
     def link_prefix_flags(self) -> list[str]:
         return []
 
+    def _ensure_host_so_shims(self, out_dir: Path) -> Path | None:
+        """Create link-time unversioned symlinks (e.g. libGL.so -> /usr/lib64/libGL.so.1)
+        on immutable hosts that ship runtime GPU/SDL2 .so files without -devel symlinks."""
+        if not out_dir.is_dir():
+            return None
+        needed: list[tuple[str, str]] = []
+        for lib_name, soname in (("GL", "libGL.so.1"), ("SDL2", "libSDL2-2.0.so.0")):
+            if not _system_linkable_lib(lib_name):
+                target = _find_system_versioned_so(soname)
+                if target is not None:
+                    needed.append((f"lib{lib_name}.so", str(target)))
+        if not needed:
+            return None
+        shim_dir = out_dir / ".sys-libs"
+        shim_dir.mkdir(parents=True, exist_ok=True)
+        for link_name, target in needed:
+            link_path = shim_dir / link_name
+            if link_path.is_symlink() or link_path.exists():
+                link_path.unlink()
+            link_path.symlink_to(target)
+        return shim_dir
+
     def link_flags(self, out_dir: Path) -> list[str]:
         flags: list[str] = []
         fre_so = out_dir / "libAdobeAIR.so"
         if fre_so.exists():
             flags += [str(fre_so), "-Wl,-rpath,$ORIGIN"]
+
+        # Prefer host libGL.so.1 / libSDL2-2.0.so.0 shims (no rpath -> resolves host GPU & SDL2 at runtime).
+        shim_dir = self._ensure_host_so_shims(out_dir)
+        if shim_dir is not None:
+            flags.append(f"-L{shim_dir}")
+
+        # Add Linuxbrew library search paths (+ rpath) ONLY for libraries missing unversioned system .so/.a.
+        brew_lib_dirs: list[Path] = []
+        for lib_name, brew_pkgs in (
+            ("SDL2", ("sdl2-compat", "sdl2")),
+            ("png", ("libpng",)),
+            ("jpeg", ("jpeg-turbo",)),
+            ("turbojpeg", ("jpeg-turbo",)),
+            ("uv", ("libuv",)),
+            ("z", ("zlib", "zlib-ng-compat")),
+        ):
+            if _system_linkable_lib(lib_name):
+                continue
+            if lib_name == "SDL2" and shim_dir is not None and (shim_dir / "libSDL2.so").is_symlink():
+                continue
+            for pkg in brew_pkgs:
+                opt = _linuxbrew_opt(pkg)
+                if opt and (opt / "lib").is_dir():
+                    lib_dir = opt / "lib"
+                    if lib_dir not in brew_lib_dirs:
+                        brew_lib_dirs.append(lib_dir)
+                    break
+        for lib_dir in brew_lib_dirs:
+            flags += [f"-L{lib_dir}", f"-Wl,-rpath,{lib_dir}"]
+
         flags += [
             "-Wl,--export-dynamic",
             "-lSDL2", "-lGL", "-lpng", "-ljpeg", "-lturbojpeg", "-luv", "-lz", "-lm", "-lpthread", "-ldl", "-lstdc++",

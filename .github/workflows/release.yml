@@ -85,7 +85,9 @@ jobs:
 
   build-linux:
     name: Build Linux x86_64 Installer
-    runs-on: ubuntu-latest
+    # Pin to Ubuntu 24.04 (glibc 2.39) so release binaries run on Bazzite/Fedora Atomic (glibc 2.40-2.42),
+    # Ubuntu 24.04+, Debian 13+, SteamOS 3.6+, and Arch/CachyOS without requiring glibc 2.43+.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -116,6 +118,13 @@ jobs:
           ./dist/DopamineBH-Setup-linux-x86_64 --silent --dir build/ci-smoke --skip-deps --skip-toolchain --no-shortcuts
           test -x build/ci-smoke/dopamine-studio-linux
           test -f build/ci-smoke/dopamine.py
+          python3 -c "
+          import re, subprocess, sys
+          for path in ('dist/DopamineBH-Setup-linux-x86_64', 'build/ci-smoke/dopamine-studio-linux'):
+              out = subprocess.check_output(['readelf', '-V', path], text=True)
+              vers = [tuple(int(x) for x in m.split('.')) for m in re.findall(r'GLIBC_(\d+\.\d+)', out)]
+              assert vers and max(vers) <= (2, 39), f'{path} requires glibc > 2.39: {max(vers)}'
+          "
           rm -rf build/ci-smoke
 
       - uses: actions/upload-artifact@v4
@@ -131,6 +140,12 @@ jobs:
         run: |
           ./dist/DopamineBH-Updater-linux-x86_64 --help | grep -q "DopamineBH Studio Updater"
           ./dist/DopamineBH-Updater-linux-x86_64 --check-deps | python3 -c "import json, sys; d = json.load(sys.stdin); assert d['os'] == 'linux', d"
+          python3 -c "
+          import re, subprocess
+          out = subprocess.check_output(['readelf', '-V', 'dist/DopamineBH-Updater-linux-x86_64'], text=True)
+          vers = [tuple(int(x) for x in m.split('.')) for m in re.findall(r'GLIBC_(\d+\.\d+)', out)]
+          assert vers and max(vers) <= (2, 39), f'updater requires glibc > 2.39: {max(vers)}'
+          "
 
       - uses: actions/upload-artifact@v4
         with:

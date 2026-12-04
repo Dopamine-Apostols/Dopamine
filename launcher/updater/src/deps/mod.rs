@@ -302,6 +302,25 @@ pub fn build_tool_env(python: Option<&Path>) -> Vec<(&'static str, String)> {
         push_unique(&mut dirs, PathBuf::from("/usr/local/bin"), true);
     }
 
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(prefix) = std::env::var("HOMEBREW_PREFIX") {
+            let trimmed = prefix.trim();
+            if !trimmed.is_empty() {
+                push_unique(&mut dirs, PathBuf::from(trimmed).join("bin"), true);
+                push_unique(&mut dirs, PathBuf::from(trimmed).join("sbin"), true);
+            }
+        }
+        push_unique(&mut dirs, PathBuf::from("/home/linuxbrew/.linuxbrew/bin"), true);
+        push_unique(&mut dirs, PathBuf::from("/home/linuxbrew/.linuxbrew/sbin"), true);
+        if let Ok(home) = std::env::var("HOME") {
+            let trimmed = home.trim();
+            if !trimmed.is_empty() {
+                push_unique(&mut dirs, PathBuf::from(trimmed).join(".linuxbrew/bin"), true);
+            }
+        }
+    }
+
     if let Some(existing) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&existing) {
             push_unique(&mut dirs, dir, false);

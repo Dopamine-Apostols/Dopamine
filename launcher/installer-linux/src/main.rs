@@ -303,7 +303,7 @@ impl InstallerApp {
 
             let (wine_text, wine_badge, wine_col) = if self.prereqs.wine_ready {
                 (
-                    "wine + winegcc + winebuild detected (PipeWire/PulseAudio Wwise bridge)"
+                    "Wine / Proton Wwise audio bridge ready (PipeWire / PulseAudio)"
                         .to_string(),
                     "READY",
                     STATUS_OK,
@@ -381,22 +381,27 @@ impl InstallerApp {
                     .color(TEXT_PRIMARY),
             );
             ui.add_space(4.0);
-            let pkg_mgr_label = self
-                .prereqs
-                .resolved_distro()
-                .pkg_manager()
-                .map(|m| format!("Install missing system packages via {m} (prompts with pkexec)"))
-                .unwrap_or_else(|| {
-                    "Install missing system packages (unsupported distro — manual install needed)"
-                        .to_string()
-                });
+            let distro = self.prereqs.resolved_distro();
+            let pkg_mgr_label = if !distro.needs_elevation() {
+                "Install missing packages via brew (user-local, no admin or reboot)".to_string()
+            } else {
+                distro
+                    .pkg_manager()
+                    .map(|m| format!("Install missing system packages via {m} (prompts with pkexec)"))
+                    .unwrap_or_else(|| {
+                        "Install missing system packages (unsupported distro — manual install needed)"
+                            .to_string()
+                    })
+            };
             ui.checkbox(&mut self.opts.install_deps, pkg_mgr_label);
+            let wine_label = if distro == LinuxDistro::FedoraAtomic {
+                "Include MinGW-w64 (builds Wwise audio helper for Steam Proton / Wine)"
+            } else {
+                "Include Wine (wine / winegcc / winebuild) for native Wwise game audio"
+            };
             ui.add_enabled(
                 self.opts.install_deps,
-                egui::Checkbox::new(
-                    &mut self.opts.with_wine,
-                    "Include Wine (wine / winegcc / winebuild) for native Wwise game audio",
-                ),
+                egui::Checkbox::new(&mut self.opts.with_wine, wine_label),
             );
             ui.checkbox(
                 &mut self.opts.bootstrap_toolchain,
@@ -654,7 +659,7 @@ fn print_help() {
     println!("Usage: DopamineBH-Setup-linux-x86_64 [OPTIONS]");
     println!("  --silent, -s        Run headless installation without GUI");
     println!("  --dir <path>        Override install directory (default: $XDG_DATA_HOME/DopamineBH)");
-    println!("  --skip-deps         Skip system package installation (pacman/apt-get/dnf)");
+    println!("  --skip-deps         Skip system package installation (pacman/apt-get/dnf/brew)");
     println!("  --with-wine         Include Wine packages for Wwise game audio (default)");
     println!("  --no-wine           Skip optional Wine packages");
     println!("  --skip-toolchain    Skip `dopamine.py setup` portable toolchain bootstrap");
