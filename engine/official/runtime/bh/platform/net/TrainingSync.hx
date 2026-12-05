@@ -54,6 +54,13 @@ private typedef SettingSnapshot = {
     teamDamage:Bool
 };
 
+private typedef TrainingMgrSnapshot = {
+    resetTime:UInt,
+    shouldJump:Bool,
+    shouldDodge:Bool,
+    shouldAttack:Bool
+};
+
 class TrainingSync {
     public static inline var CMD_PAUSE:Int = 1;
     public static inline var CMD_STEP_FWD:Int = 2;
@@ -74,6 +81,8 @@ class TrainingSync {
     static var previewingUi:Bool = false;
     static var swapHistory:Array<SwapRecord> = [];
     static var settingHistory:Array<SettingSnapshot> = [];
+    static var tmSnapshots:haxe.ds.IntMap<TrainingMgrSnapshot> = new haxe.ds.IntMap();
+    static var tmPrunedUpTo:Int = 0;
     static var pendingMenuVal:haxe.ds.IntMap<Int> = new haxe.ds.IntMap();
     static var pendingMenuCount:Int = 0;
     static var pendingDrift:Null<Int> = null;
@@ -104,6 +113,8 @@ class TrainingSync {
         previewingUi = false;
         swapHistory = [];
         settingHistory = [];
+        tmSnapshots = new haxe.ds.IntMap();
+        tmPrunedUpTo = 0;
         pendingMenuVal = new haxe.ds.IntMap();
         pendingMenuCount = 0;
         pendingDrift = null;
@@ -250,7 +261,22 @@ class TrainingSync {
     public static function onSimStep(core:Dynamic, simTime:UInt):Void {
         if (!OnlineTraining.active) return;
         P2PSession.onSimStep(core, simTime);
-        if (!port.runtime.As3.toBool(core.mbDoRollback)) {
+        var stepFrame = Std.int(simTime) >> 4;
+        var isRollback = port.runtime.As3.toBool(core.mbDoRollback);
+        var snapFrame = isRollback ? ((Std.int(port.runtime.As3.toUInt(core.mServerTimeRollback)) >> 4) + 1) : -1;
+        // SavedGameState does not serialize TrainingManager (bot reset deadline + reaction flags),
+        // because vanilla Training Mode is offline-only. Snapshot it in lockstep with GameCore's
+        // (stepFrame % 5) == 1 save states so rollbacks never skew bot reset timing or reactions.
+        if (core.mTrainingManager != null && (stepFrame % 5) == 1 && !(isRollback && stepFrame == snapFrame)) {
+            var tm:Dynamic = core.mTrainingManager;
+            tmSnapshots.set(stepFrame, {
+                resetTime: port.runtime.As3.toUInt(tm.var_15255),
+                shouldJump: port.runtime.As3.toBool(tm.mbTrainingBotShouldJump),
+                shouldDodge: port.runtime.As3.toBool(tm.mbTrainingBotShouldDodge),
+                shouldAttack: port.runtime.As3.toBool(tm.mbTrainingBotShouldAttack)
+            });
+        }
+        if (!isRollback) {
             var curF = P2PSession.currentFrame(core);
             if (curF > 120) {
                 var cutoff = curF - 120;
@@ -259,6 +285,17 @@ class TrainingSync {
                 }
                 if (settingHistory.length > 0 && settingHistory[0].execFrame < cutoff) {
                     settingHistory = settingHistory.filter(s -> s.execFrame >= cutoff);
+                }
+            }
+            if (curF > 4000) {
+                var tmCutoff = curF - 4000;
+                if (tmCutoff > tmPrunedUpTo) {
+                    var f = tmPrunedUpTo + 1;
+                    while (f <= tmCutoff) {
+                        if ((f % 5) == 1 && (f % 300) != 1) tmSnapshots.remove(f);
+                        f++;
+                    }
+                    tmPrunedUpTo = tmCutoff;
                 }
             }
         }
@@ -296,6 +333,14 @@ class TrainingSync {
     // at their exact execFrame during re-simulation.
     static function beforeRollback(c:Dynamic, snapFrame:Int):Void {
         if (c == null) return;
+        if (c.mTrainingManager != null && tmSnapshots.exists(snapFrame)) {
+            var tmSnap = tmSnapshots.get(snapFrame);
+            var tm:Dynamic = c.mTrainingManager;
+            tm.var_15255 = tmSnap.resetTime;
+            tm.mbTrainingBotShouldJump = tmSnap.shouldJump;
+            tm.mbTrainingBotShouldDodge = tmSnap.shouldDodge;
+            tm.mbTrainingBotShouldAttack = tmSnap.shouldAttack;
+        }
         if (swapHistory.length > 0) {
             var restoredTargets = new haxe.ds.IntMap<Bool>();
             for (rec in swapHistory) {

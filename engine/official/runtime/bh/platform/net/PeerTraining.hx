@@ -366,6 +366,12 @@ class PeerTraining {
             m.method_1044();
             m.method_3663();
             if (c != null && c.mItemManager != null) c.mItemManager.method_2259();
+            if (c != null && c.mTrainingManager != null) {
+                c.mTrainingManager.var_15255 = port.runtime.As3.toUInt(0);
+                c.mTrainingManager.mbTrainingBotShouldJump = false;
+                c.mTrainingManager.mbTrainingBotShouldDodge = false;
+                c.mTrainingManager.mbTrainingBotShouldAttack = false;
+            }
         } catch (e:Dynamic) {
             Platform.log("peer training defaults: " + Std.string(e));
         }

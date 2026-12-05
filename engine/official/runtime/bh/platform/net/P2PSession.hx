@@ -43,6 +43,7 @@ class P2PSession {
     static inline var MAX_PREDICTION:Int = 8;
     static inline var HASH_INTERVAL:Int = 30;
     static inline var PING_MS:Float = 400.0;
+    static inline var PRE_READY_PING_MS:Float = 100.0;
     static inline var READY_MS:Float = 80.0;
     static inline var RESEND_INPUT_MS:Float = 50.0;
     static inline var CMD_RESEND_MS:Float = 80.0;
@@ -809,7 +810,8 @@ class P2PSession {
     public static function beforeSimulation(core:Dynamic):Void {
         if (!isActive() || !OnlineTraining.active || core == null) return;
         var t = now();
-        if (t - lastPingAt >= PING_MS) sendPing();
+        var pingInterval = ready ? PING_MS : PRE_READY_PING_MS;
+        if (t - lastPingAt >= pingInterval) sendPing();
 
         // Wait until the Match Preview finishes (mbHasReceivedGameTime == true) on BOTH peers
         // before letting simulation frame 1 begin.
@@ -865,8 +867,13 @@ class P2PSession {
                 if (localLatestFrame >= 0 && t - lastInputSendAt >= 16.0) {
                     sendLocalInputs(localLatestFrame);
                 }
-            } else if (remoteConfirmedFrame >= 0 && curFrame > remoteConfirmedFrame + 2 + inputDelay) {
-                core.var_883 = -1;
+            } else if (remoteConfirmedFrame >= 0) {
+                var halfRttFrames = ping > 0 ? Std.int((ping + 15) / 32) : 1;
+                var targetLead = halfRttFrames - inputDelay + 1;
+                if (targetLead < 1) targetLead = 1;
+                if (curFrame > remoteConfirmedFrame + targetLead) {
+                    core.var_883 = -1;
+                }
             }
         }
 

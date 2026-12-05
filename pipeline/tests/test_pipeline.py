@@ -1899,6 +1899,12 @@ class SimCore {
     public var var_883:Int = 0;
     public var var_11234:Int = 0;
     public var mGameSettings:Dynamic = {mFlags: (3 : UInt), mScoringType: 1};
+    public var mTrainingManager:Dynamic = {
+        var_15255: (0 : UInt),
+        mbTrainingBotShouldJump: false,
+        mbTrainingBotShouldDodge: false,
+        mbTrainingBotShouldAttack: false
+    };
     public var mProfileManager:Dynamic;
     public var var_14909:Dynamic = {mLevelType: {mLevelName: "SmallBrawlhaven"}};
     public var snapshots:IntMap<SnapState> = new IntMap();
@@ -2745,6 +2751,94 @@ class TestOnlineTrainingMain {
         for (f in 2...20) {
             assertEq(hitchFramesSent.exists(f), true, "18-frame hitch transmitted frame " + f + " (no frames dropped past REDUNDANCY=12)");
         }
+
+        // --- PASS 5: TrainingManager bot reset timer (var_15255) & reaction flags survive rollback ---
+        // Reproduces the exact bug where one peer predicts across a bot reset (clearing var_15255 = 0)
+        // or predicts a late hit (pushing var_15255 forward), then rolls back: without TrainingManager
+        // snapshotting in TrainingSync, the bot resets on different frames on Host vs Guest.
+        function runBotResetRollbackSim(withLagAndRollback:Bool):String {
+            ItemData.sItemIdCounter = 0;
+            var c = new SimCore(0);
+            var m = new FakeTrainingMenu(c);
+            ScreenManager.owner = c;
+            ScreenManager.screenTrainingMenu = m;
+            OnlineTraining.active = true;
+            OnlineTraining.localSlot = 1;
+            TrainingSync.reset();
+            TrainingSync.init();
+            P2PSession.pipe = { name: "tm", send: function(_:Dynamic, _b:ByteArray):Void {} };
+            P2PSession.start(95, 1);
+            var r = new ByteArray(); r.writeByte(1); r.writeInt(95); r.writeByte(0);
+            P2PSession.pipeReceived(r);
+
+            // Host hits the bot on frame 10 (bits=1 -> sets reset deadline to frame 20 = 320ms),
+            // then stays neutral on frames 11..17, then hits AGAIN on frame 18 (bits=1 -> pushes deadline to frame 28 = 448ms)!
+            function hostBits(f:Int):Int return (f == 10 || f == 18) ? 1 : 0;
+            function feedFrame(f:Int):Void {
+                var p = new ByteArray();
+                p.writeByte(2); p.writeInt(95); p.writeByte(0); p.writeInt(f); p.writeByte(1);
+                p.writeInt(f); p.writeShort(hostBits(f)); p.writeShort(0);
+                P2PSession.pipeReceived(p);
+            }
+
+            // Step 35 frames: with lag=4f, Guest predicts frames 18..21 as bits=0, so at frame 20
+            // Guest's bot RESETS (clearing var_15255=0 and resetting posX=300, dmg=0)! Then at tick 22
+            // Host's frame 18 (bits=1) arrives, rolling Guest back to snap frame 16: TrainingSync MUST
+            // restore var_15255=320 so frame 18's hit re-pushes var_15255=448 and resets at frame 28!
+            for (tick in 0...36) {
+                if (!withLagAndRollback) {
+                    feedFrame(tick);
+                } else if (tick >= 4) {
+                    feedFrame(tick - 4);
+                }
+                c.mServerTimeLastTick = c.mServerTimeThisTick;
+                c.mServerTimeThisTick = cast (Std.int(c.mServerTimeThisTick) + 16);
+                P2PSession.beforeSimulation(c);
+                var curT:UInt = cast (Std.int(c.mServerTimeThisTick) - (Std.int(c.mServerTimeThisTick) % 16));
+                var lastT:UInt = cast (Std.int(c.mServerTimeLastTick) - (Std.int(c.mServerTimeLastTick) % 16));
+                if (c.mbDoRollback) {
+                    var snapT:UInt = cast (Std.int(c.mServerTimeRollback) + 16);
+                    @:privateAccess c.loadSnap(Std.int(snapT) >> 4);
+                    lastT = c.mServerTimeRollback;
+                }
+                var steps = curT > lastT ? ((Std.int(curT) - Std.int(lastT)) >> 4) : 0;
+                var simT = lastT;
+                for (si in 0...steps) {
+                    simT = cast (Std.int(simT) + 16);
+                    TrainingSync.onSimStep(c, simT);
+                    var sf = Std.int(simT) >> 4;
+                    if (!(c.mbDoRollback && si == 0) && (sf % 5) == 1) {
+                        @:privateAccess c.saveSnap(sf);
+                    }
+                    var bot = c.mEntities[2];
+                    var hBits = RemoteInput.bitsAt(c.mEntities[0].mPlayerInput, simT);
+                    var tm = c.mTrainingManager;
+                    if (hBits == 1) {
+                        // Simulate a hit on the dummy: knocks it back, adds damage, sets reset timer +160ms
+                        bot.posX += 40.0;
+                        bot.var_2936 += 25;
+                        tm.var_15255 = cast (Std.int(simT) + 160);
+                        tm.mbTrainingBotShouldDodge = true;
+                    } else if (tm.var_15255 != 0 && simT >= tm.var_15255) {
+                        // Simulate TrainingManager.method_2077 bot damage & position reset
+                        bot.posX = 300.0;
+                        bot.var_2936 = 0;
+                        tm.var_15255 = 0;
+                        tm.mbTrainingBotShouldDodge = false;
+                    }
+                }
+                c.mbDoRollback = false;
+            }
+            if (withLagAndRollback) {
+                for (f in 32...37) feedFrame(f);
+                c.mbGameSteppingPaused = true;
+                c.stepTick(1, 0);
+            }
+            return stateSummary(c) + "|tm=" + c.mTrainingManager.var_15255 + ":" + c.mTrainingManager.mbTrainingBotShouldDodge;
+        }
+        var tmRef = runBotResetRollbackSim(false);
+        var tmRollback = runBotResetRollbackSim(true);
+        assertEq(tmRollback, tmRef, "TrainingManager reset timer and reaction flags converge identically across rollbacks");
     }
 }
 """,
@@ -2777,6 +2871,15 @@ class TestOnlineTrainingMain {
             any("method_5055" in p and "ScreenManager.screenTrainingMenu.isActive" in p for p in gamecore_patches),
             "GameCore.method_5055 must route keyboard/controller input to UI when ScreenTrainingMenu is active",
         )
+
+    def test_dummy_drift_and_recovery_emit_input_sampled(self) -> None:
+        for rel in (
+            "engine/official/runtime/bh/platform/DummyDrift.hx",
+            "engine/official/runtime/bh/platform/DummyRecovery.hx",
+        ):
+            src = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("state.var_14079 =", src, f"{rel} must keep PlayerInput.var_14079 in sync")
+            self.assertIn("Hooks.inputSampled.fire3", src, f"{rel} must emit Hooks.inputSampled so P2PSession syncs dummy inputs")
 
 
 if __name__ == "__main__":

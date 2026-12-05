@@ -154,6 +154,8 @@ class DummyRecovery {
         if (RemoteInput.bitsAt(state, time) != 0) {
             RemoteInput.feed(state, time, 0);
         }
+        state.var_14079 = port.runtime.As3.toUInt(0);
+        Hooks.inputSampled.fire3(state, time, port.runtime.As3.toUInt(0));
         return true;
     }
 }
