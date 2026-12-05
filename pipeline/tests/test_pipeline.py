@@ -2484,6 +2484,267 @@ class TestOnlineTrainingMain {
 
         assertEq(P2PSession.desyncCount, 0, "zero desyncs at delay=2 with snapshot-boundary swaps");
         assertEq(gFinal2, hFinal2, "bit-for-bit identical final state at delay=2 with snapshot-boundary swaps");
+
+        // --- PASS 4A: Heavy packet loss (25% random drops + 22-frame burst blackout > REDUNDANCY=12
+        // + startup drops + out-of-order delivery) with non-zero Host, Guest, and Dummy bot inputs! ---
+        function hostInput4(f:Int):UInt return (f % 3 == 0) ? 1 : ((f % 5 == 0) ? 2 : 0);
+        function guestInput4(f:Int):UInt return (f % 4 == 1) ? 2 : ((f % 6 == 0) ? 1 : 0);
+        function botInput4(f:Int):UInt return (f % 7 < 2) ? 1 : ((f % 11 == 0) ? 2 : 0);
+
+        var hToG4:Array<PacketRecord> = [];
+        var maxPktFramesSeen = 0;
+        ItemData.sItemIdCounter = 0;
+        var hCore4 = new SimCore(0);
+        var hMenu4 = new FakeTrainingMenu(hCore4);
+        ScreenManager.owner = hCore4;
+        ScreenManager.screenTrainingMenu = hMenu4;
+        OnlineTraining.active = true;
+        OnlineTraining.localSlot = 0;
+        TrainingSync.reset();
+        TrainingSync.init();
+        P2PSession.pipe = {
+            name: "lossy",
+            send: function(_:Dynamic, b:ByteArray):Void {
+                var c = b.clone();
+                if (c.length >= 11 && c.bytes[0] == 2) {
+                    var cnt = c.bytes[10] & 0xff;
+                    if (cnt > maxPktFramesSeen) maxPktFramesSeen = cnt;
+                    assertEq(cnt <= 64, true, "PKT_INPUT chunk size stays within safe MTU cap");
+                }
+                hToG4.push({sentFrame: P2PSession.currentFrame(hCore4), data: c});
+            }
+        };
+        P2PSession.start(77, 0);
+        var rdy4A = new ByteArray(); rdy4A.writeByte(1); rdy4A.writeInt(77); rdy4A.writeByte(1);
+        P2PSession.pipeReceived(rdy4A);
+
+        // Run Host for 120 frames. During frames 31..52 (22 frames > REDUNDANCY=12!), all Host->Guest
+        // packets are dropped, so Guest's ack stays stuck at 30 until recovery packets arrive around frame 57!
+        var t4 = 0;
+        while (P2PSession.currentFrame(hCore4) < 120 && t4 < 300) {
+            t4++;
+            var cf = P2PSession.currentFrame(hCore4);
+            // Feed Guest's inputs (lagged by 2f, with ack frozen at 30 across the blackout + RTT!)
+            if (cf >= 2) {
+                var gf = cf - 2;
+                var ackVal = (cf >= 31 && cf <= 56) ? 30 : cf;
+                var pkt = new ByteArray();
+                pkt.writeByte(2); pkt.writeInt(77); pkt.writeByte(1); pkt.writeInt(ackVal); pkt.writeByte(1);
+                pkt.writeInt(gf); pkt.writeShort(cast guestInput4(gf)); pkt.writeShort(0);
+                P2PSession.pipeReceived(pkt);
+            }
+            // Step Host with non-zero bot inputs too
+            hCore4.mServerTimeLastTick = hCore4.mServerTimeThisTick;
+            hCore4.mServerTimeThisTick = cast (Std.int(hCore4.mServerTimeThisTick) + 16);
+            P2PSession.beforeSimulation(hCore4);
+            var curT4:UInt = cast (Std.int(hCore4.mServerTimeThisTick) - (Std.int(hCore4.mServerTimeThisTick) % 16));
+            var lastT4:UInt = cast (Std.int(hCore4.mServerTimeLastTick) - (Std.int(hCore4.mServerTimeLastTick) % 16));
+            if (curT4 != lastT4) {
+                var fSample = Std.int(curT4) >> 4;
+                var hBits = hostInput4(fSample);
+                var bBits = botInput4(fSample);
+                RemoteInput.feed(hCore4.mEntities[0].mPlayerInput, curT4, hBits);
+                hCore4.mEntities[0].mPlayerInput.var_14079 = hBits;
+                bh.platform.Hooks.inputSampled.fire3(hCore4.mEntities[0].mPlayerInput, curT4, hBits);
+                RemoteInput.feed(hCore4.mEntities[2].mPlayerInput, curT4, bBits);
+                hCore4.mEntities[2].mPlayerInput.var_14079 = bBits;
+                bh.platform.Hooks.inputSampled.fire3(hCore4.mEntities[2].mPlayerInput, curT4, bBits);
+                P2PSession.onInputsFlushed(curT4);
+            }
+            if (hCore4.mbDoRollback) {
+                var snapT:UInt = cast (Std.int(hCore4.mServerTimeRollback) + 16);
+                @:privateAccess hCore4.loadSnap(Std.int(snapT) >> 4);
+                lastT4 = hCore4.mServerTimeRollback;
+            }
+            var steps4 = curT4 > lastT4 ? ((Std.int(curT4) - Std.int(lastT4)) >> 4) : 0;
+            var simT4 = lastT4;
+            for (si in 0...steps4) {
+                simT4 = cast (Std.int(simT4) + 16);
+                TrainingSync.onSimStep(hCore4, simT4);
+                var sf4 = Std.int(simT4) >> 4;
+                if (!(hCore4.mbDoRollback && si == 0) && (sf4 % 5) == 1) {
+                    @:privateAccess hCore4.saveSnap(sf4);
+                }
+                for (e in hCore4.mEntities) {
+                    var bits = RemoteInput.bitsAt(e.mPlayerInput, simT4);
+                    var dir = ((bits & 1) != 0 ? 1.0 : 0.0) - ((bits & 2) != 0 ? 1.0 : 0.0);
+                    e.velX = dir * e.speed;
+                    e.posX += e.velX;
+                }
+            }
+            hCore4.mbDoRollback = false;
+        }
+        // Feed remaining final guest inputs to Host
+        for (gf in 115...121) {
+            var pkt = new ByteArray();
+            pkt.writeByte(2); pkt.writeInt(77); pkt.writeByte(1); pkt.writeInt(120); pkt.writeByte(1);
+            pkt.writeInt(gf); pkt.writeShort(cast guestInput4(gf)); pkt.writeShort(0);
+            P2PSession.pipeReceived(pkt);
+        }
+        hCore4.mbGameSteppingPaused = true;
+        hCore4.stepTick(0, hostInput4(120));
+        var hFinal4 = stateSummary(hCore4);
+        assertEq(maxPktFramesSeen > 12, true, "ack-driven retransmission expanded past REDUNDANCY=12 during blackout");
+
+        // Now replay Host's packets to Guest through a brutal lossy + out-of-order channel:
+        // - Drop startup packets (sentFrame <= 2)
+        // - Drop EVERY packet during the 22-frame blackout (sentFrame 31..52)
+        // - Drop ~25% of all other packets (sentFrame % 4 == 1)
+        // - Deliver surviving packets out of order (reverse order + 2-frame jitter)
+        ItemData.sItemIdCounter = 0;
+        var gCore4 = new SimCore(0);
+        var gMenu4 = new FakeTrainingMenu(gCore4);
+        ScreenManager.owner = gCore4;
+        ScreenManager.screenTrainingMenu = gMenu4;
+        OnlineTraining.active = true;
+        OnlineTraining.localSlot = 1;
+        TrainingSync.reset();
+        TrainingSync.init();
+        P2PSession.pipe = { name: "lossy", send: function(_:Dynamic, _b:ByteArray):Void {} };
+        P2PSession.start(77, 1);
+        var rdy4B = new ByteArray(); rdy4B.writeByte(1); rdy4B.writeInt(77); rdy4B.writeByte(0);
+        P2PSession.pipeReceived(rdy4B);
+
+        var kept4:Array<PacketRecord> = [];
+        for (rec in hToG4) {
+            var sf = rec.sentFrame;
+            if (sf <= 2) continue; // startup drop
+            if (sf >= 31 && sf <= 52) continue; // 22-frame consecutive blackout (> REDUNDANCY=12!)
+            if (sf < 118 && (sf % 4) == 1) continue; // 25% random drop throughout match
+            kept4.push(rec);
+        }
+        var del4 = [for (_ in kept4) false];
+        var gt4 = 0;
+        var wallTick4 = 0;
+        while (P2PSession.currentFrame(gCore4) < 120 && gt4 < 400) {
+            gt4++;
+            wallTick4++;
+            // Deliver packets based on wall-clock ticks (even while Guest is stalled at MAX_PREDICTION!)
+            // in reverse order to simulate UDP reordering!
+            var i = kept4.length - 1;
+            while (i >= 0) {
+                var jitter = (i % 3);
+                if (!del4[i] && kept4[i].sentFrame + 2 + jitter <= wallTick4) {
+                    del4[i] = true;
+                    P2PSession.pipeReceived(kept4[i].data.clone());
+                }
+                i--;
+            }
+            var cf = P2PSession.currentFrame(gCore4);
+            // Note: SimCore.stepTick samples guestInput4 at curFrame+1 (the tick's curTime)
+            gCore4.stepTick(1, guestInput4(cf + 1));
+        }
+        for (i in 0...kept4.length) {
+            if (!del4[i]) {
+                del4[i] = true;
+                P2PSession.pipeReceived(kept4[i].data.clone());
+            }
+        }
+        gCore4.mbGameSteppingPaused = true;
+        gCore4.stepTick(1, guestInput4(120));
+        var gFinal4 = stateSummary(gCore4);
+
+        assertEq(P2PSession.currentFrame(gCore4), 120, "Guest recovered from 22-frame blackout and reached frame 120");
+        assertEq(P2PSession.desyncCount, 0, "zero desyncs across 25% loss + 22-frame burst blackout + reordering");
+        assertEq(P2PSession.waitCount > 0, true, "Guest stalled at MAX_PREDICTION during blackout instead of fabricating inputs");
+        assertEq(gFinal4, hFinal4, "bit-for-bit identical final state across Host and Guest after heavy packet loss");
+
+        // --- PASS 4B: Out-of-order single-frame gap (frame 3 arrives before frame 2) ---
+        // Verifies: (1) remoteConfirmedFrame does NOT skip over missing frame 2,
+        // (2) buffered frame 3 is NOT overwritten by frame 1's hold during prediction/rollback,
+        // (3) once frame 2 arrives late, rollback converges bit-for-bit with zero-loss reference.
+        function runSingleGapScenario(outOfOrder:Bool):String {
+            ItemData.sItemIdCounter = 0;
+            var c = new SimCore(0);
+            var m = new FakeTrainingMenu(c);
+            ScreenManager.owner = c;
+            ScreenManager.screenTrainingMenu = m;
+            OnlineTraining.active = true;
+            OnlineTraining.localSlot = 1;
+            TrainingSync.reset();
+            TrainingSync.init();
+            P2PSession.pipe = { name: "ooo", send: function(_:Dynamic, _b:ByteArray):Void {} };
+            P2PSession.start(88, 1);
+            var r = new ByteArray(); r.writeByte(1); r.writeInt(88); r.writeByte(0);
+            P2PSession.pipeReceived(r);
+
+            function sendSingle(f:Int, bits:Int, botBits:Int):Void {
+                var p = new ByteArray();
+                p.writeByte(2); p.writeInt(88); p.writeByte(0); p.writeInt(f); p.writeByte(1);
+                p.writeInt(f); p.writeShort(bits); p.writeShort(botBits);
+                P2PSession.pipeReceived(p);
+            }
+
+            sendSingle(0, 0, 0);
+            sendSingle(1, 0, 0);
+            if (!outOfOrder) {
+                sendSingle(2, 1, 2);
+                sendSingle(3, 2, 1);
+                sendSingle(4, 1, 0);
+                sendSingle(5, 0, 1);
+            } else {
+                // Deliver frame 3 BEFORE frame 2!
+                sendSingle(3, 2, 1);
+            }
+            for (step in 1...6) {
+                if (outOfOrder && step == 4) {
+                    // Verify remoteConfirmedFrame stayed at 1 while frame 2 is missing!
+                    assertEq(@:privateAccess P2PSession.remoteConfirmedFrame, 1, "remoteConfirmedFrame stays contiguous at 1 before frame 2 arrives");
+                    // Now deliver missing frame 2 and future frames 4, 5
+                    sendSingle(2, 1, 2);
+                    assertEq(@:privateAccess P2PSession.remoteConfirmedFrame, 3, "remoteConfirmedFrame jumps contiguously 1->3 once frame 2 arrives");
+                    sendSingle(4, 1, 0);
+                    sendSingle(5, 0, 1);
+                }
+                c.stepTick(1, 0);
+            }
+            c.mbGameSteppingPaused = true;
+            c.stepTick(1, 0);
+            return stateSummary(c);
+        }
+        var refGap = runSingleGapScenario(false);
+        var oooGap = runSingleGapScenario(true);
+        assertEq(oooGap, refGap, "out-of-order gap converges bit-for-bit with zero-loss reference");
+
+        // --- PASS 4C: Single-tick 18-frame hitch (> REDUNDANCY=12) transmits ALL 18 frames ---
+        ItemData.sItemIdCounter = 0;
+        var hitchCore = new SimCore(0);
+        ScreenManager.owner = hitchCore;
+        OnlineTraining.active = true;
+        OnlineTraining.localSlot = 0;
+        TrainingSync.reset();
+        TrainingSync.init();
+        var hitchFramesSent = new IntMap<Bool>();
+        P2PSession.pipe = {
+            name: "hitch",
+            send: function(_:Dynamic, b:ByteArray):Void {
+                var c = b.clone();
+                if (c.length >= 11 && c.bytes[0] == 2) {
+                    c.position = 10;
+                    var cnt = c.readUnsignedByte();
+                    for (_ in 0...cnt) {
+                        var ff = c.readInt();
+                        c.readUnsignedShort();
+                        c.readUnsignedShort();
+                        hitchFramesSent.set(ff, true);
+                    }
+                }
+            }
+        };
+        P2PSession.start(91, 0);
+        var rH = new ByteArray(); rH.writeByte(1); rH.writeInt(91); rH.writeByte(1);
+        P2PSession.pipeReceived(rH);
+        hitchCore.stepTick(0, 1); // ready = true, localLatestFrame = 1
+        // Peer acks frame 1, then local PC hitches 18 frames in one tick (frame 1 -> frame 19)!
+        var ackH = new ByteArray();
+        ackH.writeByte(2); ackH.writeInt(91); ackH.writeByte(1); ackH.writeInt(1); ackH.writeByte(1);
+        ackH.writeInt(1); ackH.writeShort(0); ackH.writeShort(0);
+        P2PSession.pipeReceived(ackH);
+        hitchFramesSent = new IntMap<Bool>();
+        P2PSession.onInputsFlushed(cast (19 << 4));
+        for (f in 2...20) {
+            assertEq(hitchFramesSent.exists(f), true, "18-frame hitch transmitted frame " + f + " (no frames dropped past REDUNDANCY=12)");
+        }
     }
 }
 """,

@@ -36,6 +36,10 @@ class P2PSession {
     static inline var CMD_STEP_BACK_ID:Int = 3;
 
     static inline var REDUNDANCY:Int = 12;
+    static inline var MAX_FRAMES_PER_PKT:Int = 64;
+    static inline var MAX_CHUNKS_PER_SEND:Int = 2;
+    static inline var MAX_LOCAL_HISTORY:Int = 1800;
+    static inline var KEEP_CONFIRMED_HISTORY:Int = 256;
     static inline var MAX_PREDICTION:Int = 8;
     static inline var HASH_INTERVAL:Int = 30;
     static inline var PING_MS:Float = 400.0;
@@ -85,6 +89,9 @@ class P2PSession {
     static var lastLocalBotBits:UInt = 0;
     static var localLatestFrame:Int = -1;
     static var remoteConfirmedFrame:Int = -1;
+    static var peerAckFrame:Int = -1;
+    static var prunedLocalUpTo:Int = -1;
+    static var prunedRemoteUpTo:Int = -1;
     static var lastSimulatedFrame:Int = -1;
     static var nextHashFrame:Int = HASH_INTERVAL;
     static var earliestMispredict:Int = 0x7fffffff;
@@ -143,6 +150,9 @@ class P2PSession {
         lastLocalBotBits = 0;
         localLatestFrame = -1;
         remoteConfirmedFrame = -1;
+        peerAckFrame = -1;
+        prunedLocalUpTo = -1;
+        prunedRemoteUpTo = -1;
         lastSimulatedFrame = -1;
         nextHashFrame = HASH_INTERVAL;
         earliestMispredict = 0x7fffffff;
@@ -334,26 +344,66 @@ class P2PSession {
         sendPacket(b);
     }
 
+    static function pruneLocalHistory():Void {
+        var safe = peerAckFrame - REDUNDANCY;
+        var hardMin = localLatestFrame - MAX_LOCAL_HISTORY;
+        var target = safe > hardMin ? safe : hardMin;
+        if (target > localLatestFrame - 128) target = localLatestFrame - 128;
+        if (target > prunedLocalUpTo) {
+            for (f in (prunedLocalUpTo + 1)...(target + 1)) {
+                localInputs.remove(f);
+                localBotInputs.remove(f);
+            }
+            prunedLocalUpTo = target;
+        }
+    }
+
+    static function pruneRemoteHistory():Void {
+        var target = remoteConfirmedFrame - KEEP_CONFIRMED_HISTORY;
+        if (target > prunedRemoteUpTo) {
+            for (f in (prunedRemoteUpTo + 1)...(target + 1)) {
+                remoteInputs.remove(f);
+                remoteBotInputs.remove(f);
+                predictedInputs.remove(f);
+                predictedBotInputs.remove(f);
+            }
+            prunedRemoteUpTo = target;
+        }
+    }
+
     static function sendLocalInputs(upToFrame:Int):Void {
         if (upToFrame < 0) return;
         var start = upToFrame - REDUNDANCY + 1;
+        var unacked = peerAckFrame + 1;
+        if (unacked < start) start = unacked;
+        var oldest = prunedLocalUpTo + 1;
+        if (start < oldest) start = oldest;
         if (start < 0) start = 0;
-        var count = upToFrame - start + 1;
-        if (count <= 0) return;
-        var b = new ByteArray();
-        b.writeByte(PKT_INPUT);
-        b.writeInt(roomId);
-        b.writeByte(localSlot);
-        b.writeInt(remoteConfirmedFrame);
-        b.writeByte(count);
-        for (f in start...(upToFrame + 1)) {
-            var bits:UInt = localInputs.exists(f) ? localInputs.get(f) : lastLocalHumanBits;
-            var botBits:UInt = localBotInputs.exists(f) ? localBotInputs.get(f) : lastLocalBotBits;
-            b.writeInt(f);
-            b.writeShort(cast (bits & 0xffff));
-            b.writeShort(cast (botBits & 0xffff));
+        if (start > upToFrame) return;
+
+        var cursor = start;
+        var chunks = 0;
+        while (cursor <= upToFrame && chunks < MAX_CHUNKS_PER_SEND) {
+            var end = cursor + MAX_FRAMES_PER_PKT - 1;
+            if (end > upToFrame) end = upToFrame;
+            var count = end - cursor + 1;
+            var b = new ByteArray();
+            b.writeByte(PKT_INPUT);
+            b.writeInt(roomId);
+            b.writeByte(localSlot);
+            b.writeInt(remoteConfirmedFrame);
+            b.writeByte(count);
+            for (f in cursor...(end + 1)) {
+                var bits:UInt = localInputs.exists(f) ? localInputs.get(f) : lastLocalHumanBits;
+                var botBits:UInt = localBotInputs.exists(f) ? localBotInputs.get(f) : lastLocalBotBits;
+                b.writeInt(f);
+                b.writeShort(cast (bits & 0xffff));
+                b.writeShort(cast (botBits & 0xffff));
+            }
+            sendPacket(b);
+            cursor = end + 1;
+            chunks++;
         }
-        sendPacket(b);
         lastInputSendAt = now();
     }
 
@@ -398,12 +448,7 @@ class P2PSession {
 
         if (frame > localLatestFrame) localLatestFrame = frame;
         sendLocalInputs(localLatestFrame);
-
-        var prune = localLatestFrame - 128;
-        if (prune >= 0) {
-            if (localInputs.exists(prune)) localInputs.remove(prune);
-            if (localBotInputs.exists(prune)) localBotInputs.remove(prune);
-        }
+        pruneLocalHistory();
     }
 
     public static function pipeReceived(b:ByteArray):Void {
@@ -424,17 +469,19 @@ class P2PSession {
             case PKT_INPUT:
                 if (b.bytesAvailable < 6) return;
                 var senderSlot = b.readUnsignedByte();
-                var _ack = b.readInt();
+                var ack = b.readInt();
+                if (ack > peerAckFrame) peerAckFrame = ack;
                 var count = b.readUnsignedByte();
                 var core = OnlineTraining.core();
                 var remoteEnt = OnlineTraining.findRemoteHuman(core);
-                var dummyEnt = (localSlot == 1 && senderSlot == 0) ? OnlineTraining.findDummy(core) : null;
+                var isHostSender = (localSlot == 1 && senderSlot == 0);
+                var dummyEnt = isHostSender ? OnlineTraining.findDummy(core) : null;
                 for (_ in 0...count) {
                     if (b.bytesAvailable < 8) break;
                     var f = b.readInt();
                     var bits:UInt = port.runtime.As3.toUInt(b.readUnsignedShort());
                     var botBits:UInt = port.runtime.As3.toUInt(b.readUnsignedShort());
-                    if (f < 0) continue;
+                    if (f < 0 || f <= prunedRemoteUpTo) continue;
 
                     var already = remoteInputs.exists(f);
                     var prevBits:UInt = already ? remoteInputs.get(f) : 0;
@@ -453,12 +500,14 @@ class P2PSession {
                         }
                     }
 
-                    if (dummyEnt != null && dummyEnt.mPlayerInput != null) {
+                    if (isHostSender) {
                         var bAlready = remoteBotInputs.exists(f);
                         var prevBot:UInt = bAlready ? remoteBotInputs.get(f) : 0;
                         if (!bAlready || prevBot != botBits) {
                             remoteBotInputs.set(f, botBits);
-                            RemoteInput.feed(dummyEnt.mPlayerInput, cast (f << 4), botBits);
+                            if (dummyEnt != null && dummyEnt.mPlayerInput != null) {
+                                RemoteInput.feed(dummyEnt.mPlayerInput, cast (f << 4), botBits);
+                            }
                             if (f <= lastSimulatedFrame) {
                                 var bPred:UInt = predictedBotInputs.exists(f) ? predictedBotInputs.get(f)
                                     : (bAlready ? prevBot : lastConfirmedBefore(remoteBotInputs, f));
@@ -469,27 +518,13 @@ class P2PSession {
                             }
                         }
                     }
-
-                    if (f > remoteConfirmedFrame) {
-                        if (remoteConfirmedFrame >= 0 && f > remoteConfirmedFrame + 1) {
-                            var hold:UInt = remoteInputs.exists(remoteConfirmedFrame) ? remoteInputs.get(remoteConfirmedFrame) : 0;
-                            var holdB:UInt = remoteBotInputs.exists(remoteConfirmedFrame) ? remoteBotInputs.get(remoteConfirmedFrame) : 0;
-                            for (g in (remoteConfirmedFrame + 1)...f) {
-                                if (!remoteInputs.exists(g)) {
-                                    remoteInputs.set(g, hold);
-                                    if (remoteEnt != null && remoteEnt.mPlayerInput != null) {
-                                        RemoteInput.feed(remoteEnt.mPlayerInput, cast (g << 4), hold);
-                                    }
-                                }
-                                if (dummyEnt != null && dummyEnt.mPlayerInput != null && !remoteBotInputs.exists(g)) {
-                                    remoteBotInputs.set(g, holdB);
-                                    RemoteInput.feed(dummyEnt.mPlayerInput, cast (g << 4), holdB);
-                                }
-                            }
-                        }
-                        remoteConfirmedFrame = f;
-                    }
                 }
+                // Advance remoteConfirmedFrame strictly contiguously; never fabricate or skip missing frames.
+                while (remoteInputs.exists(remoteConfirmedFrame + 1)
+                    && (!isHostSender || remoteBotInputs.exists(remoteConfirmedFrame + 1))) {
+                    remoteConfirmedFrame++;
+                }
+                pruneRemoteHistory();
             case PKT_PING:
                 if (b.bytesAvailable < 4) return;
                 sendPong(b.readUnsignedInt());
@@ -644,6 +679,26 @@ class P2PSession {
         for (k in drop) map.remove(k);
     }
 
+    static function trimRemoteAfterPause(core:Dynamic, maxFrame:Int):Void {
+        var maxTime:UInt = port.runtime.As3.toUInt(maxFrame << 4);
+        trimIntMapAfter(remoteInputs, maxFrame);
+        trimIntMapAfter(remoteBotInputs, maxFrame);
+        trimIntMapAfter(predictedInputs, maxFrame);
+        trimIntMapAfter(predictedBotInputs, maxFrame);
+        var remoteEnt = OnlineTraining.findRemoteHuman(core);
+        if (remoteEnt != null && remoteEnt.mPlayerInput != null) {
+            trimInputHistory(remoteEnt.mPlayerInput, maxTime);
+        }
+        if (localSlot == 1) {
+            var dummyEnt = OnlineTraining.findDummy(core);
+            if (dummyEnt != null && dummyEnt.mPlayerInput != null) {
+                trimInputHistory(dummyEnt.mPlayerInput, maxTime);
+            }
+        }
+        if (remoteConfirmedFrame > maxFrame) remoteConfirmedFrame = maxFrame;
+        if (peerAckFrame > maxFrame) peerAckFrame = maxFrame;
+    }
+
     // Rewinds a peer that simulated past pauseFrame back to pauseFrame so BOTH peers
     // sit frozen at the exact same simulation frame (pauseFrame * 16) while paused.
     static function rewindToPauseFrame(core:Dynamic, pauseFrame:Int):Void {
@@ -655,8 +710,7 @@ class P2PSession {
         var maxLocalTime:UInt = port.runtime.As3.toUInt(maxLocalFrame << 4);
         trimIntMapAfter(localInputs, maxLocalFrame);
         trimIntMapAfter(localBotInputs, maxLocalFrame);
-        trimIntMapAfter(predictedInputs, pauseFrame);
-        trimIntMapAfter(predictedBotInputs, pauseFrame);
+        trimRemoteAfterPause(core, maxLocalFrame);
 
         var localEnt = OnlineTraining.findLocalHuman(core);
         if (localEnt != null && localEnt.mPlayerInput != null) {
@@ -722,6 +776,15 @@ class P2PSession {
             localHashes.set(nextHashFrame, h);
             sendHash(nextHashFrame, h);
             checkHash(nextHashFrame);
+            var oldCutoff = nextHashFrame - 300;
+            if (oldCutoff > 0) {
+                var staleL:Array<Int> = [];
+                for (k in localHashes.keys()) if (k < oldCutoff) staleL.push(k);
+                for (k in staleL) localHashes.remove(k);
+                var staleR:Array<Int> = [];
+                for (k in remoteHashes.keys()) if (k < oldCutoff) staleR.push(k);
+                for (k in staleR) remoteHashes.remove(k);
+            }
             nextHashFrame += HASH_INTERVAL;
         } else if (ready && !isRollback && stepFrame > nextHashFrame) {
             nextHashFrame = ((Std.int(stepFrame / HASH_INTERVAL) + 1) * HASH_INTERVAL);
@@ -792,13 +855,17 @@ class P2PSession {
         var lastFrame = Std.int(lastTime) >> 4;
 
         // Smooth 1ms clock nudge when drifting > 2 frames ahead of peer (prevents stall hitches),
-        // plus hard cap at MAX_PREDICTION frames.
-        if (!paused && remoteConfirmedFrame >= 0) {
-            if (curFrame > remoteConfirmedFrame + MAX_PREDICTION) {
+        // plus hard cap at MAX_PREDICTION frames (even before frame 0 is confirmed).
+        if (!paused) {
+            var confirmedFloor = remoteConfirmedFrame < 0 ? 0 : remoteConfirmedFrame;
+            if (curFrame > confirmedFloor + MAX_PREDICTION) {
                 core.mServerTimeThisTick = lastTime;
                 curFrame = lastFrame;
                 waitCount++;
-            } else if (curFrame > remoteConfirmedFrame + 2 + inputDelay) {
+                if (localLatestFrame >= 0 && t - lastInputSendAt >= 16.0) {
+                    sendLocalInputs(localLatestFrame);
+                }
+            } else if (remoteConfirmedFrame >= 0 && curFrame > remoteConfirmedFrame + 2 + inputDelay) {
                 core.var_883 = -1;
             }
         }
@@ -826,13 +893,25 @@ class P2PSession {
                 ? remoteBotInputs.get(remoteConfirmedFrame) : 0;
             var startPred = remoteConfirmedFrame < 0 ? 0 : remoteConfirmedFrame + 1;
             for (f in startPred...(curFrame + 1)) {
-                if (remoteEnt != null && remoteEnt.mPlayerInput != null && !predictedInputs.exists(f)) {
+                if (remoteInputs.exists(f)) {
+                    holdRemote = remoteInputs.get(f);
+                    predictedInputs.set(f, holdRemote);
+                } else if (predictedInputs.exists(f)) {
+                    holdRemote = predictedInputs.get(f);
+                } else if (remoteEnt != null && remoteEnt.mPlayerInput != null) {
                     predictedInputs.set(f, holdRemote);
                     RemoteInput.feed(remoteEnt.mPlayerInput, cast (f << 4), holdRemote);
                 }
-                if (dummyEnt != null && dummyEnt.mPlayerInput != null && !predictedBotInputs.exists(f)) {
-                    predictedBotInputs.set(f, holdBot);
-                    RemoteInput.feed(dummyEnt.mPlayerInput, cast (f << 4), holdBot);
+                if (dummyEnt != null && dummyEnt.mPlayerInput != null) {
+                    if (remoteBotInputs.exists(f)) {
+                        holdBot = remoteBotInputs.get(f);
+                        predictedBotInputs.set(f, holdBot);
+                    } else if (predictedBotInputs.exists(f)) {
+                        holdBot = predictedBotInputs.get(f);
+                    } else {
+                        predictedBotInputs.set(f, holdBot);
+                        RemoteInput.feed(dummyEnt.mPlayerInput, cast (f << 4), holdBot);
+                    }
                 }
             }
         }
@@ -862,10 +941,12 @@ class P2PSession {
                             curFrame = pFrame;
                             lastFrame = pFrame;
                         } else if (curFrame > pFrame) {
+                            trimRemoteAfterPause(core, pFrame + inputDelay);
                             curTime = port.runtime.As3.toUInt(pFrame << 4);
                             core.mServerTimeThisTick = curTime;
                             curFrame = pFrame;
                         } else {
+                            trimRemoteAfterPause(core, pFrame + inputDelay);
                             curTime = port.runtime.As3.toUInt(pFrame << 4);
                             core.mServerTimeThisTick = curTime;
                             if (lastFrame == pFrame) {
@@ -906,17 +987,28 @@ class P2PSession {
             var depth = lastSimulatedFrame - earliestMispredict;
             rollbackCount++;
             if (depth > deepestRollback) deepestRollback = depth;
-            if (curFrame > remoteConfirmedFrame && remoteConfirmedFrame >= 0) {
-                var newHold:UInt = remoteInputs.exists(remoteConfirmedFrame) ? remoteInputs.get(remoteConfirmedFrame) : 0;
-                var newHoldB:UInt = remoteBotInputs.exists(remoteConfirmedFrame) ? remoteBotInputs.get(remoteConfirmedFrame) : 0;
-                for (f in (remoteConfirmedFrame + 1)...(curFrame + 1)) {
-                    if (remoteEnt != null && remoteEnt.mPlayerInput != null) {
+            if (curFrame > remoteConfirmedFrame) {
+                var newHold:UInt = remoteConfirmedFrame >= 0 && remoteInputs.exists(remoteConfirmedFrame)
+                    ? remoteInputs.get(remoteConfirmedFrame) : 0;
+                var newHoldB:UInt = remoteConfirmedFrame >= 0 && remoteBotInputs.exists(remoteConfirmedFrame)
+                    ? remoteBotInputs.get(remoteConfirmedFrame) : 0;
+                var startRef = remoteConfirmedFrame < 0 ? 0 : remoteConfirmedFrame + 1;
+                for (f in startRef...(curFrame + 1)) {
+                    if (remoteInputs.exists(f)) {
+                        newHold = remoteInputs.get(f);
+                        predictedInputs.set(f, newHold);
+                    } else if (remoteEnt != null && remoteEnt.mPlayerInput != null) {
                         predictedInputs.set(f, newHold);
                         RemoteInput.feed(remoteEnt.mPlayerInput, cast (f << 4), newHold);
                     }
                     if (dummyEnt != null && dummyEnt.mPlayerInput != null) {
-                        predictedBotInputs.set(f, newHoldB);
-                        RemoteInput.feed(dummyEnt.mPlayerInput, cast (f << 4), newHoldB);
+                        if (remoteBotInputs.exists(f)) {
+                            newHoldB = remoteBotInputs.get(f);
+                            predictedBotInputs.set(f, newHoldB);
+                        } else {
+                            predictedBotInputs.set(f, newHoldB);
+                            RemoteInput.feed(dummyEnt.mPlayerInput, cast (f << 4), newHoldB);
+                        }
                     }
                 }
             }
