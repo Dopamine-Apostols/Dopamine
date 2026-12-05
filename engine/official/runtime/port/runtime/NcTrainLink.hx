@@ -13,7 +13,7 @@ typedef TrainInvite = {id:String, name:String, at:Float};
 class NcTrainLink {
     static inline var CONTROL:Int = 0;
     static inline var GAME:Int = 1;
-    static inline var PROTOCOL:Int = 2;
+    static inline var PROTOCOL:Int = 3;
     static inline var INVITE_MS:Float = 30000.0;
     static inline var START_GRACE_MS:Float = 5000.0;
     static inline var JOIN_MS:Float = 15000.0;
@@ -504,7 +504,7 @@ class NcTrainLink {
 
     static function pauseMenuOpened(core:Dynamic):Bool {
         if (state != "running" || !TrainingSync.usable) return false;
-        if (!TrainingSync.paused) {
+        if (!TrainingSync.paused && !P2PSession.hasPendingPause()) {
             TrainingSync.pauseKey(core, "F7", 0);
             menuPaused = true;
             NcLog.say("online training: menu opened, pausing both peers");
@@ -520,8 +520,9 @@ class NcTrainLink {
         var tOpen = tMenu != null && port.runtime.As3.toBool(tMenu.isActive);
         if (pOpen || tOpen) return;
         menuPaused = false;
-        if (state != "running" || !TrainingSync.usable || !TrainingSync.paused) return;
-        TrainingSync.pauseKey(OnlineTraining.core(), "F7", 0);
+        if (state != "running" || !TrainingSync.usable) return;
+        if (!TrainingSync.paused && !P2PSession.hasPendingPause()) return;
+        P2PSession.scheduleCommand(OnlineTraining.core(), TrainingSync.CMD_PAUSE, 0, 0, 0);
         NcLog.say("online training: menu closed, resuming both peers");
     }
 

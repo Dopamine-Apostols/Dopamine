@@ -13,6 +13,7 @@ typedef Pipe = {
 
 private typedef PendingCmd = {
     seq:Int,
+    senderSlot:Int,
     execFrame:Int,
     cmdId:Int,
     arg1:Int,
@@ -29,6 +30,10 @@ class P2PSession {
     static inline var PKT_HASH:Int = 5;
     static inline var PKT_CMD:Int = 6;
     static inline var PKT_CMD_ACK:Int = 7;
+
+    static inline var CMD_PAUSE_ID:Int = 1;
+    static inline var CMD_STEP_FWD_ID:Int = 2;
+    static inline var CMD_STEP_BACK_ID:Int = 3;
 
     static inline var REDUNDANCY:Int = 12;
     static inline var MAX_PREDICTION:Int = 8;
@@ -51,6 +56,8 @@ class P2PSession {
     public static var ready:Bool = false;
 
     public static var onCommand:Null<(Int, Int, Int)->Void> = null;
+    public static var onSimCommand:Null<(Int, Int, Int, Int, Int, Int, Bool)->Void> = null;
+    public static var onBeforeRollback:Null<(Dynamic, Int)->Void> = null;
     public static var onDesync:Null<(Int, Int, Int)->Void> = null;
 
     static var startStamp:Float = haxe.Timer.stamp();
@@ -83,9 +90,13 @@ class P2PSession {
     static var earliestMispredict:Int = 0x7fffffff;
 
     static var nextCmdSeq:Int = 1;
+    static var expectedRemoteSeq:Int = 1;
     static var outCmds:Array<PendingCmd> = [];
     static var inCmdQueue:Array<PendingCmd> = [];
-    static var seenRemoteSeq:IntMap<Bool> = new IntMap();
+    static var simCmdLog:Array<PendingCmd> = [];
+    static var remoteCmdReorder:IntMap<PendingCmd> = new IntMap();
+    static var pendingPauseFrame:Int = -1;
+    static var pausedAtFrame:Int = -1;
 
     // Relative monotonic milliseconds (avoids 32-bit Int overflow of epoch ms on HashLink).
     static function now():Float {
@@ -136,9 +147,13 @@ class P2PSession {
         nextHashFrame = HASH_INTERVAL;
         earliestMispredict = 0x7fffffff;
         nextCmdSeq = 1;
+        expectedRemoteSeq = 1;
         outCmds = [];
         inCmdQueue = [];
-        seenRemoteSeq = new IntMap();
+        simCmdLog = [];
+        remoteCmdReorder = new IntMap();
+        pendingPauseFrame = -1;
+        pausedAtFrame = -1;
         sendPing();
         Platform.log("p2p: session started room=" + room + " slot=" + slot + " via " + pathName);
     }
@@ -152,6 +167,10 @@ class P2PSession {
         OnlineTraining.active = false;
         outCmds = [];
         inCmdQueue = [];
+        simCmdLog = [];
+        remoteCmdReorder = new IntMap();
+        pendingPauseFrame = -1;
+        pausedAtFrame = -1;
         Platform.log("p2p: session stopped (rollbacks=" + rollbackCount + ", deepest=" + deepestRollback
             + ", waits=" + waitCount + ", desyncs=" + desyncCount + ", ping=" + ping + "ms, delay=" + inputDelay + "f)");
     }
@@ -165,14 +184,82 @@ class P2PSession {
         return Std.int(port.runtime.As3.toUInt(core.mServerTimeThisTick)) >> 4;
     }
 
+    public static function isControlCommand(cmdId:Int):Bool {
+        return cmdId == CMD_PAUSE_ID || cmdId == CMD_STEP_FWD_ID || cmdId == CMD_STEP_BACK_ID;
+    }
+
+    public static function hasPendingPause():Bool {
+        return pendingPauseFrame >= 0;
+    }
+
+    static function insertSimCmd(cmd:PendingCmd):Void {
+        var idx = simCmdLog.length;
+        while (idx > 0) {
+            var prev = simCmdLog[idx - 1];
+            if (prev.execFrame < cmd.execFrame) break;
+            if (prev.execFrame == cmd.execFrame) {
+                if (prev.senderSlot < cmd.senderSlot) break;
+                if (prev.senderSlot == cmd.senderSlot && prev.seq <= cmd.seq) break;
+            }
+            idx--;
+        }
+        simCmdLog.insert(idx, cmd);
+    }
+
+    static function enqueueCommand(cmd:PendingCmd):Void {
+        if (isControlCommand(cmd.cmdId)) {
+            inCmdQueue.push(cmd);
+            if (cmd.cmdId == CMD_PAUSE_ID && cmd.arg1 != 0) {
+                if (pendingPauseFrame < 0 || cmd.execFrame < pendingPauseFrame) {
+                    pendingPauseFrame = cmd.execFrame;
+                }
+            }
+            return;
+        }
+        insertSimCmd(cmd);
+        if (cmd.execFrame <= lastSimulatedFrame) {
+            // GameCore saves snapshots when (frame % 5 == 1). If execFrame itself is a
+            // snapshot frame, roll back to execFrame - 1 so snapFrame < execFrame and
+            // onSimStep re-executes the command before GameCore re-saves that snapshot.
+            var rbFrame = (cmd.execFrame > 1 && (cmd.execFrame % 5) == 1) ? (cmd.execFrame - 1) : cmd.execFrame;
+            if (rbFrame < 1) rbFrame = 1;
+            if (rbFrame < earliestMispredict) {
+                earliestMispredict = rbFrame;
+            }
+        }
+    }
+
     public static function scheduleCommand(core:Dynamic, cmdId:Int, arg1:Int, arg2:Int, delayFrames:Int = -1):Void {
         if (!isActive()) return;
         var base = currentFrame(core);
-        var lead = delayFrames >= 0 ? delayFrames : (inputDelay + 3);
-        var execFrame = base + lead;
+        var isPaused = (core != null && port.runtime.As3.toBool(core.mbGameSteppingPaused)) || TrainingSync.paused;
+        var execFrame:Int;
+        if (isControlCommand(cmdId)) {
+            if (cmdId == CMD_PAUSE_ID && arg1 != 0) {
+                var lead = delayFrames >= 0 ? delayFrames : (inputDelay + 3);
+                if (lead < 2) lead = 2;
+                execFrame = base + lead;
+            } else if (cmdId == CMD_PAUSE_ID && arg1 == 0) {
+                execFrame = base;
+                if (pendingPauseFrame > execFrame) execFrame = pendingPauseFrame;
+            } else {
+                execFrame = base;
+            }
+        } else if (isPaused) {
+            // While paused at frame P, schedule gameplay mutations for P + 1 so both peers
+            // apply them inside onSimStep at the exact same tick (P + 1) * 16 with clean snapshots.
+            execFrame = base + 1;
+        } else if (pendingPauseFrame > 0) {
+            execFrame = pendingPauseFrame + 1;
+        } else {
+            var lead = delayFrames >= 0 ? delayFrames : (inputDelay + 3);
+            if (lead < 2) lead = 2;
+            execFrame = base + lead;
+        }
         if (execFrame < 1) execFrame = 1;
         var cmd:PendingCmd = {
             seq: nextCmdSeq++,
+            senderSlot: localSlot,
             execFrame: execFrame,
             cmdId: cmdId,
             arg1: arg1,
@@ -181,7 +268,7 @@ class P2PSession {
             executed: false
         };
         outCmds.push(cmd);
-        inCmdQueue.push(cmd);
+        enqueueCommand(cmd);
         sendCmdPacket(cmd);
     }
 
@@ -357,7 +444,8 @@ class P2PSession {
                             RemoteInput.feed(remoteEnt.mPlayerInput, cast (f << 4), bits);
                         }
                         if (f <= lastSimulatedFrame) {
-                            var pred:UInt = predictedInputs.exists(f) ? predictedInputs.get(f) : lastConfirmedBefore(remoteInputs, f);
+                            var pred:UInt = predictedInputs.exists(f) ? predictedInputs.get(f)
+                                : (already ? prevBits : lastConfirmedBefore(remoteInputs, f));
                             if (pred != bits && f < earliestMispredict) {
                                 earliestMispredict = f;
                             }
@@ -372,7 +460,8 @@ class P2PSession {
                             remoteBotInputs.set(f, botBits);
                             RemoteInput.feed(dummyEnt.mPlayerInput, cast (f << 4), botBits);
                             if (f <= lastSimulatedFrame) {
-                                var bPred:UInt = predictedBotInputs.exists(f) ? predictedBotInputs.get(f) : lastConfirmedBefore(remoteBotInputs, f);
+                                var bPred:UInt = predictedBotInputs.exists(f) ? predictedBotInputs.get(f)
+                                    : (bAlready ? prevBot : lastConfirmedBefore(remoteBotInputs, f));
                                 if (bPred != botBits && f < earliestMispredict) {
                                     earliestMispredict = f;
                                 }
@@ -432,10 +521,11 @@ class P2PSession {
                 var a1 = b.readInt();
                 var a2 = b.readInt();
                 sendCmdAck(seq);
-                if (!seenRemoteSeq.exists(seq)) {
-                    seenRemoteSeq.set(seq, true);
-                    inCmdQueue.push({
+                if (seq < expectedRemoteSeq) return;
+                if (!remoteCmdReorder.exists(seq)) {
+                    remoteCmdReorder.set(seq, {
                         seq: seq,
+                        senderSlot: 1 - localSlot,
                         execFrame: execF,
                         cmdId: cmdId,
                         arg1: a1,
@@ -443,9 +533,12 @@ class P2PSession {
                         sentAt: 0.0,
                         executed: false
                     });
-                    if (execF <= lastSimulatedFrame && execF < earliestMispredict) {
-                        earliestMispredict = execF;
-                    }
+                }
+                while (remoteCmdReorder.exists(expectedRemoteSeq)) {
+                    var nextCmd = remoteCmdReorder.get(expectedRemoteSeq);
+                    remoteCmdReorder.remove(expectedRemoteSeq);
+                    expectedRemoteSeq++;
+                    enqueueCommand(nextCmd);
                 }
             case PKT_CMD_ACK:
                 if (b.bytesAvailable < 4) return;
@@ -499,12 +592,140 @@ class P2PSession {
                 for (i in 0...len) {
                     var e:Dynamic = port.runtime.As3.index(list, i);
                     if (e == null) continue;
+                    var itemName = "-";
+                    try {
+                        if (e.mCombatBroadcast != null && e.mCombatBroadcast.mEquippedItem != null
+                            && e.mCombatBroadcast.mEquippedItem.mItemType != null) {
+                            itemName = port.runtime.As3.coerceString(e.mCombatBroadcast.mEquippedItem.mItemType.mItemName);
+                        }
+                    } catch (_:Dynamic) {}
+                    var heroId = 0;
+                    try {
+                        if (e.mHeroDataList != null) {
+                            var hd:Dynamic = port.runtime.As3.index(e.mHeroDataList, 0);
+                            if (hd != null) heroId = port.runtime.As3.toInt(hd.var_12052) & 0xFFFF;
+                        }
+                    } catch (_:Dynamic) {}
                     parts.push("e" + i + "=(" + Std.int(port.runtime.As3.toFloat(e.get_mPhysPosX()))
-                        + "," + Std.int(port.runtime.As3.toFloat(e.get_mPhysPosY())) + ")");
+                        + "," + Std.int(port.runtime.As3.toFloat(e.get_mPhysPosY()))
+                        + ",h=" + heroId + ",it=" + itemName + ")");
                 }
             }
+            parts.push("ic=" + port.runtime.As3.toInt(ItemData.sItemIdCounter));
         } catch (_:Dynamic) {}
         return parts.join(" ");
+    }
+
+    static function clearHashesAfter(frame:Int):Void {
+        var dropLocal:Array<Int> = [];
+        for (k in localHashes.keys()) if (k > frame) dropLocal.push(k);
+        for (k in dropLocal) localHashes.remove(k);
+        var dropRemote:Array<Int> = [];
+        for (k in remoteHashes.keys()) if (k > frame) dropRemote.push(k);
+        for (k in dropRemote) remoteHashes.remove(k);
+        // Skip one hash interval past frame so any pre-pause in-flight PKT_HASH cannot collide.
+        nextHashFrame = (Std.int(frame / HASH_INTERVAL) + 2) * HASH_INTERVAL;
+    }
+
+    static function trimInputHistory(playerInput:Dynamic, maxTime:UInt):Void {
+        if (playerInput == null) return;
+        var history:Array<Dynamic> = playerInput.mConfirmedInputs;
+        if (history == null) return;
+        while (history.length > 0 && port.runtime.As3.toUInt(history[history.length - 1].mInputTime) > maxTime) {
+            history.pop();
+        }
+        var lastBits:UInt = history.length > 0 ? port.runtime.As3.toUInt(history[history.length - 1].mInputData) : 0;
+        playerInput.var_14079 = lastBits;
+    }
+
+    static function trimIntMapAfter(map:IntMap<UInt>, maxFrame:Int):Void {
+        var drop:Array<Int> = [];
+        for (k in map.keys()) if (k > maxFrame) drop.push(k);
+        for (k in drop) map.remove(k);
+    }
+
+    // Rewinds a peer that simulated past pauseFrame back to pauseFrame so BOTH peers
+    // sit frozen at the exact same simulation frame (pauseFrame * 16) while paused.
+    static function rewindToPauseFrame(core:Dynamic, pauseFrame:Int):Void {
+        var pauseTime:UInt = port.runtime.As3.toUInt(pauseFrame << 4);
+        core.mServerTimeThisTick = pauseTime;
+        core.mServerTimeLastTick = pauseTime;
+
+        var maxLocalFrame = pauseFrame + inputDelay;
+        var maxLocalTime:UInt = port.runtime.As3.toUInt(maxLocalFrame << 4);
+        trimIntMapAfter(localInputs, maxLocalFrame);
+        trimIntMapAfter(localBotInputs, maxLocalFrame);
+        trimIntMapAfter(predictedInputs, pauseFrame);
+        trimIntMapAfter(predictedBotInputs, pauseFrame);
+
+        var localEnt = OnlineTraining.findLocalHuman(core);
+        if (localEnt != null && localEnt.mPlayerInput != null) {
+            trimInputHistory(localEnt.mPlayerInput, maxLocalTime);
+        }
+        if (localSlot == 0) {
+            var dummyEnt = OnlineTraining.findDummy(core);
+            if (dummyEnt != null && dummyEnt.mPlayerInput != null) {
+                trimInputHistory(dummyEnt.mPlayerInput, maxLocalTime);
+            }
+        }
+        if (localLatestFrame > maxLocalFrame) localLatestFrame = maxLocalFrame;
+        if (localLatestFrame >= 0) {
+            if (localInputs.exists(localLatestFrame)) lastLocalHumanBits = localInputs.get(localLatestFrame);
+            if (localSlot == 0 && localBotInputs.exists(localLatestFrame)) lastLocalBotBits = localBotInputs.get(localLatestFrame);
+        }
+        lastSimulatedFrame = pauseFrame;
+        if (pauseFrame < earliestMispredict) {
+            earliestMispredict = pauseFrame;
+        }
+    }
+
+    // Called from GameCore's per-frame simulation loop right before snapshots and entity ticks
+    // for simTime (which is always stepFrame * 16). Runs every deterministic simulation command
+    // scheduled for stepFrame in canonical (senderSlot, seq) order on both normal and rollback steps,
+    // and computes the confirmed periodic state hash at exact simulation boundaries.
+    public static function onSimStep(core:Dynamic, simTime:UInt):Void {
+        if (!OnlineTraining.active) return;
+        var stepFrame = Std.int(simTime) >> 4;
+        var isRollback = port.runtime.As3.toBool(core.mbDoRollback);
+        var snapFrame = isRollback ? ((Std.int(port.runtime.As3.toUInt(core.mServerTimeRollback)) >> 4) + 1) : -1;
+
+        if (simCmdLog.length > 0) {
+            var savedTick = core.mServerTimeThisTick;
+            core.mServerTimeThisTick = simTime;
+            for (cmd in simCmdLog) {
+                if (cmd.execFrame > stepFrame) break;
+                if (cmd.execFrame == stepFrame) {
+                    if (isRollback && stepFrame <= snapFrame) continue;
+                    var isReplay = cmd.executed;
+                    cmd.executed = true;
+                    if (onSimCommand != null) {
+                        onSimCommand(cmd.execFrame, cmd.senderSlot, cmd.seq, cmd.cmdId, cmd.arg1, cmd.arg2, isReplay);
+                    }
+                }
+            }
+            core.mServerTimeThisTick = savedTick;
+
+            if (!isRollback) {
+                var curF = currentFrame(core);
+                if (curF > 120 && simCmdLog.length > 0 && simCmdLog[0].execFrame < curF - 120) {
+                    var cutoff = curF - 120;
+                    simCmdLog = simCmdLog.filter(c -> c.execFrame >= cutoff || !c.executed);
+                }
+            }
+        }
+
+        // Deterministic state hash every HASH_INTERVAL frames once confirmed, sampled right inside
+        // the simulation loop (after rollbacks & stepFrame commands) so stalls or multi-frame ticks
+        // can never hash an off-by-one or pre-rollback frame.
+        if (ready && stepFrame == nextHashFrame && remoteConfirmedFrame >= nextHashFrame) {
+            var h = computeStateHash(core);
+            localHashes.set(nextHashFrame, h);
+            sendHash(nextHashFrame, h);
+            checkHash(nextHashFrame);
+            nextHashFrame += HASH_INTERVAL;
+        } else if (ready && !isRollback && stepFrame > nextHashFrame) {
+            nextHashFrame = ((Std.int(stepFrame / HASH_INTERVAL) + 1) * HASH_INTERVAL);
+        }
     }
 
     static function checkHash(frame:Int):Void {
@@ -618,12 +839,64 @@ class P2PSession {
 
         if (inCmdQueue.length > 0) {
             var keep:Array<PendingCmd> = [];
+            var blocked = false;
             for (c in inCmdQueue) {
-                if (!c.executed && (c.execFrame <= curFrame || (paused && c.execFrame <= curFrame + MAX_PREDICTION + 4))) {
-                    c.executed = true;
-                    if (onCommand != null) onCommand(c.cmdId, c.arg1, c.arg2);
+                if (blocked || c.executed) {
+                    if (!c.executed) keep.push(c);
+                    continue;
                 }
-                if (!c.executed) keep.push(c);
+                if (c.cmdId == CMD_PAUSE_ID && c.arg1 != 0) {
+                    if (curFrame >= c.execFrame || paused) {
+                        c.executed = true;
+                        var pFrame = c.execFrame;
+                        if (paused && pausedAtFrame > 0 && pFrame > pausedAtFrame) pFrame = pausedAtFrame;
+                        if (onCommand != null) onCommand(c.cmdId, c.arg1, c.arg2);
+                        paused = true;
+                        pausedAtFrame = pFrame;
+                        pendingPauseFrame = -1;
+                        clearHashesAfter(pFrame);
+                        if ((lastFrame >= pFrame && curFrame > pFrame) || lastSimulatedFrame > pFrame) {
+                            rewindToPauseFrame(core, pFrame);
+                            curTime = port.runtime.As3.toUInt(pFrame << 4);
+                            lastTime = curTime;
+                            curFrame = pFrame;
+                            lastFrame = pFrame;
+                        } else if (curFrame > pFrame) {
+                            curTime = port.runtime.As3.toUInt(pFrame << 4);
+                            core.mServerTimeThisTick = curTime;
+                            curFrame = pFrame;
+                        } else {
+                            curTime = port.runtime.As3.toUInt(pFrame << 4);
+                            core.mServerTimeThisTick = curTime;
+                            if (lastFrame == pFrame) {
+                                lastTime = curTime;
+                                core.mServerTimeLastTick = curTime;
+                            }
+                        }
+                    } else {
+                        blocked = true;
+                        keep.push(c);
+                    }
+                } else if (c.cmdId == CMD_PAUSE_ID && c.arg1 == 0) {
+                    if (paused || curFrame >= c.execFrame) {
+                        c.executed = true;
+                        if (onCommand != null) onCommand(c.cmdId, c.arg1, c.arg2);
+                        paused = false;
+                        pausedAtFrame = -1;
+                        pendingPauseFrame = -1;
+                    } else {
+                        blocked = true;
+                        keep.push(c);
+                    }
+                } else {
+                    if (paused || curFrame >= c.execFrame) {
+                        c.executed = true;
+                        if (onCommand != null) onCommand(c.cmdId, c.arg1, c.arg2);
+                    } else {
+                        blocked = true;
+                        keep.push(c);
+                    }
+                }
             }
             inCmdQueue = keep;
         }
@@ -651,17 +924,14 @@ class P2PSession {
             earliestMispredict = 0x7fffffff;
         }
 
-        if (curFrame > lastSimulatedFrame) lastSimulatedFrame = curFrame;
-
-        // Deterministic state hash every HASH_INTERVAL frames once confirmed.
-        if (curFrame == nextHashFrame && remoteConfirmedFrame >= nextHashFrame) {
-            var h = computeStateHash(core);
-            localHashes.set(nextHashFrame, h);
-            sendHash(nextHashFrame, h);
-            checkHash(nextHashFrame);
-            nextHashFrame += HASH_INTERVAL;
-        } else if (curFrame > nextHashFrame) {
-            nextHashFrame = ((Std.int(curFrame / HASH_INTERVAL) + 1) * HASH_INTERVAL);
+        // Notify TrainingSync before GameCore restores any rollback snapshot (covers P2P rollbacks,
+        // pause rewinds, and F5 step-back rollbacks alike) so non-snapshotted state like HeroType
+        // can be reverted to its pre-command value prior to SavedEntityState.ReadState.
+        if (port.runtime.As3.toBool(core.mbDoRollback)) {
+            var snapFrame = (Std.int(port.runtime.As3.toUInt(core.mServerTimeRollback)) >> 4) + 1;
+            if (onBeforeRollback != null) onBeforeRollback(core, snapFrame);
         }
+
+        if (curFrame > lastSimulatedFrame) lastSimulatedFrame = curFrame;
     }
 }

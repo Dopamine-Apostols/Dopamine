@@ -5,10 +5,52 @@ import bh.platform.DummyRecovery;
 import bh.platform.OnlineTraining;
 import bh.platform.Platform;
 
-private typedef ReplayAction = {
-    frame:Int,
-    key:String,
-    fn:Void->Void
+private typedef SwapRecord = {
+    execFrame:Int,
+    senderSlot:Int,
+    seq:Int,
+    target:Int,
+    heroChanged:Bool,
+    hasTransform:Bool,
+    prevHero:Dynamic,
+    prevRune:UInt,
+    prevCostume:Dynamic,
+    prevWeaponSkin1:Dynamic,
+    prevWeaponSkin2:Dynamic,
+    prevAirFriction:Dynamic,
+    prevHdId:UInt,
+    prevHdCostume:UInt,
+    prevHdRune:UInt,
+    prevHdWepSkins:UInt,
+    newHero:Dynamic,
+    newRune:UInt,
+    newCostume:Dynamic,
+    newWeaponSkin1:Dynamic,
+    newWeaponSkin2:Dynamic,
+    newAirFriction:Dynamic,
+    newHdId:UInt,
+    newHdCostume:UInt,
+    newHdRune:UInt,
+    newHdWepSkins:UInt
+};
+
+private typedef SettingSnapshot = {
+    execFrame:Int,
+    senderSlot:Int,
+    seq:Int,
+    itemsOn:Bool,
+    botDmg:Int,
+    dmgReset:Bool,
+    posReset:Bool,
+    resetMode:Bool,
+    botDiff:UInt,
+    botConst:UInt,
+    botDodge:UInt,
+    botJump:UInt,
+    botAtk:UInt,
+    driftMode:Int,
+    recoveryMode:Int,
+    teamDamage:Bool
 };
 
 class TrainingSync {
@@ -22,17 +64,22 @@ class TrainingSync {
     public static inline var CMD_PLAYER_EQUIP:Int = 8;
     public static inline var CMD_SWAP_HERO:Int = 9;
 
+    static inline var SETTING_ABS_FLAG:Int = 0x10000;
+
     public static var paused:Bool = false;
     public static var usable(get, never):Bool;
     static var applyingRemote:Bool = false;
-    static var replayActions:Array<ReplayAction> = [];
+    static var swapHistory:Array<SwapRecord> = [];
+    static var settingHistory:Array<SettingSnapshot> = [];
 
     static function get_usable():Bool {
         return OnlineTraining.active && P2PSession.isActive() && P2PSession.ready;
     }
 
     public static function init():Void {
-        P2PSession.onCommand = applyCommand;
+        P2PSession.onCommand = applyControlCommand;
+        P2PSession.onSimCommand = applySimCommand;
+        P2PSession.onBeforeRollback = beforeRollback;
         P2PSession.onDesync = function(frame:Int, _lh:Int, _rh:Int):Void {
             DummyDrift.show("Online Training desync detected at frame " + frame, 3500);
         };
@@ -41,48 +88,150 @@ class TrainingSync {
     public static function reset():Void {
         paused = false;
         applyingRemote = false;
-        replayActions = [];
+        swapHistory = [];
+        settingHistory = [];
     }
 
-    static function recordReplay(c:Dynamic, key:String, fn:Void->Void):Void {
-        var curF = P2PSession.currentFrame(c);
-        var applyF = paused ? curF + 1 : curF;
-        if (key != "") {
-            for (a in replayActions) {
-                if (a.frame == applyF && a.key == key) {
-                    a.fn = fn;
-                    return;
-                }
-            }
-        }
-        replayActions.push({frame: applyF, key: key, fn: fn});
-    }
-
-    // Called from GameCore's per-frame simulation loop right before snapshot/tick for simTime.
-    // Replays entity-mutating commands (Set Damage, Give Weapon/Gadget, Hero Swap unequip)
-    // whenever a rollback restores a pre-command snapshot so state is never wiped on rollback.
+    // Called from GameCore's per-frame simulation loop right before snapshots and entity ticks
+    // for simTime (stepFrame * 16). Delegates to P2PSession so every gameplay-mutating command
+    // executes deterministically inside the simulation loop on both forward and rollback steps.
     public static function onSimStep(core:Dynamic, simTime:UInt):Void {
-        if (replayActions.length == 0 || !OnlineTraining.active) return;
-        var stepFrame = Std.int(simTime) >> 4;
-        if (port.runtime.As3.toBool(core.mbDoRollback)) {
-            var snapFrame = (Std.int(port.runtime.As3.toUInt(core.mServerTimeRollback)) >> 4) + 1;
-            var savedTick = core.mServerTimeThisTick;
-            var prevApplying = applyingRemote;
-            applyingRemote = true;
-            core.mServerTimeThisTick = simTime;
-            for (a in replayActions) {
-                if (a.frame == stepFrame && a.frame > snapFrame) {
-                    try a.fn() catch (_:Dynamic) {}
+        if (!OnlineTraining.active) return;
+        P2PSession.onSimStep(core, simTime);
+        if (!port.runtime.As3.toBool(core.mbDoRollback)) {
+            var curF = P2PSession.currentFrame(core);
+            if (curF > 120) {
+                var cutoff = curF - 120;
+                if (swapHistory.length > 0 && swapHistory[0].execFrame < cutoff) {
+                    swapHistory = swapHistory.filter(s -> s.execFrame >= cutoff);
+                }
+                if (settingHistory.length > 0 && settingHistory[0].execFrame < cutoff) {
+                    settingHistory = settingHistory.filter(s -> s.execFrame >= cutoff);
                 }
             }
-            core.mServerTimeThisTick = savedTick;
-            applyingRemote = prevApplying;
         }
-        var curF = P2PSession.currentFrame(core);
-        if (curF > 40 && replayActions[0].frame < curF - 40) {
-            var cutoff = curF - 40;
-            replayActions = replayActions.filter(a -> a.frame >= cutoff);
+    }
+
+    static function resolveTargetEntity(c:Dynamic, target:Int):Dynamic {
+        if (target == 2) return OnlineTraining.findDummy(c);
+        var humans = OnlineTraining.findHumans(c);
+        return (target >= 0 && target < humans.length) ? humans[target] : null;
+    }
+
+    static function restoreEntityHeroState(ent:Dynamic, hero:Dynamic, rune:UInt, costume:Dynamic,
+            wep1:Dynamic, wep2:Dynamic, airFric:Dynamic, hdId:UInt, hdCostume:UInt, hdRune:UInt, hdWepSkins:UInt):Void {
+        if (ent == null || hero == null) return;
+        try ent.LoadHeroType(hero, rune) catch (_:Dynamic) {}
+        ent.mCosmetic_RotationOffsetY = costume;
+        ent.mWeaponSkin1 = wep1;
+        ent.mWeaponSkin2 = wep2;
+        ent.mAirFriction = airFric;
+        try {
+            var hd:Dynamic = port.runtime.As3.index(ent.mHeroDataList, 0);
+            if (hd != null) {
+                hd.var_12052 = hdId;
+                hd.mCostumeID = hdCostume;
+                hd.mRuneIndex = hdRune;
+                hd.mWeaponSkinValues = hdWepSkins;
+            }
+        } catch (_:Dynamic) {}
+    }
+
+    // Invoked right before GameCore restores a rollback snapshot at snapFrame.
+    // SavedEntityState.ReadState loads stats from live Entity HeroType / mRuneIndex and
+    // TrainingManager reads live ScreenTrainingMenu fields, so we revert any post-snapFrame
+    // hero swaps and training settings before ReadState runs; onSimStep then re-applies them
+    // at their exact execFrame during re-simulation.
+    static function beforeRollback(c:Dynamic, snapFrame:Int):Void {
+        if (c == null) return;
+        if (swapHistory.length > 0) {
+            var restoredTargets = new haxe.ds.IntMap<Bool>();
+            for (rec in swapHistory) {
+                if (rec.execFrame > snapFrame && !restoredTargets.exists(rec.target)) {
+                    restoredTargets.set(rec.target, true);
+                    var ent = resolveTargetEntity(c, rec.target);
+                    restoreEntityHeroState(
+                        ent, rec.prevHero, rec.prevRune, rec.prevCostume,
+                        rec.prevWeaponSkin1, rec.prevWeaponSkin2, rec.prevAirFriction,
+                        rec.prevHdId, rec.prevHdCostume, rec.prevHdRune, rec.prevHdWepSkins
+                    );
+                }
+            }
         }
+        if (settingHistory.length > 0) {
+            var firstSnap:SettingSnapshot = null;
+            for (s in settingHistory) {
+                if (s.execFrame > snapFrame) {
+                    firstSnap = s;
+                    break;
+                }
+            }
+            if (firstSnap != null) {
+                var prevApplying = applyingRemote;
+                applyingRemote = true;
+                try {
+                    var m:Dynamic = ScreenManager.screenTrainingMenu;
+                    if (m != null) {
+                        m.var_2835 = firstSnap.itemsOn;
+                        m.var_3054 = firstSnap.botDmg;
+                        m.var_2832 = firstSnap.dmgReset;
+                        m.var_8125 = firstSnap.posReset;
+                        m.var_11913 = firstSnap.resetMode;
+                        m.var_1677 = firstSnap.botDiff;
+                        m.var_12994 = firstSnap.botConst;
+                        m.var_1075 = firstSnap.botDodge;
+                        m.var_12755 = firstSnap.botJump;
+                        m.var_10595 = firstSnap.botAtk;
+                        try m.method_7839() catch (_:Dynamic) {}
+                        try m.method_2221() catch (_:Dynamic) {}
+                        try m.method_5021() catch (_:Dynamic) {}
+                        try m.method_1044() catch (_:Dynamic) {}
+                        try m.method_3663() catch (_:Dynamic) {}
+                    }
+                    DummyDrift.mode = cast firstSnap.driftMode;
+                    DummyRecovery.mode = cast firstSnap.recoveryMode;
+                    OnlineTraining.applyTeamFlags(c, firstSnap.teamDamage);
+                } catch (_:Dynamic) {}
+                applyingRemote = prevApplying;
+            }
+        }
+    }
+
+    static function captureSettingSnapshot(execFrame:Int, senderSlot:Int, seq:Int):Void {
+        for (s in settingHistory) {
+            if (s.execFrame == execFrame && s.senderSlot == senderSlot && s.seq == seq) return;
+        }
+        var m:Dynamic = ScreenManager.screenTrainingMenu;
+        if (m == null) return;
+        var snap:SettingSnapshot = {
+            execFrame: execFrame,
+            senderSlot: senderSlot,
+            seq: seq,
+            itemsOn: port.runtime.As3.toBool(m.var_2835),
+            botDmg: port.runtime.As3.toInt(m.var_3054),
+            dmgReset: port.runtime.As3.toBool(m.var_2832),
+            posReset: port.runtime.As3.toBool(m.var_8125),
+            resetMode: port.runtime.As3.toBool(m.var_11913),
+            botDiff: port.runtime.As3.toUInt(m.var_1677),
+            botConst: port.runtime.As3.toUInt(m.var_12994),
+            botDodge: port.runtime.As3.toUInt(m.var_1075),
+            botJump: port.runtime.As3.toUInt(m.var_12755),
+            botAtk: port.runtime.As3.toUInt(m.var_10595),
+            driftMode: cast DummyDrift.mode,
+            recoveryMode: cast DummyRecovery.mode,
+            teamDamage: OnlineTraining.teamDamage
+        };
+        var idx = settingHistory.length;
+        while (idx > 0) {
+            var prev = settingHistory[idx - 1];
+            if (prev.execFrame < execFrame) break;
+            if (prev.execFrame == execFrame) {
+                if (prev.senderSlot < senderSlot) break;
+                if (prev.senderSlot == senderSlot && prev.seq <= seq) break;
+            }
+            idx--;
+        }
+        settingHistory.insert(idx, snap);
     }
 
     public static function pauseKey(core:Dynamic, keyName:String, held:Int):Bool {
@@ -91,19 +240,18 @@ class TrainingSync {
         switch (keyName) {
             case "F7":
                 var next = !paused;
-                // Apply with tiny lead (0 if already paused so unpause triggers cleanly)
-                P2PSession.scheduleCommand(c, CMD_PAUSE, next ? 1 : 0, 0, paused ? 0 : 2);
+                P2PSession.scheduleCommand(c, CMD_PAUSE, next ? 1 : 0, 0, next ? -1 : 0);
                 return true;
             case "F6":
                 if (!paused) {
-                    P2PSession.scheduleCommand(c, CMD_PAUSE, 1, 0, 2);
+                    P2PSession.scheduleCommand(c, CMD_PAUSE, 1, 0, -1);
                 } else {
                     P2PSession.scheduleCommand(c, CMD_STEP_FWD, held > 0 ? held : 1, 0, 0);
                 }
                 return true;
             case "F5":
                 if (!paused) {
-                    P2PSession.scheduleCommand(c, CMD_PAUSE, 1, 0, 2);
+                    P2PSession.scheduleCommand(c, CMD_PAUSE, 1, 0, -1);
                 } else {
                     P2PSession.scheduleCommand(c, CMD_STEP_BACK, held > 0 ? held : 1, 0, 0);
                 }
@@ -128,16 +276,23 @@ class TrainingSync {
             DummyDrift.show("Control Mode stays Player in 2v2 Online Training", 2500);
             return true;
         }
-        // Sync shared gameplay settings: item spawn (12), bot weapon/gadget (16,17), bot AI/reactions/damage/reset (18..26)
-        if (idx == 12 || (idx >= 16 && idx <= 26)) {
-            P2PSession.scheduleCommand(OnlineTraining.core(), CMD_SETTING, idx, dir, paused ? 0 : 2);
+        // Rows 4, 5, 16, 17, 23 only update their local menu selector in method_2960 and immediately
+        // call method_599, where onMenuAction intercepts BOTH left/right AND confirm presses with
+        // absolute values so peers can never drift.
+        if (idx == 16 || idx == 17 || idx == 23) {
+            return false;
+        }
+        // Sync shared gameplay settings: item spawn (12), bot AI/reactions/reset (18..22, 24..26)
+        if (idx == 12 || (idx >= 18 && idx <= 22) || (idx >= 24 && idx <= 26)) {
+            P2PSession.scheduleCommand(OnlineTraining.core(), CMD_SETTING, idx, dir, -1);
             return true;
         }
         return false;
     }
 
-    // Intercept immediate player equip actions in ScreenTrainingMenu.method_599 (Player_SpawnWeapon=4, Player_SpawnGadget=5)
-    // so both peers equip the exact weapon/gadget on the right human slot at the same frame.
+    // Intercept immediate equip/damage actions in ScreenTrainingMenu.method_599
+    // (Player_SpawnWeapon=4, Player_SpawnGadget=5, Bot_SpawnWeapon=16, Bot_SpawnGadget=17, Bot_SetDamage=23)
+    // so both peers apply the exact absolute value at the same simulation frame inside onSimStep.
     public static function onMenuAction(screen:Dynamic, rowObj:Dynamic):Bool {
         if (applyingRemote || !usable) return false;
         var e:Dynamic = rowObj != null ? rowObj.var_5193 : null;
@@ -148,7 +303,20 @@ class TrainingSync {
             var val = isGadget == 1
                 ? port.runtime.As3.toInt(screen.mEquipItemPlayerIdx)
                 : port.runtime.As3.toInt(screen.mPlayerWeaponSetting);
-            P2PSession.scheduleCommand(OnlineTraining.core(), CMD_PLAYER_EQUIP, (OnlineTraining.localSlot << 8) | isGadget, val, paused ? 0 : 2);
+            P2PSession.scheduleCommand(OnlineTraining.core(), CMD_PLAYER_EQUIP, (OnlineTraining.localSlot << 8) | isGadget, val, -1);
+            return true;
+        }
+        if (idx == 16 || idx == 17) {
+            var isGadget = idx == 17 ? 1 : 0;
+            var val = isGadget == 1
+                ? port.runtime.As3.toInt(screen.mEquipItemBotIdx)
+                : port.runtime.As3.toInt(screen.var_10813);
+            P2PSession.scheduleCommand(OnlineTraining.core(), CMD_PLAYER_EQUIP, (2 << 8) | isGadget, val, -1);
+            return true;
+        }
+        if (idx == 23) {
+            var dmg = port.runtime.As3.toInt(screen.var_3054);
+            P2PSession.scheduleCommand(OnlineTraining.core(), CMD_SETTING, idx | SETTING_ABS_FLAG, dmg, -1);
             return true;
         }
         return false;
@@ -178,7 +346,8 @@ class TrainingSync {
         var pHero = port.runtime.As3.toInt(m.var_1117);
         var pCost = port.runtime.As3.toInt(m.var_3018);
         var pCol = port.runtime.As3.toInt(m.var_15184);
-        var pChanged = pHero != port.runtime.As3.toInt(m.var_4174)
+        var pHeroChanged = pHero != port.runtime.As3.toInt(m.var_4174);
+        var pChanged = pHeroChanged
             || pCost != port.runtime.As3.toInt(m.var_6884)
             || pCol != port.runtime.As3.toInt(m.var_9145);
         if (pChanged) {
@@ -187,14 +356,19 @@ class TrainingSync {
             var safeCol = sanitizeColorId(pCol);
             var rune = 0;
             try {
-                var ht:Dynamic = port.runtime.As3.index(HeroType.var_10844, pHero);
-                var prof:Dynamic = c.mProfileManager.GetProfileNameByInputIndex(0);
-                var info:Dynamic = port.runtime.As3.imapGet(HeroType.var_2197, HeroType.method_5732(ht, null));
-                rune = port.runtime.As3.toInt(c.mProfileManager.GetRuneIndexForHeroAndScoringType(info, c.mGameSettings.mScoringType, prof));
+                if (pHeroChanged) {
+                    var ht:Dynamic = port.runtime.As3.index(HeroType.var_10844, pHero);
+                    var prof:Dynamic = c.mProfileManager.GetProfileNameByInputIndex(0);
+                    var info:Dynamic = port.runtime.As3.imapGet(HeroType.var_2197, HeroType.method_5732(ht, null));
+                    rune = port.runtime.As3.toInt(c.mProfileManager.GetRuneIndexForHeroAndScoringType(info, c.mGameSettings.mScoringType, prof));
+                } else {
+                    var localEnt = OnlineTraining.findLocalHuman(c);
+                    if (localEnt != null) rune = port.runtime.As3.toInt(localEnt.mRuneIndex);
+                }
             } catch (_:Dynamic) {}
             var a1 = ((rune & 0x0F) << 24) | ((OnlineTraining.localSlot & 0xFF) << 16) | (pHero & 0xFFFF);
             var a2 = ((pCost & 0xFFFF) << 16) | (safeCol & 0xFFFF);
-            P2PSession.scheduleCommand(c, CMD_SWAP_HERO, a1, a2, paused ? 0 : 2);
+            P2PSession.scheduleCommand(c, CMD_SWAP_HERO, a1, a2, -1);
             m.var_4174 = pHero;
             m.var_6884 = pCost;
             m.var_9145 = pCol;
@@ -209,7 +383,7 @@ class TrainingSync {
             if (bCost < 0) bCost = 0;
             var a1 = (2 << 16) | (bHero & 0xFFFF);
             var a2 = (bCost & 0xFFFF) << 16;
-            P2PSession.scheduleCommand(c, CMD_SWAP_HERO, a1, a2, paused ? 0 : 2);
+            P2PSession.scheduleCommand(c, CMD_SWAP_HERO, a1, a2, -1);
             m.var_7862 = bHero;
             m.var_15390 = bCost;
         }
@@ -218,7 +392,7 @@ class TrainingSync {
 
     public static function setTeamDamage(on:Bool):Void {
         if (usable) {
-            P2PSession.scheduleCommand(OnlineTraining.core(), CMD_TEAM_DAMAGE, on ? 1 : 0, 0, paused ? 0 : 2);
+            P2PSession.scheduleCommand(OnlineTraining.core(), CMD_TEAM_DAMAGE, on ? 1 : 0, 0, -1);
         } else {
             OnlineTraining.applyTeamFlags(OnlineTraining.core(), on);
         }
@@ -226,13 +400,13 @@ class TrainingSync {
 
     public static function setDrift(mode:Int):Void {
         if (usable && !applyingRemote) {
-            P2PSession.scheduleCommand(OnlineTraining.core(), CMD_DRIFT, mode, 0, paused ? 0 : 2);
+            P2PSession.scheduleCommand(OnlineTraining.core(), CMD_DRIFT, mode, 0, -1);
         }
     }
 
     public static function setRecovery(mode:Int):Void {
         if (usable && !applyingRemote) {
-            P2PSession.scheduleCommand(OnlineTraining.core(), CMD_RECOVERY, mode, 0, paused ? 0 : 2);
+            P2PSession.scheduleCommand(OnlineTraining.core(), CMD_RECOVERY, mode, 0, -1);
         }
     }
 
@@ -282,7 +456,7 @@ class TrainingSync {
         return {row: null, real: false};
     }
 
-    static function applyCommand(cmdId:Int, arg1:Int, arg2:Int):Void {
+    static function applyControlCommand(cmdId:Int, arg1:Int, _arg2:Int):Void {
         var c = OnlineTraining.core();
         if (c == null) return;
         applyingRemote = true;
@@ -305,83 +479,93 @@ class TrainingSync {
                         c.method_6327(true);
                     }
                     c.var_11234 = -1;
-                case CMD_SETTING:
-                    applyMenuSetting(c, arg1, arg2);
-                case CMD_TEAM_DAMAGE:
-                    var on = arg1 != 0;
-                    OnlineTraining.applyTeamFlags(c, on);
-                    DummyDrift.show("2v2 Team Damage: " + (on ? "ON" : "OFF"), 2200);
-                    refreshMenu();
-                case CMD_DRIFT:
-                    DummyDrift.mode = cast arg1;
-                    refreshMenu();
-                case CMD_RECOVERY:
-                    DummyRecovery.mode = cast arg1;
-                    refreshMenu();
-                case CMD_PLAYER_EQUIP:
-                    applyPlayerEquip(c, arg1, arg2, true);
-                case CMD_SWAP_HERO:
-                    applySwapHero(c, arg1, arg2);
             }
         } catch (e:Dynamic) {
-            Platform.log("training sync cmd " + cmdId + ": " + Std.string(e));
+            Platform.log("training sync ctrl " + cmdId + ": " + Std.string(e));
         }
         applyingRemote = false;
     }
 
-    static function applyMenuSetting(c:Dynamic, idx:Int, dir:Int):Void {
+    // Executes deterministic gameplay commands inside GameCore's per-frame simulation loop
+    // at stepFrame == execFrame (with core.mServerTimeThisTick == execFrame * 16).
+    static function applySimCommand(execFrame:Int, senderSlot:Int, seq:Int, cmdId:Int, arg1:Int, arg2:Int, isReplay:Bool):Void {
+        var c = OnlineTraining.core();
+        if (c == null) return;
+        var prevApplying = applyingRemote;
+        applyingRemote = true;
+        try {
+            switch (cmdId) {
+                case CMD_SETTING:
+                    if (!isReplay) captureSettingSnapshot(execFrame, senderSlot, seq);
+                    applyMenuSetting(c, arg1, arg2, isReplay);
+                case CMD_TEAM_DAMAGE:
+                    if (!isReplay) captureSettingSnapshot(execFrame, senderSlot, seq);
+                    var on = arg1 != 0;
+                    OnlineTraining.applyTeamFlags(c, on);
+                    if (!isReplay) {
+                        DummyDrift.show("2v2 Team Damage: " + (on ? "ON" : "OFF"), 2200);
+                        refreshMenu();
+                    }
+                case CMD_DRIFT:
+                    if (!isReplay) captureSettingSnapshot(execFrame, senderSlot, seq);
+                    DummyDrift.mode = cast arg1;
+                    if (!isReplay) refreshMenu();
+                case CMD_RECOVERY:
+                    if (!isReplay) captureSettingSnapshot(execFrame, senderSlot, seq);
+                    DummyRecovery.mode = cast arg1;
+                    if (!isReplay) refreshMenu();
+                case CMD_PLAYER_EQUIP:
+                    applyPlayerEquip(c, arg1, arg2, isReplay);
+                case CMD_SWAP_HERO:
+                    applySwapHero(c, execFrame, senderSlot, seq, arg1, arg2, isReplay);
+            }
+        } catch (e:Dynamic) {
+            Platform.log("training sync sim " + cmdId + ": " + Std.string(e));
+        }
+        applyingRemote = prevApplying;
+    }
+
+    static function applyMenuSetting(c:Dynamic, arg1:Int, arg2:Int, isReplay:Bool):Void {
         var m:Dynamic = ScreenManager.screenTrainingMenu;
         if (m == null) return;
+        var isAbs = (arg1 & SETTING_ABS_FLAG) != 0;
+        var idx = arg1 & 0xFFFF;
         var hit = findRowByIndex(m, idx);
         if (hit.row == null) return;
-        try m.method_2960(hit.row, dir) catch (_:Dynamic) {}
-        // Record rollback-safe replay for entity-mutating bot actions (weapon/gadget/damage)
-        if (idx == 23) {
-            var dmg = port.runtime.As3.toInt(m.var_3054);
-            recordReplay(c, "botDmg", function():Void {
-                var sm:Dynamic = ScreenManager.screenTrainingMenu;
-                if (sm == null) return;
-                var prev = sm.var_3054;
-                sm.var_3054 = dmg;
-                var h = findRowByIndex(sm, 23);
-                if (h.row != null) try sm.method_599(h.row) catch (_:Dynamic) {}
-                sm.var_3054 = prev;
-            });
-        } else if (idx == 16) {
-            var w = port.runtime.As3.toUInt(m.var_10813);
-            recordReplay(c, "botEquip", function():Void {
-                var sm:Dynamic = ScreenManager.screenTrainingMenu;
-                if (sm == null) return;
-                var prev = sm.var_10813;
-                sm.var_10813 = w;
-                var h = findRowByIndex(sm, 16);
-                if (h.row != null) try sm.method_599(h.row) catch (_:Dynamic) {}
-                sm.var_10813 = prev;
-            });
-        } else if (idx == 17) {
-            var g = port.runtime.As3.toUInt(m.mEquipItemBotIdx);
-            recordReplay(c, "botEquip", function():Void {
-                var sm:Dynamic = ScreenManager.screenTrainingMenu;
-                if (sm == null) return;
-                var prev = sm.mEquipItemBotIdx;
-                sm.mEquipItemBotIdx = g;
-                var h = findRowByIndex(sm, 17);
-                if (h.row != null) try sm.method_599(h.row) catch (_:Dynamic) {}
-                sm.mEquipItemBotIdx = prev;
-            });
+
+        if (isAbs && idx == 23) {
+            m.var_3054 = arg2;
+            try m.method_599(hit.row) catch (_:Dynamic) {}
+        } else {
+            try m.method_2960(hit.row, arg2) catch (_:Dynamic) {}
         }
-        if (hit.real && port.runtime.As3.toBool(m.isActive)) {
+
+        if (!isReplay && hit.real && port.runtime.As3.toBool(m.isActive)) {
             try m.UpdateValuesFromExternalSource(hit.row) catch (_:Dynamic) {}
             try m.method_7520(hit.row) catch (_:Dynamic) {}
             refreshMenu();
         }
     }
 
-    static function applyPlayerEquip(c:Dynamic, arg1:Int, val:Int, shouldRecord:Bool):Void {
+    static function applyPlayerEquip(c:Dynamic, arg1:Int, val:Int, isReplay:Bool):Void {
         var m:Dynamic = ScreenManager.screenTrainingMenu;
         if (m == null) return;
         var slot = (arg1 >> 8) & 0xFF;
         var isGadget = (arg1 & 1) != 0;
+
+        if (slot == 2) {
+            var hit = findRowByIndex(m, isGadget ? 17 : 16);
+            if (hit.row == null) return;
+            if (isGadget) m.mEquipItemBotIdx = port.runtime.As3.toUInt(val);
+            else m.var_10813 = port.runtime.As3.toUInt(val);
+            try m.method_599(hit.row) catch (_:Dynamic) {}
+            if (!isReplay && hit.real && port.runtime.As3.toBool(m.isActive)) {
+                try m.UpdateValuesFromExternalSource(hit.row) catch (_:Dynamic) {}
+                refreshMenu();
+            }
+            return;
+        }
+
         var humans = OnlineTraining.findHumans(c);
         if (slot < 0 || slot >= humans.length) return;
         var targetEnt = humans[slot];
@@ -401,9 +585,6 @@ class TrainingSync {
             if (isGadget) m.mEquipItemPlayerIdx = savedVal;
             else m.mPlayerWeaponSetting = savedVal;
         }
-        if (shouldRecord) {
-            recordReplay(c, "pEquip_" + slot, function():Void applyPlayerEquip(c, arg1, val, false));
-        }
     }
 
     static function clearEquipped(ent:Dynamic):Void {
@@ -414,7 +595,30 @@ class TrainingSync {
         }
     }
 
-    static function applySwapHero(c:Dynamic, arg1:Int, arg2:Int):Void {
+    static function findSwapRecord(execFrame:Int, senderSlot:Int, seq:Int):Null<SwapRecord> {
+        for (rec in swapHistory) {
+            if (rec.execFrame == execFrame && rec.senderSlot == senderSlot && rec.seq == seq) {
+                return rec;
+            }
+        }
+        return null;
+    }
+
+    static function insertSwapRecord(rec:SwapRecord):Void {
+        var idx = swapHistory.length;
+        while (idx > 0) {
+            var prev = swapHistory[idx - 1];
+            if (prev.execFrame < rec.execFrame) break;
+            if (prev.execFrame == rec.execFrame) {
+                if (prev.senderSlot < rec.senderSlot) break;
+                if (prev.senderSlot == rec.senderSlot && prev.seq <= rec.seq) break;
+            }
+            idx--;
+        }
+        swapHistory.insert(idx, rec);
+    }
+
+    static function applySwapHero(c:Dynamic, execFrame:Int, senderSlot:Int, seq:Int, arg1:Int, arg2:Int, isReplay:Bool):Void {
         var m:Dynamic = ScreenManager.screenTrainingMenu;
         if (m == null) return;
         var rune = (arg1 >>> 24) & 0x0F;
@@ -423,12 +627,64 @@ class TrainingSync {
         var costIdx = (arg2 >>> 16) & 0xFFFF;
         var colId = sanitizeColorId(arg2 & 0xFFFF);
 
+        var targetEnt = resolveTargetEntity(c, target);
+        if (targetEnt == null) return;
+
+        // Fast deterministic rollback replay path: avoids reloading sound banks or dumping
+        // render caches while reproducing the exact entity/combat state at execFrame.
+        if (isReplay) {
+            var rec = findSwapRecord(execFrame, senderSlot, seq);
+            if (rec != null) {
+                if (rec.heroChanged) clearEquipped(targetEnt);
+                restoreEntityHeroState(
+                    targetEnt, rec.newHero, rec.newRune, rec.newCostume,
+                    rec.newWeaponSkin1, rec.newWeaponSkin2, rec.newAirFriction,
+                    rec.newHdId, rec.newHdCostume, rec.newHdRune, rec.newHdWepSkins
+                );
+                if (rec.hasTransform && targetEnt.mCombatBroadcast != null) {
+                    targetEnt.mCombatBroadcast.var_10817 = port.runtime.As3.toUInt(1);
+                }
+                try targetEnt.ResetGfxType() catch (_:Dynamic) {}
+                return;
+            }
+        }
+
         var heroCount = port.runtime.As3.toInt(HeroType.var_10844.length);
         if (heroIdx < 0 || heroIdx >= heroCount) heroIdx = 0;
         var htCheck:Dynamic = port.runtime.As3.index(HeroType.var_10844, heroIdx);
         if (htCheck == null) return;
         var costCount = htCheck.mCostumes != null ? port.runtime.As3.toInt(htCheck.mCostumes.length) : 0;
         if (costCount <= 0 || costIdx < 0 || costIdx >= costCount) costIdx = 0;
+
+        // Capture pre-swap state BEFORE mutating targetEnt so a rollback to snapFrame < execFrame
+        // can restore the exact pre-swap HeroType/rune prior to SavedEntityState.ReadState.
+        var prevRune:UInt = port.runtime.As3.toUInt(targetEnt.mRuneIndex);
+        var prevCostume:Dynamic = targetEnt.mCosmetic_RotationOffsetY;
+        var prevWeaponSkin1:Dynamic = targetEnt.mWeaponSkin1;
+        var prevWeaponSkin2:Dynamic = targetEnt.mWeaponSkin2;
+        var prevAirFriction:Dynamic = targetEnt.mAirFriction;
+        var prevHdId:UInt = 0;
+        var prevHdCostume:UInt = 0;
+        var prevHdRune:UInt = 0;
+        var prevHdWepSkins:UInt = 0;
+        try {
+            var oldHd:Dynamic = port.runtime.As3.index(targetEnt.mHeroDataList, 0);
+            if (oldHd != null) {
+                prevHdId = port.runtime.As3.toUInt(oldHd.var_12052);
+                prevHdCostume = port.runtime.As3.toUInt(oldHd.mCostumeID);
+                prevHdRune = port.runtime.As3.toUInt(oldHd.mRuneIndex);
+                prevHdWepSkins = port.runtime.As3.toUInt(oldHd.mWeaponSkinValues);
+            }
+        } catch (_:Dynamic) {}
+        var prevHero:Dynamic = null;
+        try {
+            var prevHeroId = Std.int(prevHdId) & 0xFFFF;
+            if (prevHeroId > 0) prevHero = port.runtime.As3.index(HeroType.gHeroTypesByID, prevHeroId);
+        } catch (_:Dynamic) {}
+
+        var newHeroId = port.runtime.As3.toInt(HeroType.method_5732(htCheck, null)) & 0xFFFF;
+        var heroChanged = (Std.int(prevHdId) & 0xFFFF) != newHeroId;
+        var hasTransform = htCheck.var_7444 != null;
 
         // ScreenTrainingMenu.method_8833 calls LevelType.GetLevelByName(mPrevLevelName) right before
         // reloading sound banks; if mPrevLevelName is null (never set outside Timed mode or on a peer
@@ -449,30 +705,16 @@ class TrainingSync {
         m.var_2428 = m.var_14251;
         m.var_1595 = m.var_2972;
 
-        var targetEnt:Dynamic = null;
         if (target == 2) {
-            targetEnt = OnlineTraining.findDummy(c);
             m.var_4174 = m.var_1117; m.var_6884 = m.var_3018; m.var_9145 = m.var_15184;
             m.var_14948 = heroIdx; m.var_3717 = costIdx;
             m.var_7862 = -1; m.var_15390 = -1;
         } else {
-            var humans = OnlineTraining.findHumans(c);
-            if (target < 0 || target >= humans.length) return;
-            targetEnt = humans[target];
             c.mClientEnt = targetEnt;
             m.var_7862 = m.var_14948; m.var_15390 = m.var_3717;
             m.var_1117 = heroIdx; m.var_3018 = costIdx; m.var_15184 = colId;
             m.var_4174 = -1; m.var_6884 = -1; m.var_9145 = -1;
         }
-
-        // Track whether the legend itself changed (costume/color-only swaps keep current weapon)
-        var oldHeroId = 0;
-        try {
-            var oldHd:Dynamic = port.runtime.As3.index(targetEnt.mHeroDataList, 0);
-            if (oldHd != null) oldHeroId = port.runtime.As3.toInt(oldHd.var_12052) & 0xFFFF;
-        } catch (_:Dynamic) {}
-        var newHeroId = port.runtime.As3.toInt(HeroType.method_5732(htCheck, null)) & 0xFFFF;
-        var heroChanged = oldHeroId != newHeroId;
 
         var swapFailed = false;
         try m.method_8833() catch (e:Dynamic) {
@@ -492,18 +734,71 @@ class TrainingSync {
             } catch (_:Dynamic) {}
         }
 
-        // Enforce identical stance (rune) on both peers regardless of local profile saved stances,
-        // and guarantee weapon clear persists across any rollback right after unpausing.
-        if (targetEnt != null) {
-            if (heroChanged) {
-                clearEquipped(targetEnt);
-                recordReplay(c, "swapClear_" + target, function():Void clearEquipped(targetEnt));
+        // Enforce identical stance (rune), weapon clear, and transform/seq state on both peers
+        // regardless of local profile saved stances or partial method_8833 failures.
+        if (heroChanged) {
+            clearEquipped(targetEnt);
+        }
+        try {
+            targetEnt.LoadHeroType(htCheck, port.runtime.As3.toUInt(rune));
+            if (hasTransform && targetEnt.mCombatBroadcast != null) {
+                targetEnt.mCombatBroadcast.var_10817 = port.runtime.As3.toUInt(1);
             }
-            try {
-                targetEnt.LoadHeroType(htCheck, port.runtime.As3.toUInt(rune));
-                var hd:Dynamic = port.runtime.As3.index(targetEnt.mHeroDataList, 0);
-                if (hd != null) hd.mRuneIndex = port.runtime.As3.toUInt(rune);
-            } catch (_:Dynamic) {}
+            if (swapFailed) {
+                targetEnt.ResetGfxType();
+            } else if (targetEnt.mGfx != null && targetEnt.mGfx.mSeq != null) {
+                targetEnt.mGfx.mSeq.mEnvironmentalRunScale = targetEnt.mAnimSpeed;
+            }
+            var hd:Dynamic = port.runtime.As3.index(targetEnt.mHeroDataList, 0);
+            if (hd != null) {
+                hd.var_12052 = HeroType.method_2106(htCheck.var_12393, 0);
+                hd.mRuneIndex = port.runtime.As3.toUInt(rune);
+            }
+        } catch (_:Dynamic) {}
+
+        var newHdId:UInt = 0;
+        var newHdCostume:UInt = 0;
+        var newHdRune:UInt = port.runtime.As3.toUInt(rune);
+        var newHdWepSkins:UInt = 0;
+        try {
+            var curHd:Dynamic = port.runtime.As3.index(targetEnt.mHeroDataList, 0);
+            if (curHd != null) {
+                newHdId = port.runtime.As3.toUInt(curHd.var_12052);
+                newHdCostume = port.runtime.As3.toUInt(curHd.mCostumeID);
+                newHdRune = port.runtime.As3.toUInt(curHd.mRuneIndex);
+                newHdWepSkins = port.runtime.As3.toUInt(curHd.mWeaponSkinValues);
+            }
+        } catch (_:Dynamic) {}
+
+        if (findSwapRecord(execFrame, senderSlot, seq) == null) {
+            insertSwapRecord({
+                execFrame: execFrame,
+                senderSlot: senderSlot,
+                seq: seq,
+                target: target,
+                heroChanged: heroChanged,
+                hasTransform: hasTransform,
+                prevHero: prevHero,
+                prevRune: prevRune,
+                prevCostume: prevCostume,
+                prevWeaponSkin1: prevWeaponSkin1,
+                prevWeaponSkin2: prevWeaponSkin2,
+                prevAirFriction: prevAirFriction,
+                prevHdId: prevHdId,
+                prevHdCostume: prevHdCostume,
+                prevHdRune: prevHdRune,
+                prevHdWepSkins: prevHdWepSkins,
+                newHero: htCheck,
+                newRune: port.runtime.As3.toUInt(rune),
+                newCostume: targetEnt.mCosmetic_RotationOffsetY,
+                newWeaponSkin1: targetEnt.mWeaponSkin1,
+                newWeaponSkin2: targetEnt.mWeaponSkin2,
+                newAirFriction: targetEnt.mAirFriction,
+                newHdId: newHdId,
+                newHdCostume: newHdCostume,
+                newHdRune: newHdRune,
+                newHdWepSkins: newHdWepSkins
+            });
         }
 
         c.mClientEnt = savedClient;

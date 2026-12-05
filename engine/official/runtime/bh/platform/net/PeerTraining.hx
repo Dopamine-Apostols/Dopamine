@@ -345,16 +345,21 @@ class PeerTraining {
         try {
             var m:Dynamic = ScreenManager.screenTrainingMenu;
             if (m == null) return;
-            m.var_899 = false; // item spawns OFF
+            m.var_2835 = false; // item spawns OFF
             m.var_2832 = false; // damage reset OFF
             m.var_8125 = false; // position reset OFF
             m.var_11913 = false; // reset mode Grounded
             m.var_3054 = 0; // bot damage 0
+            m.mPlayerWeaponSetting = port.runtime.As3.toUInt(0);
+            m.mEquipItemPlayerIdx = port.runtime.As3.toUInt(0);
+            m.var_10813 = port.runtime.As3.toUInt(0);
+            m.mEquipItemBotIdx = port.runtime.As3.toUInt(0);
             m.var_1677 = port.runtime.As3.toUInt(0); // bot AI standing
             m.var_12994 = port.runtime.As3.toUInt(0); // bot constraint
             m.var_1075 = port.runtime.As3.toUInt(0); // bot dodge OFF
             m.var_12755 = port.runtime.As3.toUInt(0); // bot jump OFF
             m.var_10595 = port.runtime.As3.toUInt(0); // bot attack OFF
+            m.method_2645();
             m.method_7839();
             m.method_2221();
             m.method_5021();

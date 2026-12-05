@@ -1379,5 +1379,813 @@ class TestReleaseAutomation(unittest.TestCase):
                 dopamine._bump_workspace_version(cargo, "not-a-version")
 
 
+class TestOnlineTrainingSync(unittest.TestCase):
+    def test_two_peer_weapon_and_hero_swap_determinism_in_haxe(self) -> None:
+        haxe_bin = ROOT / ".tools" / "haxe" / ("haxe.exe" if sys.platform == "win32" else "haxe")
+        if not haxe_bin.exists():
+            self.skipTest("portable haxe not installed")
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            stubs = {
+                "flash/utils/ByteArray.hx": """package flash.utils;
+class ByteArray {
+    public var bytes:Array<Int> = [];
+    public var position:Int = 0;
+    public var length(get, never):Int;
+    public var bytesAvailable(get, never):Int;
+    public function new() {}
+    function get_length():Int return bytes.length;
+    function get_bytesAvailable():Int return bytes.length - position;
+    public function writeByte(v:Int):Void { bytes.push(v & 0xff); position = bytes.length; }
+    public function writeShort(v:Int):Void { writeByte((v >> 8) & 0xff); writeByte(v & 0xff); }
+    public function writeInt(v:Int):Void {
+        writeByte((v >>> 24) & 0xff); writeByte((v >>> 16) & 0xff);
+        writeByte((v >>> 8) & 0xff); writeByte(v & 0xff);
+    }
+    public function writeUnsignedInt(v:UInt):Void writeInt(cast v);
+    public function readUnsignedByte():Int return bytes[position++] & 0xff;
+    public function readUnsignedShort():Int { var a = readUnsignedByte(); var b = readUnsignedByte(); return (a << 8) | b; }
+    public function readInt():Int {
+        var a = readUnsignedByte(); var b = readUnsignedByte();
+        var c = readUnsignedByte(); var d = readUnsignedByte();
+        return (a << 24) | (b << 16) | (c << 8) | d;
+    }
+    public function readUnsignedInt():UInt return cast readInt();
+    public function clone():ByteArray { var r = new ByteArray(); r.bytes = bytes.copy(); r.position = 0; return r; }
+}
+""",
+                "port/runtime/As3.hx": """package port.runtime;
+class As3 {
+    public static function toInt(v:Dynamic):Int return v == null ? 0 : Std.int(v);
+    public static function toUInt(v:Dynamic):UInt return cast toInt(v);
+    public static function toFloat(v:Dynamic):Float return v == null ? 0.0 : (v : Float);
+    public static function toBool(v:Dynamic):Bool return v == true || v == 1;
+    public static function coerceString(v:Dynamic):String return v == null ? "" : Std.string(v);
+    public static function index(a:Dynamic, i:Int):Dynamic return a[i];
+    public static function imapGet(m:Dynamic, k:Dynamic):Dynamic return m != null ? m.get(k) : null;
+}
+""",
+                "bh/platform/Platform.hx": """package bh.platform;
+class Platform {
+    public static var logs:Array<String> = [];
+    public static function log(s:String):Void logs.push(s);
+}
+""",
+                "bh/platform/DummyDrift.hx": """package bh.platform;
+class DummyDrift {
+    public static var mode:Int = 0;
+    public static function show(msg:String, ms:Int):Void {}
+}
+""",
+                "bh/platform/DummyRecovery.hx": """package bh.platform;
+class DummyRecovery {
+    public static var mode:Int = 0;
+}
+""",
+                "bh/platform/Hook.hx": """package bh.platform;
+class Hook {
+    var fns:Array<Dynamic> = [];
+    public function new(_name:String) {}
+    public function add(fn:Dynamic):Void fns.push(fn);
+    public function fire1(a:Dynamic):Void for (f in fns) f(a);
+    public function fire3(a:Dynamic, b:Dynamic, c:Dynamic):Void for (f in fns) f(a, b, c);
+}
+""",
+                "bh/platform/Hooks.hx": """package bh.platform;
+class Hooks {
+    public static final inputSampled = new Hook("inputSampled");
+    public static final matchEnded = new Hook("matchEnded");
+}
+""",
+                "InputState.hx": """class InputState {
+    public var mInputTime:UInt;
+    public var mInputData:UInt;
+    public function new(t:UInt, d:UInt) { mInputTime = t; mInputData = d; }
+}
+""",
+                "ItemData.hx": """class ItemData {
+    public static var sItemIdCounter:UInt = 0;
+    public var mItemType:Dynamic;
+    public var var_12108:UInt;
+    public var mOwnerEntityID:UInt;
+    public function new(it:Dynamic, _t:UInt = 0, id:UInt = 0, own:UInt = 0) {
+        mItemType = it;
+        var_12108 = id != 0 ? id : (++sItemIdCounter);
+        mOwnerEntityID = own;
+    }
+    public function DestroyItemData():Void {}
+}
+""",
+                "Entity.hx": """class Entity {
+    public static inline var LOCAL:UInt = 1;
+    public static inline var BOT:UInt = 2;
+}
+""",
+                "HeroType.hx": """class HeroType {
+    public static var var_10844:Array<Dynamic> = [];
+    public static var gHeroTypesByID:Array<Dynamic> = [];
+    public static var var_2197:haxe.ds.IntMap<Dynamic> = new haxe.ds.IntMap();
+    public static function method_5732(h:Dynamic, _:Dynamic):Int return h.var_12393;
+    public static function method_2106(id:Int, _:Int):Int return id;
+}
+""",
+                "ColorSchemeType.hx": """class ColorSchemeType {
+    public static var NO_COLOR_SCHEME:Dynamic = {mColorSchemeID: 0};
+    public static var gColorSchemeById:Array<Dynamic> = [{mColorSchemeID: 0}, {mColorSchemeID: 1}];
+}
+""",
+                "Class_704.hx": """class Class_704 {
+    public var var_5193:Dynamic;
+    public function new() {}
+}
+""",
+                "ScreenManager.hx": """class ScreenManager {
+    public static var owner:Dynamic = null;
+    public static var screenTrainingMenu:Dynamic = null;
+}
+""",
+                "TestOnlineTrainingMain.hx": """
+import bh.platform.OnlineTraining;
+import bh.platform.Platform;
+import bh.platform.net.P2PSession;
+import bh.platform.net.RemoteInput;
+import bh.platform.net.TrainingSync;
+import flash.utils.ByteArray;
+import haxe.ds.IntMap;
+
+typedef PacketRecord = {
+    sentFrame:Int,
+    data:ByteArray
+};
+
+typedef SnapState = {
+    itemCounter:UInt,
+    entPosX:Array<Float>,
+    entPosY:Array<Float>,
+    entDmg:Array<Int>,
+    entEquipped:Array<Dynamic>,
+    entEquippedId:Array<UInt>,
+    entPickupTime:Array<UInt>,
+    entTransform:Array<UInt>
+};
+
+class SimEntity {
+    public var var_7849:UInt;
+    public var mAvatar:Dynamic;
+    public var mEntFlags:UInt;
+    public var var_14131:Dynamic; // HeroType
+    public var mRuneIndex:UInt = 0;
+    public var mAnimSpeed:Float = 1.0;
+    public var mCosmetic_RotationOffsetY:Dynamic;
+    public var var_6684:Dynamic;
+    public var var_14685:Dynamic;
+    public var mWeaponSkin1:Dynamic;
+    public var mWeaponSkin2:Dynamic;
+    public var mAirFriction:Dynamic;
+    public var mHeroDataList:Array<Dynamic>;
+    public var mCombatBroadcast:Dynamic;
+    public var mPlayerInput:Dynamic;
+    public var mGfx:Dynamic;
+    public var posX:Float = 0.0;
+    public var posY:Float = 100.0;
+    public var velX:Float = 0.0;
+    public var velY:Float = 0.0;
+    public var mCurrHP:Int = 0;
+    public var var_2936:Int = 0;
+    public var mCurrLives:Int = 3;
+    public var mStunTimeStamp:Int = 0;
+    public var speed:Float = 5.0;
+
+    public function new(entId:UInt, isBot:Bool, hero:Dynamic, startX:Float) {
+        mEntFlags = entId;
+        var_7849 = isBot ? Entity.BOT : Entity.LOCAL;
+        mAvatar = isBot ? {} : null;
+        posX = startX;
+        mGfx = {mSeq: {mEnvironmentalRunScale: 1.0}};
+        mCombatBroadcast = {
+            mEquippedItem: null,
+            mPickedUpItemTimestamp: (0 : UInt),
+            var_10817: (0 : UInt),
+            EquipItem: function(t:UInt, item:ItemData):Void {
+                mCombatBroadcast.mEquippedItem = item;
+                mCombatBroadcast.mPickedUpItemTimestamp = t;
+            }
+        };
+        mPlayerInput = {
+            mConfirmedInputs: ([new InputState(0, 0)] : Array<Dynamic>),
+            var_14079: (0 : UInt),
+            mPlayerEnt: this,
+            owner: null
+        };
+        mHeroDataList = [{var_12052: hero.var_12393, mCostumeID: 0, mRuneIndex: (0 : UInt), mWeaponSkinValues: (0 : UInt)}];
+        LoadHeroType(hero, 0);
+        mCosmetic_RotationOffsetY = hero.mCostumes[0];
+        var_6684 = mCosmetic_RotationOffsetY;
+        var_14685 = ColorSchemeType.gColorSchemeById[0];
+    }
+
+    public function get_mPhysPosX():Float return posX;
+    public function get_mPhysPosY():Float return posY;
+    public function get_mVelocityX():Float return velX;
+    public function get_mVelocityY():Float return velY;
+
+    public function LoadHeroType(h:Dynamic, rune:UInt):Void {
+        var_14131 = h;
+        mRuneIndex = rune;
+        speed = h.speed + rune * 0.5;
+        mAnimSpeed = 1.0 + rune * 0.1;
+    }
+    public function ResetGfxType():Void {
+        mGfx.mSeq.mEnvironmentalRunScale = mAnimSpeed;
+    }
+    public function method_4745(_:Bool = false):Void {}
+    public function method_5704(_t:UInt):Void {}
+}
+
+class SimCore {
+    public var mEntities:Array<SimEntity> = [];
+    public var mClientEnt:SimEntity = null;
+    public var mbHasReceivedGameTime:Bool = true;
+    public var mbGameSteppingPaused:Bool = false;
+    public var mbGameIsStepping:Bool = false;
+    public var mbDoRollback:Bool = false;
+    public var mServerTimeThisTick:UInt = 0;
+    public var mServerTimeLastTick:UInt = 0;
+    public var mServerTimeRollback:UInt = 0;
+    public var mGameStartTime:UInt = 16;
+    public var mInputDelay:UInt = 0;
+    public var var_883:Int = 0;
+    public var var_11234:Int = 0;
+    public var mGameSettings:Dynamic = {mFlags: (3 : UInt), mScoringType: 1};
+    public var mProfileManager:Dynamic;
+    public var var_14909:Dynamic = {mLevelType: {mLevelName: "SmallBrawlhaven"}};
+    public var snapshots:IntMap<SnapState> = new IntMap();
+    public var peerRunePref:Int;
+
+    public function new(runePref:Int) {
+        peerRunePref = runePref;
+        mProfileManager = {
+            GetProfileNameByInputIndex: function(_:Int):String return "p",
+            GetRuneIndexForHeroAndScoringType: function(_i:Dynamic, _s:Dynamic, _p:Dynamic):Int return peerRunePref
+        };
+        var h0 = HeroType.var_10844[0];
+        mEntities = [
+            new SimEntity(1, false, h0, 100.0),
+            new SimEntity(2, false, h0, 200.0),
+            new SimEntity(3, true, h0, 300.0)
+        ];
+        for (e in mEntities) e.mPlayerInput.owner = this;
+        mClientEnt = mEntities[0];
+    }
+
+    public function method_6327(p:Bool):Void { mbGameSteppingPaused = p; }
+
+    public function CheckShouldRollback(t:UInt, force:Bool = false):Void {
+        var f = Std.int(t) >> 4;
+        if (f <= 0) return;
+        var base = f - 1;
+        base -= base % 5;
+        var rbTime:UInt = cast (base << 4);
+        if (!mbDoRollback || force || rbTime < mServerTimeRollback) {
+            mServerTimeRollback = rbTime;
+        }
+        mbDoRollback = true;
+    }
+
+    function saveSnap(frame:Int):Void {
+        snapshots.set(frame, {
+            itemCounter: ItemData.sItemIdCounter,
+            entPosX: [for (e in mEntities) e.posX],
+            entPosY: [for (e in mEntities) e.posY],
+            entDmg: [for (e in mEntities) e.var_2936],
+            entEquipped: [for (e in mEntities) e.mCombatBroadcast.mEquippedItem != null ? e.mCombatBroadcast.mEquippedItem.mItemType : null],
+            entEquippedId: [for (e in mEntities) e.mCombatBroadcast.mEquippedItem != null ? e.mCombatBroadcast.mEquippedItem.var_12108 : (0 : UInt)],
+            entPickupTime: [for (e in mEntities) e.mCombatBroadcast.mPickedUpItemTimestamp],
+            entTransform: [for (e in mEntities) e.mCombatBroadcast.var_10817]
+        });
+    }
+
+    // Faithfully mirrors SavedEntityState.ReadState: calls ent.LoadHeroType(ent.var_14131, ent.mRuneIndex)
+    // WITHOUT saving HeroType in the snapshot, and restores ItemData.sItemIdCounter + mEquippedItem.
+    function loadSnap(frame:Int):Void {
+        var s = snapshots.get(frame);
+        if (s == null) return;
+        ItemData.sItemIdCounter = s.itemCounter;
+        for (i in 0...mEntities.length) {
+            var e = mEntities[i];
+            e.LoadHeroType(e.var_14131, e.mRuneIndex);
+            e.posX = s.entPosX[i];
+            e.posY = s.entPosY[i];
+            e.var_2936 = s.entDmg[i];
+            e.mCombatBroadcast.mPickedUpItemTimestamp = s.entPickupTime[i];
+            e.mCombatBroadcast.var_10817 = s.entTransform[i];
+            if (s.entEquipped[i] != null) {
+                e.mCombatBroadcast.mEquippedItem = new ItemData(s.entEquipped[i], 0, s.entEquippedId[i], e.mEntFlags);
+            } else {
+                e.mCombatBroadcast.mEquippedItem = null;
+            }
+        }
+    }
+
+    public function stepTick(localSlot:Int, localBits:UInt):Void {
+        mServerTimeLastTick = mServerTimeThisTick;
+        if (!mbGameSteppingPaused) {
+            mServerTimeThisTick = cast (Std.int(mServerTimeThisTick) + 16);
+        }
+        P2PSession.beforeSimulation(this);
+
+        var curTime:UInt = cast (Std.int(mServerTimeThisTick) - (Std.int(mServerTimeThisTick) % 16));
+        var lastTime:UInt = cast (Std.int(mServerTimeLastTick) - (Std.int(mServerTimeLastTick) % 16));
+
+        if (curTime != lastTime) {
+            var sampleTime:UInt = cast (Std.int(curTime) + Std.int(mInputDelay));
+            var localEnt = mEntities[localSlot];
+            RemoteInput.feed(localEnt.mPlayerInput, sampleTime, localBits);
+            localEnt.mPlayerInput.var_14079 = localBits;
+            bh.platform.Hooks.inputSampled.fire3(localEnt.mPlayerInput, sampleTime, localBits);
+            if (localSlot == 0) {
+                var botEnt = mEntities[2];
+                RemoteInput.feed(botEnt.mPlayerInput, sampleTime, 0);
+                botEnt.mPlayerInput.var_14079 = 0;
+                bh.platform.Hooks.inputSampled.fire3(botEnt.mPlayerInput, sampleTime, 0);
+            }
+            P2PSession.onInputsFlushed(sampleTime);
+        }
+
+        if (mbDoRollback) {
+            var snapTime:UInt = cast (Std.int(mServerTimeRollback) + 16);
+            loadSnap(Std.int(snapTime) >> 4);
+            lastTime = mServerTimeRollback;
+        }
+
+        var steps = curTime > lastTime ? ((Std.int(curTime) - Std.int(lastTime)) >> 4) : 0;
+        var simTime = lastTime;
+        for (i in 0...steps) {
+            simTime = cast (Std.int(simTime) + 16);
+            TrainingSync.onSimStep(this, simTime);
+            var stepFrame = Std.int(simTime) >> 4;
+            if (!(mbDoRollback && i == 0) && (stepFrame % 5) == 1) {
+                saveSnap(stepFrame);
+            }
+            // Simulate entity movement depending on hero speed, weapon, and input bits
+            for (e in mEntities) {
+                var bits = RemoteInput.bitsAt(e.mPlayerInput, simTime);
+                var bonus = e.mCombatBroadcast.mEquippedItem != null ? 2.0 : 0.0;
+                var dir = ((bits & 1) != 0 ? 1.0 : 0.0) - ((bits & 2) != 0 ? 1.0 : 0.0);
+                e.velX = dir * (e.speed + bonus);
+                e.posX += e.velX;
+            }
+        }
+        mbDoRollback = false;
+    }
+}
+
+class FakeTrainingMenu {
+    public var owner:SimCore;
+    public var isActive:Bool = false;
+    public var mPrevLevelName:String = "SmallBrawlhaven";
+    public var var_15288:Array<Dynamic> = [];
+    public var var_3096:haxe.ds.IntMap<Dynamic> = null;
+    public var var_2341:Array<Dynamic> = [];
+    public var var_14251:Int = 0; public var var_2428:Int = 0;
+    public var var_2972:Int = 0; public var var_1595:Int = 0;
+    public var var_1117:Int = 0; public var var_3018:Int = 0; public var var_15184:Int = 0;
+    public var var_4174:Int = 0; public var var_6884:Int = 0; public var var_9145:Int = 0;
+    public var var_14948:Int = 0; public var var_3717:Int = 0;
+    public var var_7862:Int = 0; public var var_15390:Int = 0;
+    public var mPlayerWeaponSetting:UInt = 0;
+    public var mEquipItemPlayerIdx:UInt = 0;
+    public var var_10813:UInt = 0;
+    public var mEquipItemBotIdx:UInt = 0;
+    public var var_3054:Int = 0;
+    public var var_2835:Bool = false;
+    public var var_2832:Bool = false;
+    public var var_8125:Bool = false;
+    public var var_11913:Bool = false;
+    public var var_1677:UInt = 0;
+    public var var_12994:UInt = 0;
+    public var var_1075:UInt = 0;
+    public var var_12755:UInt = 0;
+    public var var_10595:UInt = 0;
+    public var fullSwapCalls:Int = 0;
+
+    public function new(c:SimCore) {
+        owner = c;
+        for (i in 0...27) {
+            var e = {index: i};
+            var_15288.push(e);
+            var row = new Class_704();
+            row.var_5193 = e;
+            var_2341.push(row);
+        }
+    }
+
+    public function ForceUpdate():Void {}
+    public function Refresh():Void {}
+    public function UpdateValuesFromExternalSource(_:Dynamic):Void {}
+    public function method_7520(_:Dynamic):Void {}
+    public function method_7839():Void {}
+    public function method_2221():Void {}
+    public function method_5021():Void {}
+    public function method_1044():Void {}
+    public function method_3663():Void {}
+
+    public function method_2960(row:Class_704, dir:Int):Bool {
+        if (TrainingSync.onMenuChange(this, row, dir)) return true;
+        var idx:Int = row.var_5193.index;
+        switch (idx) {
+            case 4:
+                mPlayerWeaponSetting = (mPlayerWeaponSetting == 0) ? 1 : 0;
+                method_599(row);
+            case 16:
+                var_10813 = (var_10813 == 0) ? 1 : 0;
+                method_599(row);
+            case 23:
+                var_3054 = (var_3054 + dir * 10);
+                if (var_3054 < 0) var_3054 = 0;
+                method_599(row);
+            default:
+        }
+        return true;
+    }
+
+    public function method_599(row:Class_704):Void {
+        if (TrainingSync.onMenuAction(this, row)) return;
+        var t = owner.mServerTimeThisTick;
+        var idx:Int = row.var_5193.index;
+        switch (idx) {
+            case 4:
+                var ent = owner.mClientEnt;
+                var wName = mPlayerWeaponSetting == 0 ? ent.var_14131.mBaseWeapon1 : ent.var_14131.mBaseWeapon2;
+                var item = new ItemData({mItemName: wName}, 0, 0, ent.mEntFlags);
+                ent.mCombatBroadcast.EquipItem(t, item);
+                ent.method_5704(t);
+            case 16:
+                var bot = owner.mEntities[2];
+                var wName = var_10813 == 0 ? bot.var_14131.mBaseWeapon1 : bot.var_14131.mBaseWeapon2;
+                var item = new ItemData({mItemName: wName}, 0, 0, bot.mEntFlags);
+                bot.mCombatBroadcast.EquipItem(t, item);
+                bot.method_5704(t);
+            case 23:
+                owner.mEntities[2].var_2936 = var_3054;
+            default:
+        }
+    }
+
+    public function method_8833():Void {
+        if (TrainingSync.onMenuClose(this)) return;
+        var pChanged = var_1117 != var_4174 || var_3018 != var_6884 || var_15184 != var_9145;
+        var bChanged = var_14948 != var_7862 || var_3717 != var_15390;
+        if (!pChanged && !bChanged) return;
+        fullSwapCalls++;
+        if (pChanged) {
+            var ent = owner.mClientEnt;
+            var ht = HeroType.var_10844[var_1117];
+            if (ent.mCombatBroadcast.mEquippedItem != null && ent.var_14131 != ht) {
+                ent.mCombatBroadcast.mEquippedItem = null;
+            }
+            var localRune = owner.mProfileManager.GetRuneIndexForHeroAndScoringType(null, 1, "p");
+            ent.LoadHeroType(ht, localRune);
+            if (ht.var_7444 != null) ent.mCombatBroadcast.var_10817 = 1;
+            ent.ResetGfxType();
+            ent.mHeroDataList[0].var_12052 = ht.var_12393;
+            ent.mHeroDataList[0].mRuneIndex = localRune;
+        }
+        if (bChanged) {
+            var bot = owner.mEntities[2];
+            var ht = HeroType.var_10844[var_14948];
+            if (bot.mCombatBroadcast.mEquippedItem != null && bot.var_14131 != ht) {
+                bot.mCombatBroadcast.mEquippedItem = null;
+            }
+            bot.LoadHeroType(ht, 0);
+            if (ht.var_7444 != null) bot.mCombatBroadcast.var_10817 = 1;
+            bot.ResetGfxType();
+            bot.mHeroDataList[0].var_12052 = ht.var_12393;
+        }
+    }
+}
+
+class TestOnlineTrainingMain {
+    static function assertEq(a:Dynamic, b:Dynamic, msg:String):Void {
+        if (a != b) throw msg + ": expected " + Std.string(b) + ", got " + Std.string(a);
+    }
+
+    static function initHeroes():Void {
+        HeroType.var_10844 = [
+            {var_12393: 1, mBaseWeapon1: "Sword", mBaseWeapon2: "Hammer", speed: 5.0, var_7444: null, mCostumes: [{mCostumeID: 10}]},
+            {var_12393: 2, mBaseWeapon1: "Scythe", mBaseWeapon2: "Gauntlets", speed: 9.0, var_7444: [1, 2], mCostumes: [{mCostumeID: 20}]},
+            {var_12393: 3, mBaseWeapon1: "Spear", mBaseWeapon2: "Katars", speed: 3.0, var_7444: null, mCostumes: [{mCostumeID: 30}]}
+        ];
+        HeroType.gHeroTypesByID = [null, HeroType.var_10844[0], HeroType.var_10844[1], HeroType.var_10844[2]];
+    }
+
+    static function stateSummary(c:SimCore):String {
+        var parts = [for (e in c.mEntities)
+            Std.string(e.posX) + ":" + e.var_14131.var_12393 + ":" + e.mRuneIndex
+            + ":" + (e.mCombatBroadcast.mEquippedItem != null ? e.mCombatBroadcast.mEquippedItem.mItemType.mItemName : "none")
+            + ":" + e.mCombatBroadcast.mPickedUpItemTimestamp
+            + ":" + e.mCombatBroadcast.var_10817
+            + ":" + e.var_2936
+        ];
+        return parts.join("|") + "#ic=" + ItemData.sItemIdCounter;
+    }
+
+    static function main():Void {
+        initHeroes();
+
+        // Build deterministic input patterns for Host (slot 0) and Guest (slot 1).
+        // Guest presses movement right around frame 38..46 to trigger rollbacks across the hero swap!
+        function hostInput(f:Int):UInt return (f % 7 < 4) ? 1 : 2;
+        function guestInput(f:Int):UInt return (f >= 38 && f <= 46) ? 2 : ((f % 5 < 3) ? 1 : 0);
+
+        // --- PASS 1: Run Host (slot 0, local rune preference = 2) and record packets ---
+        var hostToGuest:Array<PacketRecord> = [];
+        ItemData.sItemIdCounter = 0;
+        var hostCore = new SimCore(2);
+        var hostMenu = new FakeTrainingMenu(hostCore);
+        ScreenManager.owner = hostCore;
+        ScreenManager.screenTrainingMenu = hostMenu;
+        OnlineTraining.active = true;
+        OnlineTraining.localSlot = 0;
+        TrainingSync.reset();
+        TrainingSync.init();
+        P2PSession.pipe = {
+            name: "sim",
+            send: function(_:Dynamic, b:ByteArray):Void {
+                hostToGuest.push({sentFrame: P2PSession.currentFrame(hostCore), data: b.clone()});
+            }
+        };
+        P2PSession.start(42, 0);
+        // Mark peer ready immediately
+        var rdy = new ByteArray(); rdy.writeByte(1); rdy.writeInt(42); rdy.writeByte(1);
+        P2PSession.pipeReceived(rdy);
+
+        var hostFrames = new IntMap<String>();
+        var hostTicks = 0;
+        var didWeaponMenu = false;
+        var didHeroMenu = false;
+        var unpauseAtTick = -1;
+
+        while (P2PSession.currentFrame(hostCore) < 100 && hostTicks < 260) {
+            hostTicks++;
+            var curF = P2PSession.currentFrame(hostCore);
+            // Feed Guest's inputs with a 4-frame lag so Host experiences real rollbacks (including across swaps!)
+            if (curF >= 4) {
+                var gf = curF - 4;
+                var pkt = new ByteArray();
+                pkt.writeByte(2); pkt.writeInt(42); pkt.writeByte(1); pkt.writeInt(curF); pkt.writeByte(1);
+                pkt.writeInt(gf); pkt.writeShort(cast guestInput(gf)); pkt.writeShort(0);
+                P2PSession.pipeReceived(pkt);
+            }
+
+            // Scenario 1: Open menu at frame 18, pause, switch player weapon TWICE + bot weapon via confirm + bot dmg, then close
+            if (!didWeaponMenu && curF == 18) {
+                didWeaponMenu = true;
+                TrainingSync.pauseKey(hostCore, "F7", 0);
+            }
+            if (TrainingSync.paused && curF == 21 && unpauseAtTick < 0) {
+                // Click Give Weapon twice (Sword -> Hammer -> Sword), Bot Give Weapon via direct confirm (method_599), and Bot Damage
+                hostMenu.method_2960(hostMenu.var_2341[4], 1);
+                hostMenu.method_2960(hostMenu.var_2341[4], 1);
+                hostMenu.var_10813 = 1;
+                hostMenu.method_599(hostMenu.var_2341[16]); // direct confirm press!
+                hostMenu.var_3054 = 70;
+                hostMenu.method_599(hostMenu.var_2341[23]); // direct confirm press!
+                unpauseAtTick = hostTicks + 2;
+            }
+
+            // Scenario 2: Open menu at frame 40, pause at 43 (NOT a snapshot frame!), swap Player Hero (0->1, transforming!) & Bot Hero (0->2), close menu!
+            if (!didHeroMenu && curF == 40) {
+                didHeroMenu = true;
+                TrainingSync.pauseKey(hostCore, "F7", 0);
+            }
+            if (TrainingSync.paused && curF == 43 && unpauseAtTick < 0) {
+                hostMenu.var_1117 = 1; // Scythe/Gauntlets, speed 9, transforming hero!
+                hostMenu.var_14948 = 2; // Spear/Katars, speed 3!
+                hostMenu.method_8833(); // closes menu -> schedules CMD_SWAP_HERO
+                unpauseAtTick = hostTicks + 1;
+            }
+
+            if (unpauseAtTick == hostTicks) {
+                TrainingSync.pauseKey(hostCore, "F7", 0); // unpause
+                unpauseAtTick = -1;
+            }
+
+            hostCore.stepTick(0, hostInput(curF));
+            var afterF = P2PSession.currentFrame(hostCore);
+            if (!TrainingSync.paused) {
+                hostFrames.set(afterF, stateSummary(hostCore));
+            }
+        }
+        // Feed final remaining guest inputs so Host reaches confirmed state at frame 100
+        for (gf in 90...101) {
+            var pkt = new ByteArray();
+            pkt.writeByte(2); pkt.writeInt(42); pkt.writeByte(1); pkt.writeInt(100); pkt.writeByte(1);
+            pkt.writeInt(gf); pkt.writeShort(cast guestInput(gf)); pkt.writeShort(0);
+            P2PSession.pipeReceived(pkt);
+        }
+        hostCore.stepTick(0, hostInput(100));
+        var hostFinal = stateSummary(hostCore);
+        var hostFullSwaps = hostMenu.fullSwapCalls;
+        assertEq(hostCore.mEntities[0].var_14131.var_12393, 2, "host swapped P0 hero");
+        assertEq(hostCore.mEntities[0].mRuneIndex, 2, "host P0 rune");
+        assertEq(hostCore.mEntities[0].mCombatBroadcast.mEquippedItem, null, "host P0 weapon cleared on hero swap");
+        assertEq(hostCore.mEntities[0].mCombatBroadcast.var_10817, 1, "host P0 transform state");
+        assertEq(hostCore.mEntities[2].var_14131.var_12393, 3, "host swapped Bot hero");
+        assertEq(hostCore.mEntities[2].var_2936, 70, "host bot damage");
+        assertEq(P2PSession.rollbackCount > 0, true, "host experienced rollbacks");
+
+        // --- PASS 2: Run Guest (slot 1, DIFFERENT local rune preference = 0!) ---
+        // Deliver Host's packets with +5 frame latency (forcing pause rewind!) AND deliberately
+        // deliver CMD_PAUSE(0) BEFORE CMD_SWAP_HERO (testing strict seq reorder buffer!).
+        ItemData.sItemIdCounter = 0;
+        var guestCore = new SimCore(0);
+        var guestMenu = new FakeTrainingMenu(guestCore);
+        ScreenManager.owner = guestCore;
+        ScreenManager.screenTrainingMenu = guestMenu;
+        OnlineTraining.active = true;
+        OnlineTraining.localSlot = 1;
+        TrainingSync.reset();
+        TrainingSync.init();
+        P2PSession.pipe = { name: "sim", send: function(_:Dynamic, _b:ByteArray):Void {} };
+        P2PSession.start(42, 1);
+        var rdy0 = new ByteArray(); rdy0.writeByte(1); rdy0.writeInt(42); rdy0.writeByte(0);
+        P2PSession.pipeReceived(rdy0);
+
+        // Reorder adjacent CMD packets sent around frame 43 so CMD_PAUSE(0) arrives before CMD_SWAP_HERO!
+        var delivered = [for (_ in hostToGuest) false];
+        var guestTicks = 0;
+        while (P2PSession.currentFrame(guestCore) < 101 && guestTicks < 320) {
+            guestTicks++;
+            var curF = P2PSession.currentFrame(guestCore);
+            // Deliver packets with +5 frame lag (and reverse order within the same sentFrame to simulate UDP reordering!)
+            var i = hostToGuest.length - 1;
+            while (i >= 0) {
+                if (!delivered[i] && hostToGuest[i].sentFrame + 5 <= curF + (TrainingSync.paused ? 10 : 0)) {
+                    delivered[i] = true;
+                    P2PSession.pipeReceived(hostToGuest[i].data.clone());
+                }
+                i--;
+            }
+            guestCore.stepTick(1, guestInput(curF));
+        }
+        // Drain any remaining packets from Host and run a rollback tick if any late inputs arrived for <= 101
+        for (i in 0...hostToGuest.length) {
+            if (!delivered[i]) {
+                delivered[i] = true;
+                P2PSession.pipeReceived(hostToGuest[i].data.clone());
+            }
+        }
+        // Freeze clock at frame 101 so Guest applies any final rollback for frames 97..101 without advancing to 102
+        guestCore.mbGameSteppingPaused = true;
+        guestCore.stepTick(1, guestInput(101));
+        var guestFinal = stateSummary(guestCore);
+
+        assertEq(P2PSession.desyncCount, 0, "zero desyncs between Host and Guest");
+        assertEq(guestFinal, hostFinal, "bit-for-bit identical final state across Host and Guest");
+        assertEq(guestMenu.fullSwapCalls, 2, "guest ran full hero swap once per swap (replays skipped sound reload)");
+        assertEq(hostFullSwaps, 2, "host ran full hero swap once per swap");
+
+        // --- PASS 3: High-ping (inputDelay = 2) + snapshot-boundary (frame % 5 == 1) weapon & hero swap ---
+        // Host pauses at frame 20 (so weapon equip lands on frame 21, a snapshot frame: 21 % 5 == 1!),
+        // then pauses at frame 45 (so hero swap lands on frame 46, a snapshot frame: 46 % 5 == 1!).
+        // Guest receives packets with +6 frame lag (forcing rewindToPauseFrame with inputDelay = 2!).
+        var hostToGuest2:Array<PacketRecord> = [];
+        ItemData.sItemIdCounter = 0;
+        var hCore2 = new SimCore(1);
+        var hMenu2 = new FakeTrainingMenu(hCore2);
+        ScreenManager.owner = hCore2;
+        ScreenManager.screenTrainingMenu = hMenu2;
+        OnlineTraining.active = true;
+        OnlineTraining.localSlot = 0;
+        TrainingSync.reset();
+        TrainingSync.init();
+        P2PSession.pipe = {
+            name: "sim2",
+            send: function(_:Dynamic, b:ByteArray):Void {
+                hostToGuest2.push({sentFrame: P2PSession.currentFrame(hCore2), data: b.clone()});
+            }
+        };
+        P2PSession.start(99, 0);
+        P2PSession.inputDelay = 2;
+        var rdyA = new ByteArray(); rdyA.writeByte(1); rdyA.writeInt(99); rdyA.writeByte(1);
+        P2PSession.pipeReceived(rdyA);
+
+        var t2 = 0;
+        var didW2 = false;
+        var didH2 = false;
+        var unpause2 = -1;
+        while (P2PSession.currentFrame(hCore2) < 80 && t2 < 260) {
+            t2++;
+            var cf = P2PSession.currentFrame(hCore2);
+            if (cf >= 4) {
+                var gf = cf - 4;
+                var pkt = new ByteArray();
+                pkt.writeByte(2); pkt.writeInt(99); pkt.writeByte(1); pkt.writeInt(cf); pkt.writeByte(1);
+                pkt.writeInt(gf); pkt.writeShort(cast guestInput(gf)); pkt.writeShort(0);
+                P2PSession.pipeReceived(pkt);
+            }
+            // inputDelay=2 -> pause lead = 2 + 3 = 5, so scheduling pause at cf=15 pauses at frame 20 -> equip at 21 (21%5==1)!
+            if (!didW2 && cf == 15) {
+                didW2 = true;
+                TrainingSync.pauseKey(hCore2, "F7", 0);
+            }
+            if (TrainingSync.paused && cf == 20 && unpause2 < 0) {
+                hMenu2.method_2960(hMenu2.var_2341[4], 1); // Sword -> Hammer on frame 21!
+                unpause2 = t2 + 1;
+            }
+            // Scheduling pause at cf=40 pauses at frame 45 -> hero swap at 46 (46%5==1)!
+            if (!didH2 && cf == 40) {
+                didH2 = true;
+                TrainingSync.pauseKey(hCore2, "F7", 0);
+            }
+            if (TrainingSync.paused && cf == 45 && unpause2 < 0) {
+                hMenu2.var_1117 = 1;
+                hMenu2.method_8833();
+                unpause2 = t2 + 1;
+            }
+            if (unpause2 == t2) {
+                TrainingSync.pauseKey(hCore2, "F7", 0);
+                unpause2 = -1;
+            }
+            hCore2.stepTick(0, hostInput(cf));
+        }
+        for (gf in 70...82) {
+            var pkt = new ByteArray();
+            pkt.writeByte(2); pkt.writeInt(99); pkt.writeByte(1); pkt.writeInt(81); pkt.writeByte(1);
+            pkt.writeInt(gf); pkt.writeShort(cast guestInput(gf)); pkt.writeShort(0);
+            P2PSession.pipeReceived(pkt);
+        }
+        hCore2.mbGameSteppingPaused = true;
+        hCore2.stepTick(0, hostInput(80));
+        var hFinal2 = stateSummary(hCore2);
+
+        // Guest with inputDelay = 2 and +6 frame lag (forces rewindToPauseFrame with inputDelay = 2!)
+        ItemData.sItemIdCounter = 0;
+        var gCore2 = new SimCore(3);
+        var gMenu2 = new FakeTrainingMenu(gCore2);
+        ScreenManager.owner = gCore2;
+        ScreenManager.screenTrainingMenu = gMenu2;
+        OnlineTraining.active = true;
+        OnlineTraining.localSlot = 1;
+        TrainingSync.reset();
+        TrainingSync.init();
+        P2PSession.pipe = { name: "sim2", send: function(_:Dynamic, _b:ByteArray):Void {} };
+        P2PSession.start(99, 1);
+        P2PSession.inputDelay = 2;
+        var rdyB = new ByteArray(); rdyB.writeByte(1); rdyB.writeInt(99); rdyB.writeByte(0);
+        P2PSession.pipeReceived(rdyB);
+
+        var del2 = [for (_ in hostToGuest2) false];
+        var gt2 = 0;
+        while (P2PSession.currentFrame(gCore2) < 80 && gt2 < 320) {
+            gt2++;
+            var cf = P2PSession.currentFrame(gCore2);
+            var i = hostToGuest2.length - 1;
+            while (i >= 0) {
+                if (!del2[i] && hostToGuest2[i].sentFrame + 6 <= cf + (TrainingSync.paused ? 10 : 0)) {
+                    del2[i] = true;
+                    P2PSession.pipeReceived(hostToGuest2[i].data.clone());
+                }
+                i--;
+            }
+            gCore2.stepTick(1, guestInput(cf));
+        }
+        for (i in 0...hostToGuest2.length) {
+            if (!del2[i]) {
+                del2[i] = true;
+                P2PSession.pipeReceived(hostToGuest2[i].data.clone());
+            }
+        }
+        gCore2.mbGameSteppingPaused = true;
+        gCore2.stepTick(1, guestInput(80));
+        var gFinal2 = stateSummary(gCore2);
+
+        assertEq(P2PSession.desyncCount, 0, "zero desyncs at delay=2 with snapshot-boundary swaps");
+        assertEq(gFinal2, hFinal2, "bit-for-bit identical final state at delay=2 with snapshot-boundary swaps");
+    }
+}
+""",
+            }
+            for rel, code in stubs.items():
+                p = d / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(code, encoding="utf-8")
+            res = subprocess.run(
+                [
+                    str(haxe_bin),
+                    "-cp", str(ROOT / "engine" / "official" / "runtime"),
+                    "-cp", str(d),
+                    "--macro", "allowPackage('flash')",
+                    "--main", "TestOnlineTrainingMain",
+                    "--interp",
+                ],
+                capture_output=True,
+                text=True,
+                env={**__import__("os").environ, "HAXE_STD_PATH": str(haxe_bin.parent / "std")},
+            )
+            self.assertEqual(res.returncode, 0, f"Online training Haxe test failed:\n{res.stdout}\n{res.stderr}")
+
+
 if __name__ == "__main__":
     unittest.main()
