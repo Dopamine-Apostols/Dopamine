@@ -18,6 +18,7 @@ class Platform {
         safeInit("TrainingMenu", TrainingMenu.init);
         safeInit("InputDisplay", InputDisplay.init);
         safeInit("RankedPreview", RankedPreview.init);
+        safeInit("ProfileAnalyzer", ProfileAnalyzer.init);
         safeInit("OnlineTrainingPanel", OnlineTrainingPanel.init);
         safeInit("TrainingSync", bh.platform.net.TrainingSync.init);
         safeInit("DiscordPresenceMod", bh.mods.discordpresence.DiscordPresenceMod.register);
