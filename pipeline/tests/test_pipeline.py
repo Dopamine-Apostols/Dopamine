@@ -502,8 +502,8 @@ class TestRankedPreviewHooks(unittest.TestCase):
                 "flash/display/BitmapData.hx": "package flash.display; class BitmapData { public var width:Int = 0; public var height:Int = 0; public static function fromFile(p:String):BitmapData return null; }",
                 "flash/display/DisplayObject.hx": "package flash.display; class DisplayObject { public var width:Float = 0; public var height:Float = 0; public function new() {} }",
                 "flash/net/URLRequestHeader.hx": "package flash.net; class URLRequestHeader { public function new(n:String, v:String) {} }",
-                "flash/net/URLRequest.hx": "package flash.net; class URLRequest { public var requestHeaders:Array<URLRequestHeader>; public function new(u:String) {} }",
-                "flash/net/URLLoader.hx": "package flash.net; class URLLoader { public var data:Dynamic; public function new() {} public function addEventListener(t:String, f:Dynamic->Void) {} public function load(r:URLRequest) {} }",
+                "flash/net/URLRequest.hx": "package flash.net; class URLRequest { public var url:String; public var requestHeaders:Array<URLRequestHeader>; public function new(u:String) { url = u; } }",
+                "flash/net/URLLoader.hx": "package flash.net; class URLLoader { public static var handler:String->{status:Int, body:String}; public var data:Dynamic; var listeners:Map<String, Dynamic->Void> = new Map(); public function new() {} public function addEventListener(t:String, f:Dynamic->Void) { listeners.set(t, f); } public function load(r:URLRequest) { if (handler == null) return; var res = handler(r.url); if (res.status > 0 && listeners.exists('httpStatus')) listeners.get('httpStatus')({status: res.status}); if (res.status >= 200 && res.status < 300) { data = res.body; if (listeners.exists('complete')) listeners.get('complete')({}); } else { if (listeners.exists('ioError')) listeners.get('ioError')({}); } } }",
                 "port/runtime/As3.hx": "package port.runtime; class As3 { public static function toInt(v:Dynamic):Int return Std.int(v); public static function toUInt(v:Dynamic):Int return Std.int(v); public static function index(a:Dynamic, i:Int):Dynamic return a[i]; public static function getTimer():Int return 1000; }",
                 "PlaylistType.hx": "class PlaylistType { public static var PLAYLIST_RANKED1V1:Dynamic = {mPlacementGames: 10}; public static var PLAYLIST_RANKED2V2:Dynamic = {mPlacementGames: 0}; }",
                 "RatingInfo.hx": 'class RatingInfo { public static var TIER_NAMES = ["Unranked","Tin","Bronze","Silver","Gold","Platinum","Diamond"]; public static var STAR_RATING_DIAMOND = 31; public static var STAR_RANKING = [0,200,720]; public static function CalculateStarRating(e:Int):Int return 20; public static function GetTierFromIndex(s:Int):String return s == 31 ? "Diamond" : (s >= 19 && s <= 24 ? "Gold" : (s >= 7 && s <= 12 ? "Bronze" : "Unranked")); public static function GetNotchFromIndex(s:Int):Int return (s - 1) % 6; }',
@@ -608,6 +608,126 @@ class TestRankedMain {
         RankedStats.teamCachePut(2768493, teamsJson, 1000);
         assertEq(RankedStats.teamCacheGet(2768493, 20000) != null, true, "team cache hit");
         assertEq(RankedStats.teamCacheGet(2768493, 91000), null, "team cache expired");
+
+        // 6. fromTeamPreview calls 3-arg method_4607 and falls back to mBestThreeTeams
+        var called3Args = false;
+        var teamCoreStub:Dynamic = {
+            method_7543: function(a:Dynamic, b:Bool) return a.mCharName,
+            method_4607: function(a:Int, b:Int, c:Int) {
+                called3Args = true;
+                return {games: 40, bestRating: 2150, rank: 12, starRating: 31, eloRating: 2100, toString: function() return "Wins: 25"};
+            },
+            mBestThreeTeams: null
+        };
+        var tp1:Dynamic = {userID: 100, var_6418: {mCharName: "Alice"}};
+        var tp2:Dynamic = {userID: 200, var_6418: {mCharName: "Bob"}};
+        var localTeam = RankedStats.fromTeamPreview(teamCoreStub, tp1, tp2);
+        assertEq(called3Args, true, "fromTeamPreview calls 3-arg method_4607");
+        assertEq(localTeam.elo, 2100, "local team elo");
+        assertEq(localTeam.peak, 2150, "local team peak");
+        assertEq(localTeam.wins, 25, "local team wins");
+        assertEq(localTeam.games, 40, "local team games");
+
+        var bestThreeCoreStub:Dynamic = {
+            method_7543: function(a:Dynamic, b:Bool) return a.mCharName,
+            method_4607: function(a:Int, b:Int, c:Int) return null,
+            mBestThreeTeams: [
+                {userID: 200, userIDTwo: 100, games: 15, rank: 5, starRating: 31, eloRating: 2300, bestRating: 0, toString: function() return "Wins: 11"}
+            ]
+        };
+        var fallbackTeam = RankedStats.fromTeamPreview(bestThreeCoreStub, tp1, tp2);
+        assertEq(fallbackTeam.elo, 2300, "mBestThreeTeams fallback elo");
+        assertEq(fallbackTeam.peak, 2300, "mBestThreeTeams fallback peak clamped to elo");
+        assertEq(fallbackTeam.wins, 11, "mBestThreeTeams fallback wins");
+        assertEq(fallbackTeam.games, 15, "mBestThreeTeams fallback games");
+        assertEq(fallbackTeam.complete(), true, "mBestThreeTeams fallback complete");
+
+        // 7. applyTeam handles empty teams / null ranked_2v2 as new team
+        var emptyTeams = new RankedLine();
+        emptyTeams.isTeam = true;
+        emptyTeams.userId = 111;
+        emptyTeams.teammateId = 222;
+        assertEq(RankedStats.applyTeam(emptyTeams, haxe.Json.parse('{"brawlhalla_id":111,"teams":{}}')), false, "empty teams returns false");
+        assertEq(emptyTeams.elo, 750, "empty teams default elo");
+        assertEq(emptyTeams.games, 0, "empty teams games");
+
+        var nullRanked = new RankedLine();
+        nullRanked.isTeam = true;
+        nullRanked.userId = 111;
+        nullRanked.teammateId = 222;
+        assertEq(RankedStats.applyTeam(nullRanked, haxe.Json.parse('{"brawlhalla_id":111,"teams":{"ranked_2v2":null}}')), false, "null ranked_2v2 returns false");
+        assertEq(nullRanked.elo, 750, "null ranked_2v2 default elo");
+        assertEq(nullRanked.games, 0, "null ranked_2v2 games");
+
+        // 8. apply ignores "Unranked" tier when rating > 0 and clamps peak when peak_rating == 0
+        var unrankedTierLine = new RankedLine();
+        RankedStats.apply(unrankedTierLine, haxe.Json.parse('{"games":10,"wins":6,"rating":1650,"peak_rating":0,"tier":"Unranked","region_ranks":[],"global_rank":0}'));
+        assertEq(unrankedTierLine.star, -1, "Unranked tier does not set star=0");
+        assertEq(unrankedTierLine.tierStar() > 0, true, "tierStar falls back to elo");
+        assertEq(unrankedTierLine.peak, 1650, "peak clamped to elo when peak_rating is 0");
+
+        // 9. fetchTeam fallback to teammateId on 404 or missing pair, new duo, and failure
+        var pairPayload = '{"brawlhalla_id":402,"teams":{"ranked_2v2":[{"brawlhalla_id_one":401,"brawlhalla_id_two":402,"rating":2120,"peak_rating":2140,"tier":"Diamond","wins":30,"games":45,"region":"EU","region_ranks":[{"region":"EU","rank":99}],"global_rank":400}]}}';
+        var emptyPayload = '{"brawlhalla_id":501,"teams":{"ranked_2v2":[]}}';
+
+        // 9a. userId returns 404, teammateId returns 200 with pair
+        flash.net.URLLoader.handler = function(url:String) {
+            if (url.indexOf("401") >= 0) return {status: 404, body: "Player teams not found"};
+            return {status: 200, body: pairPayload};
+        };
+        var f1 = new RankedLine();
+        f1.isTeam = true;
+        f1.userId = 401;
+        f1.teammateId = 402;
+        var f1Done = false;
+        RankedStats.fetch(f1, function() f1Done = true);
+        assertEq(f1Done, true, "404->200 done");
+        assertEq(f1.status, "", "404->200 status");
+        assertEq(f1.elo, 2120, "404->200 elo");
+
+        // 9b. userId returns 200 without pair, teammateId returns 200 with pair
+        flash.net.URLLoader.handler = function(url:String) {
+            if (url.indexOf("411") >= 0) return {status: 200, body: emptyPayload};
+            return {status: 200, body: pairPayload.split("401").join("411").split("402").join("412")};
+        };
+        var f2 = new RankedLine();
+        f2.isTeam = true;
+        f2.userId = 411;
+        f2.teammateId = 412;
+        var f2Done = false;
+        RankedStats.fetch(f2, function() f2Done = true);
+        assertEq(f2Done, true, "200(miss)->200(hit) done");
+        assertEq(f2.status, "", "200(miss)->200(hit) status");
+        assertEq(f2.elo, 2120, "200(miss)->200(hit) elo");
+
+        // 9c. userId returns 200 without pair, teammateId returns 404 -> new team
+        flash.net.URLLoader.handler = function(url:String) {
+            if (url.indexOf("501") >= 0) return {status: 200, body: emptyPayload};
+            return {status: 404, body: "Player teams not found"};
+        };
+        var f3 = new RankedLine();
+        f3.isTeam = true;
+        f3.userId = 501;
+        f3.teammateId = 502;
+        var f3Done = false;
+        RankedStats.fetch(f3, function() f3Done = true);
+        assertEq(f3Done, true, "200(miss)+404 done");
+        assertEq(f3.status, "", "200(miss)+404 status");
+        assertEq(f3.elo, 750, "200(miss)+404 new team elo");
+        assertEq(f3.games, 0, "200(miss)+404 new team games");
+
+        // 9d. both fail with HTTP errors (retried=true) -> status failed
+        flash.net.URLLoader.handler = function(url:String) {
+            return {status: 503, body: "Service Unavailable"};
+        };
+        var f4 = new RankedLine();
+        f4.isTeam = true;
+        f4.userId = 601;
+        f4.teammateId = 602;
+        var f4Done = false;
+        RankedStats.fetch(f4, function() f4Done = true, true);
+        assertEq(f4Done, true, "both fail done");
+        assertEq(f4.status, "failed", "both fail status");
     }
 }
 """,
@@ -930,6 +1050,12 @@ class TestToolchainDoctor(unittest.TestCase):
 
     def test_hashlink_native_builder_symbol_and_sdl2_flags(self) -> None:
         self.assertTrue(callable(hashlink_patch.build_native_hl_static))
+        self.assertTrue(callable(hashlink_patch._cc_supports_flag))
+        patch_src = (ROOT / "pipeline" / "hashlink_patch.py").read_text(encoding="utf-8")
+        self.assertIn("-fzero-init-padding-bits=all", patch_src)
+        self.assertIn(".patch-stamp", patch_src)
+        build_src = (ROOT / "pipeline" / "build_client.py").read_text(encoding="utf-8")
+        self.assertIn("    hashlink_patch.build_native_hl_static(hl_src, out)", build_src)
         plat = platforms.current()
         if plat.heaps_driver == "sdl":
             flags = hashlink_patch._sdl2_cflags()
