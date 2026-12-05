@@ -330,6 +330,65 @@ GAME_PATCHES = [
     ("ScreenManager.hx",
      "      public static function HandleInput(param1:Int):Bool\n      {\n",
      "      public static function HandleInput(param1:Int):Bool\n      {\n         if(bh.platform.Hooks.uiInput.fireUntilHandled1(param1)) return true;\n"),
+    # Crossover & Epic/Mythic Animation Toggle: revert signature anims/VFX/SFX to parent legend while keeping skin model
+    ("ActivePower.hx",
+     "         var _loc8_:PowerType = cast(mPowerType);\n"
+     "         var _loc9_:Entity = mOwnerEnt;\n",
+     "         var _loc8_:PowerType = cast(mPowerType);\n"
+     "         var _loc9_:Entity = mOwnerEnt;\n"
+     "         bh.platform.CrossoverToggle.beginPower(_loc9_,_loc8_);\n"),
+    ("ActivePower.hx",
+     "         var _loc2_:Entity = mOwnerEnt;\n",
+     "         var _loc2_:Entity = mOwnerEnt;\n"
+     "         bh.platform.CrossoverToggle.beginPower(_loc2_,_loc1_);\n"),
+    ("ActivePower.hx",
+     "               _loc10_ = mOwnerEnt.mCosmetic_RotationOffsetY;\n"
+     "               _loc11_ = port.runtime.As3.coerceString(_loc8_.soundName);\n",
+     "               _loc10_ = bh.platform.CrossoverToggle.shouldRevertPower(mOwnerEnt,mPowerType) ? null : mOwnerEnt.mCosmetic_RotationOffsetY;\n"
+     "               _loc11_ = port.runtime.As3.coerceString(_loc8_.soundName);\n"),
+    ("PowerType.hx",
+     "            if(param1 != null)\n"
+     "            {\n"
+     "               _loc7_ = port.runtime.As3.toUInt(param1.mCostumeID);\n"
+     "            }\n"
+     "            if(param2 != null)\n"
+     "            {\n"
+     "               _loc8_ = port.runtime.As3.toUInt(param2.mSpawnBotID);\n"
+     "            }\n",
+     "            if(param1 != null)\n"
+     "            {\n"
+     "               _loc7_ = port.runtime.As3.toUInt(param1.mCostumeID);\n"
+     "            }\n"
+     "            if(param2 != null)\n"
+     "            {\n"
+     "               _loc8_ = port.runtime.As3.toUInt(param2.mSpawnBotID);\n"
+     "            }\n"
+     "            if(bh.platform.CrossoverToggle.consumeRevert(this))\n"
+     "            {\n"
+     "               _loc7_ = port.runtime.As3.toUInt(bh.platform.CrossoverToggle.baseCostumeId(param1));\n"
+     "               param3 = null;\n"
+     "            }\n"),
+    ("CombatState.hx",
+     "                  _loc24_ = cast(_loc10_.mCosmetic_RotationOffsetY);\n",
+     "                  _loc24_ = bh.platform.CrossoverToggle.shouldRevertPower(_loc10_,param2) ? null : cast(_loc10_.mCosmetic_RotationOffsetY);\n"),
+    ("Entity.hx",
+     "            if(port.runtime.As3.hasKey(StringMap.reserved, _loc5_))\n"
+     "            {\n"
+     "               return (cast _loc6_.getReserved(_loc5_) : GfxType);\n"
+     "            }\n"
+     "            return (cast port.runtime.As3.index(_loc6_.h, _loc5_) : GfxType);\n"
+     "         }\n"
+     "         return param1;\n"
+     "      }\n",
+     "            if(bh.platform.CrossoverToggle.shouldRevertCostumeGfx(this)) return param1;\n"
+     "            if(port.runtime.As3.hasKey(StringMap.reserved, _loc5_))\n"
+     "            {\n"
+     "               return (cast _loc6_.getReserved(_loc5_) : GfxType);\n"
+     "            }\n"
+     "            return (cast port.runtime.As3.index(_loc6_.h, _loc5_) : GfxType);\n"
+     "         }\n"
+     "         return param1;\n"
+     "      }\n"),
 ]
 
 

@@ -3214,5 +3214,247 @@ class TestOnlineTrainingMain {
             self.assertIn("Hooks.inputSampled.fire3", src, f"{rel} must emit Hooks.inputSampled so P2PSession syncs dummy inputs")
 
 
+class TestCrossoverToggle(unittest.TestCase):
+    def test_crossover_toggle_hooks_and_ffdec_free(self) -> None:
+        sys.path.insert(0, str(ROOT / "engine" / "tools"))
+        import nc_layer  # type: ignore
+
+        expected = {
+            "ActivePower.hx": 3,
+            "PowerType.hx": 1,
+            "CombatState.hx": 1,
+            "Entity.hx": 1,
+        }
+        for rel_file, count in expected.items():
+            patches = [
+                (old, new)
+                for rel, old, new in nc_layer.GAME_PATCHES
+                if rel == rel_file and "CrossoverToggle" in new
+            ]
+            self.assertEqual(len(patches), count, f"{rel_file} missing expected CrossoverToggle patch count")
+            for old, new in patches:
+                for token in ("var_", "method_", "Class_"):
+                    self.assertNotIn(token, old, f"FFDec {token} found in anchor for {rel_file}")
+                    self.assertNotIn(token, new, f"FFDec {token} found in replacement for {rel_file}")
+
+        runtime_dir = ROOT / "engine" / "official" / "runtime" / "bh" / "platform"
+        toggle_src = (runtime_dir / "CrossoverToggle.hx").read_text(encoding="utf-8")
+        for token in ("var_", "method_", "Class_"):
+            self.assertNotIn(token, toggle_src, f"FFDec {token} leaked into CrossoverToggle.hx")
+
+        platform_src = (runtime_dir / "Platform.hx").read_text(encoding="utf-8")
+        self.assertIn("CrossoverToggle.init", platform_src)
+
+        prefs_src = (ROOT / "engine" / "official" / "runtime" / "bh" / "mods" / "discordpresence" / "DiscordPresenceMod.hx").read_text(encoding="utf-8")
+        self.assertIn("UI_Dopamine_CrossoverAnims", prefs_src)
+        self.assertIn("CrossoverToggle.MODES", prefs_src)
+
+    def test_crossover_toggle_logic_in_haxe(self) -> None:
+        haxe_bin = ROOT / ".tools" / "haxe" / ("haxe.exe" if sys.platform == "win32" else "haxe")
+        if not haxe_bin.exists():
+            self.skipTest("portable haxe not installed")
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            stubs = {
+                "port/runtime/As3.hx": """package port.runtime;
+class As3 {
+    public static function toInt(v:Dynamic):Int return v == null ? 0 : Std.int(v);
+    public static function toUInt(v:Dynamic):UInt return cast toInt(v);
+    public static function toBool(v:Dynamic):Bool return v == true || v == 1;
+    public static function index(a:Dynamic, i:Int):Dynamic return a[i];
+}
+""",
+                "bh/platform/ModSettings.hx": """package bh.platform;
+class ModSettings {
+    public static var store:Map<String, Dynamic> = new Map();
+    public static function value(k:String):Dynamic return store.get(k);
+    public static function setValue(k:String, v:Dynamic):Void store.set(k, v);
+}
+""",
+                "bh/platform/Platform.hx": """package bh.platform;
+class Platform {
+    public static var logs:Array<String> = [];
+    public static function log(s:String):Void logs.push(s);
+}
+""",
+                "bh/platform/Hook.hx": """package bh.platform;
+class Hook {
+    var fns:Array<Dynamic> = [];
+    public function new(_name:String) {}
+    public function add(fn:Dynamic):Void fns.push(fn);
+    public function fire1(a:Dynamic):Void for (f in fns) f(a);
+}
+""",
+                "bh/platform/Hooks.hx": """package bh.platform;
+class Hooks {
+    public static final matchEnded = new Hook("matchEnded");
+}
+""",
+                "bh/platform/OnlineTraining.hx": """package bh.platform;
+class OnlineTraining {
+    public static var active:Bool = false;
+    public static var localEnt:Dynamic = null;
+    public static function findLocalHuman(_core:Dynamic):Dynamic return localEnt;
+}
+""",
+                "HeroType.hx": """class HeroType {
+    public static var gHeroTypesList:Array<Dynamic> = [];
+}
+""",
+                "CostumeType.hx": """class CostumeType {
+    public static var byName:Map<String, Dynamic> = new Map();
+    public static function GetCostumeByName(name:String):Dynamic return byName.get(name);
+}
+""",
+                "TestCrossoverMain.hx": """
+import bh.platform.CrossoverToggle;
+import bh.platform.Hooks;
+import bh.platform.ModSettings;
+import bh.platform.OnlineTraining;
+
+class TestCrossoverMain {
+    static function assertEq(a:Dynamic, b:Dynamic, msg:String) {
+        if (a != b) throw msg + ": expected " + Std.string(b) + ", got " + Std.string(a);
+    }
+
+    static function main() {
+        CrossoverToggle.init();
+        CrossoverToggle.resetCache();
+
+        // 1. Settings & parsing
+        assertEq(CrossoverToggle.mode, CrossoverToggle.MODE_ORIGINAL, "default mode is Original");
+        CrossoverToggle.mode = CrossoverToggle.MODE_OPPONENTS;
+        assertEq(CrossoverToggle.mode, CrossoverToggle.MODE_OPPONENTS, "Opponents Only persisted");
+        CrossoverToggle.mode = CrossoverToggle.MODE_ALL;
+        assertEq(CrossoverToggle.mode, CrossoverToggle.MODE_ALL, "All Players persisted");
+        CrossoverToggle.mode = 99;
+        assertEq(CrossoverToggle.mode, CrossoverToggle.MODE_ORIGINAL, "out-of-range clamps to Original");
+
+        ModSettings.setValue(CrossoverToggle.SETTING, true);
+        assertEq(CrossoverToggle.mode, CrossoverToggle.MODE_ALL, "legacy bool true -> All Players");
+        ModSettings.setValue(CrossoverToggle.SETTING, false);
+        assertEq(CrossoverToggle.mode, CrossoverToggle.MODE_ORIGINAL, "legacy bool false -> Original");
+        ModSettings.setValue(CrossoverToggle.SETTING, "opponents only");
+        assertEq(CrossoverToggle.mode, CrossoverToggle.MODE_OPPONENTS, "string opponents -> Opponents Only");
+        ModSettings.setValue(CrossoverToggle.SETTING, "all");
+        assertEq(CrossoverToggle.mode, CrossoverToggle.MODE_ALL, "string all -> All Players");
+        ModSettings.setValue(CrossoverToggle.SETTING, "bogus");
+        assertEq(CrossoverToggle.mode, CrossoverToggle.MODE_ORIGINAL, "unknown string -> Original");
+
+        // 2. Entity & team & mode matrix
+        var core1v1:Dynamic = {mClientEnt: null, mGameSettings: {mFlags: 0}};
+        var self1v1:Dynamic = {owner: core1v1, mTeam: 0, mCombatBroadcast: {mActivePower: null}};
+        var opp1v1:Dynamic = {owner: core1v1, mTeam: 0, mCombatBroadcast: {mActivePower: null}};
+        core1v1.mClientEnt = self1v1;
+
+        var core2v2:Dynamic = {mClientEnt: null, mGameSettings: {mFlags: 1}};
+        var self2v2:Dynamic = {owner: core2v2, mTeam: 1, mCombatBroadcast: {mActivePower: null}};
+        var mate2v2:Dynamic = {owner: core2v2, mTeam: 1, mCombatBroadcast: {mActivePower: null}};
+        var foe2v2:Dynamic = {owner: core2v2, mTeam: 2, mCombatBroadcast: {mActivePower: null}};
+        core2v2.mClientEnt = self2v2;
+
+        var coreReplay:Dynamic = {mClientEnt: null, mGameSettings: {mFlags: 0}};
+        var repEnt:Dynamic = {owner: coreReplay, mTeam: 0, mCombatBroadcast: {mActivePower: null}};
+
+        var sigPower:Dynamic = {mbIsTaunt: false};
+        var tauntPower:Dynamic = {mbIsTaunt: true};
+
+        // MODE_ORIGINAL: never revert
+        CrossoverToggle.mode = CrossoverToggle.MODE_ORIGINAL;
+        assertEq(CrossoverToggle.shouldRevertEntity(self1v1), false, "Original: self");
+        assertEq(CrossoverToggle.shouldRevertEntity(opp1v1), false, "Original: opp");
+        assertEq(CrossoverToggle.shouldRevertEntity(foe2v2), false, "Original: 2v2 foe");
+        assertEq(CrossoverToggle.shouldRevertEntity(repEnt), false, "Original: replay");
+
+        // MODE_OPPONENTS: only non-teammate enemies when local player exists
+        CrossoverToggle.mode = CrossoverToggle.MODE_OPPONENTS;
+        assertEq(CrossoverToggle.shouldRevertEntity(self1v1), false, "Opponents: self kept original");
+        assertEq(CrossoverToggle.shouldRevertEntity(opp1v1), true, "Opponents: 1v1 opp reverted");
+        assertEq(CrossoverToggle.shouldRevertEntity(self2v2), false, "Opponents: 2v2 self kept original");
+        assertEq(CrossoverToggle.shouldRevertEntity(mate2v2), false, "Opponents: 2v2 teammate kept original");
+        assertEq(CrossoverToggle.shouldRevertEntity(foe2v2), true, "Opponents: 2v2 enemy reverted");
+        assertEq(CrossoverToggle.shouldRevertEntity(repEnt), false, "Opponents: replay/spectate kept original");
+
+        // Online Training guest perspective uses OnlineTraining.findLocalHuman
+        OnlineTraining.active = true;
+        OnlineTraining.localEnt = opp1v1;
+        assertEq(CrossoverToggle.shouldRevertEntity(opp1v1), false, "OnlineTraining guest: local human kept original");
+        assertEq(CrossoverToggle.shouldRevertEntity(self1v1), true, "OnlineTraining guest: other player reverted");
+        OnlineTraining.active = false;
+        OnlineTraining.localEnt = null;
+
+        // MODE_ALL: everyone including self, teammate, replay
+        CrossoverToggle.mode = CrossoverToggle.MODE_ALL;
+        assertEq(CrossoverToggle.shouldRevertEntity(self1v1), true, "All: self reverted");
+        assertEq(CrossoverToggle.shouldRevertEntity(mate2v2), true, "All: teammate reverted");
+        assertEq(CrossoverToggle.shouldRevertEntity(foe2v2), true, "All: foe reverted");
+        assertEq(CrossoverToggle.shouldRevertEntity(repEnt), true, "All: replay reverted");
+
+        // 3. Taunts never revert even in All Players mode
+        assertEq(CrossoverToggle.shouldRevertPower(self1v1, tauntPower), false, "taunt power never reverted");
+        assertEq(CrossoverToggle.shouldRevertPower(opp1v1, sigPower), true, "sig power reverted");
+        self1v1.mCombatBroadcast.mActivePower = {mPowerType: tauntPower};
+        assertEq(CrossoverToggle.shouldRevertCostumeGfx(self1v1), false, "taunt active power skips CostumeGfx revert");
+        self1v1.mCombatBroadcast.mActivePower = {mPowerType: sigPower};
+        assertEq(CrossoverToggle.shouldRevertCostumeGfx(self1v1), true, "sig active power reverts CostumeGfx");
+
+        // 4. beginPower / consumeRevert handoff never leaks across different PowerTypes
+        CrossoverToggle.beginPower(opp1v1, sigPower);
+        assertEq(CrossoverToggle.consumeRevert(tauntPower), false, "mismatched power does not consume revert");
+        assertEq(CrossoverToggle.consumeRevert(sigPower), false, "failed match cleared pending state");
+
+        CrossoverToggle.beginPower(opp1v1, sigPower);
+        assertEq(CrossoverToggle.consumeRevert(sigPower), true, "matching power consumes revert once");
+        assertEq(CrossoverToggle.consumeRevert(sigPower), false, "second consume returns false");
+
+        CrossoverToggle.beginPower(opp1v1, sigPower);
+        Hooks.matchEnded.fire1(1);
+        assertEq(CrossoverToggle.consumeRevert(sigPower), false, "matchEnded clears pending power");
+
+        // 5. baseCostumeId mapping (including empty-before-init safety & AltSigModeCostume preservation)
+        assertEq(CrossoverToggle.baseCostumeId(null), 0, "null costume -> 0");
+        assertEq(CrossoverToggle.baseCostumeId({mCostumeID: 42}), 42, "before HeroType init returns original ID");
+
+        CostumeType.byName.set("BaseVal", {mCostumeID: 10});
+        CostumeType.byName.set("BaseSeven", {mCostumeID: 20});
+        HeroType.gHeroTypesList = [
+            {
+                mCostumeName: "BaseVal",
+                mCostumes: [{mCostumeID: 10}, {mCostumeID: 110}, {mCostumeID: 210}, {mCostumeID: 310}]
+            },
+            {
+                mCostumeName: "BaseSeven",
+                mCostumes: [{mCostumeID: 20}, {mCostumeID: 220}]
+            }
+        ];
+        assertEq(CrossoverToggle.baseCostumeId({mCostumeID: 10}), 10, "base costume maps to itself");
+        assertEq(CrossoverToggle.baseCostumeId({mCostumeID: 110}), 10, "epic skin maps to parent base");
+        assertEq(CrossoverToggle.baseCostumeId({mCostumeID: 210}), 10, "crossover maps to parent base");
+        assertEq(CrossoverToggle.baseCostumeId({mCostumeID: 310}), 10, "sub-crossover maps to parent base");
+        assertEq(CrossoverToggle.baseCostumeId({mCostumeID: 220}), 20, "second hero crossover maps to its parent");
+        assertEq(CrossoverToggle.baseCostumeId({mCostumeID: 999}), 999, "AltSigModeCostume not in mCostumes preserved");
+    }
+}
+""",
+            }
+            for rel, code in stubs.items():
+                p = d / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(code, encoding="utf-8")
+            res = subprocess.run(
+                [
+                    str(haxe_bin),
+                    "-cp", str(ROOT / "engine" / "official" / "runtime"),
+                    "-cp", str(d),
+                    "--main", "TestCrossoverMain",
+                    "--interp",
+                ],
+                capture_output=True,
+                text=True,
+                env={**__import__("os").environ, "HAXE_STD_PATH": str(haxe_bin.parent / "std")},
+            )
+            self.assertEqual(res.returncode, 0, f"CrossoverToggle Haxe test failed:\n{res.stdout}\n{res.stderr}")
+
+
 if __name__ == "__main__":
     unittest.main()
