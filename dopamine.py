@@ -243,11 +243,15 @@ def cmd_run(args: argparse.Namespace) -> int:
     req_mode = getattr(args, "mode", None)
     if getattr(args, "p2p", False):
         req_mode = "p2p"
-    env = build_launch_env(
-        info, storage, client_dir, cfg,
-        offline=args.offline, online_mode=req_mode,
-        seconds=args.seconds, shots=args.shots, log_file=log_file,
-    )
+    try:
+        env = build_launch_env(
+            info, storage, client_dir, cfg,
+            offline=args.offline, online_mode=req_mode,
+            seconds=args.seconds, shots=args.shots, log_file=log_file,
+        )
+    except platforms.LaunchBlocked as e:
+        print(str(e), file=sys.stderr, flush=True)
+        return 2
     cmd = [str(bin_path)] + list(cfg.get("extraArgs", [])) + (args.extra or [])
     cmd = platforms.current().wrap_launch_cmd(cmd, cfg)
     print(f"Launching {bin_path.name} ({platform.machine()}) against {info.resources_dir}", flush=True)

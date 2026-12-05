@@ -8,6 +8,10 @@ from typing import Callable
 RunCmdFn = Callable[..., None]
 
 
+class LaunchBlocked(RuntimeError):
+    """Raised from `launch_env_extras` to refuse a launch. The message is shown to the user as is."""
+
+
 class PlatformBackend(ABC):
     name: str
     system: str

@@ -1,12 +1,17 @@
 """Unit tests for DopamineBH pipeline: discovery, symbol bridge, HashLink patches, and launch config."""
 from __future__ import annotations
 
+import argparse
+import contextlib
+import io
 import json
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -14,6 +19,17 @@ if str(ROOT) not in sys.path:
 
 import dopamine
 from pipeline import hashlink_patch, paths, platforms, symbol_bridge, toolchain
+from pipeline.platforms import linux as linux_platform
+
+
+def _native_steam_probe() -> linux_platform.SteamClientProbe:
+    """A host with native Steam: keeps online-mode tests independent of the machine running them."""
+    return linux_platform.SteamClientProbe(
+        lib=Path("/native/Steam/linux64/steamclient.so"),
+        lib_is_flatpak=False,
+        flatpak_steam_running=False,
+        flatpak_pid_isolated=False,
+    )
 
 
 class TestPaths(unittest.TestCase):
@@ -194,6 +210,244 @@ class TestLaunchEnv(unittest.TestCase):
             )
             self.assertEqual(env_muted.get("DOPAMINE_MUTE_AUDIO"), "1")
             self.assertNotIn("DOPAMINE_AUDIO_HELPER", env_muted)
+
+
+class TestFlatpakSteamGuard(unittest.TestCase):
+    """Linux: detect Flatpak Steam, whose PID namespace makes steamclient.so abort the game."""
+
+    HOST_NS = 4026531836
+    FLATPAK_NS = 4026533162
+    STEAM_CHILD_PID = 4661
+    FLATPAK_LIB = ".var/app/com.valvesoftware.Steam/.local/share/Steam/linux64/steamclient.so"
+    NATIVE_LIB = ".local/share/Steam/linux64/steamclient.so"
+
+    def _home(self, d: Path, *libs: str) -> Path:
+        home = d / "home"
+        for rel in libs:
+            lib = home / rel
+            lib.parent.mkdir(parents=True, exist_ok=True)
+            lib.write_bytes(b"\x7fELF")
+        home.mkdir(exist_ok=True)
+        return home
+
+    def _runtime_dir(self, d: Path, *, app: str = "com.valvesoftware.Steam") -> Path:
+        inst = d / "run" / ".flatpak" / "2891008167"
+        inst.mkdir(parents=True)
+        (inst / "info").write_text(
+            f"[Application]\nname={app}\nruntime=runtime/org.freedesktop.Platform/x86_64/26.08\n",
+            encoding="utf-8",
+        )
+        (inst / "bwrapinfo.json").write_text(
+            json.dumps({"child-pid": self.STEAM_CHILD_PID, "mnt-namespace": 1, "pid-namespace": self.FLATPAK_NS}),
+            encoding="utf-8",
+        )
+        return d / "run"
+
+    def _namespaces(self, *, own: int | None = None, steam_alive: bool = True):
+        table: dict[int | str, int] = {"self": own if own is not None else self.HOST_NS}
+        if steam_alive:
+            table[self.STEAM_CHILD_PID] = self.FLATPAK_NS
+        return mock.patch.object(linux_platform, "_pid_namespace_of", side_effect=table.get)
+
+    def test_candidates_match_native_ds_find_lib_order(self) -> None:
+        src = (ROOT / "native" / "common" / "dopamine_steam.c").read_text(encoding="utf-8")
+        # The file has one ds_find_lib per OS; the Linux one takes no base dir.
+        body = src[src.index("static int ds_find_lib(char *out, size_t cap)"):]
+        body = body[: body.index("\n}\n")]
+        native_order = re.findall(r'"([^"]+steamclient\.so)"', body)
+        home = Path("/h")
+        py_order = [str(p.relative_to(home)) for p in linux_platform._steam_client_candidates(home)]
+        self.assertEqual(py_order, native_order[: len(py_order)])
+
+    def test_probe_detects_isolated_flatpak_steam(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            env = {"HOME": str(self._home(d, self.FLATPAK_LIB)), "XDG_RUNTIME_DIR": str(self._runtime_dir(d))}
+            with self._namespaces():
+                probe = linux_platform.probe_steam_client(env)
+            self.assertEqual(probe.lib, d / "home" / self.FLATPAK_LIB)
+            self.assertTrue(probe.lib_is_flatpak)
+            self.assertTrue(probe.flatpak_steam_running)
+            self.assertTrue(probe.flatpak_pid_isolated)
+
+    def test_probe_prefers_native_client_like_ds_find_lib(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            home = self._home(d, self.NATIVE_LIB, self.FLATPAK_LIB)
+            env = {"HOME": str(home), "XDG_RUNTIME_DIR": str(self._runtime_dir(d))}
+            with self._namespaces():
+                probe = linux_platform.probe_steam_client(env)
+            self.assertEqual(probe.lib, home / self.NATIVE_LIB)
+            self.assertFalse(probe.lib_is_flatpak)
+            self.assertTrue(probe.flatpak_steam_running)
+
+    def test_probe_honours_steam_so_override(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            home = self._home(d, self.NATIVE_LIB, self.FLATPAK_LIB)
+            env = {
+                "HOME": str(home),
+                "XDG_RUNTIME_DIR": str(d / "empty-run"),
+                "DOPAMINE_BH_STEAM_SO": str(home / self.FLATPAK_LIB),
+            }
+            with self._namespaces():
+                probe = linux_platform.probe_steam_client(env)
+            self.assertTrue(probe.lib_is_flatpak)
+            self.assertFalse(probe.flatpak_steam_running)
+
+    def test_probe_ignores_stale_and_foreign_sandboxes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            env = {"HOME": str(self._home(d, self.FLATPAK_LIB)), "XDG_RUNTIME_DIR": str(self._runtime_dir(d))}
+            with self._namespaces(steam_alive=False):
+                stale = linux_platform.probe_steam_client(env)
+            self.assertFalse(stale.flatpak_steam_running)
+            self.assertFalse(stale.flatpak_pid_isolated)
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            env = {
+                "HOME": str(self._home(d, self.FLATPAK_LIB)),
+                "XDG_RUNTIME_DIR": str(self._runtime_dir(d, app="com.discordapp.Discord")),
+            }
+            with self._namespaces():
+                foreign = linux_platform.probe_steam_client(env)
+            self.assertFalse(foreign.flatpak_steam_running)
+
+    def test_probe_same_namespace_is_not_isolated(self) -> None:
+        # e.g. DopamineBH started from Steam itself, inside Steam's PID namespace.
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            env = {"HOME": str(self._home(d, self.FLATPAK_LIB)), "XDG_RUNTIME_DIR": str(self._runtime_dir(d))}
+            with self._namespaces(own=self.FLATPAK_NS):
+                probe = linux_platform.probe_steam_client(env)
+            self.assertTrue(probe.flatpak_steam_running)
+            self.assertFalse(probe.flatpak_pid_isolated)
+
+    def _probe(self, *, flatpak_lib: bool = True, running: bool = True, isolated: bool = True):
+        return linux_platform.SteamClientProbe(
+            lib=Path("/h") / (self.FLATPAK_LIB if flatpak_lib else self.NATIVE_LIB),
+            lib_is_flatpak=flatpak_lib,
+            flatpak_steam_running=running,
+            flatpak_pid_isolated=isolated,
+        )
+
+    def _run_extras(self, mode: str, probe) -> tuple[dict[str, str], str]:
+        env = {"DOPAMINE_ONLINE_MODE": mode, "DOPAMINE_STEAM_P2P": "1"}
+        if mode == "p2p":
+            env.update(BH_PORT_OFFLINE="1", DOPAMINE_OFFLINE="1")
+        err = io.StringIO()
+        with mock.patch.object(linux_platform, "probe_steam_client", return_value=probe), \
+                contextlib.redirect_stderr(err):
+            platforms.get_platform("Linux", "x86_64").launch_env_extras(
+                Path("/res"), Path("/client"), env, offline=False, cfg={},
+            )
+        return env, err.getvalue()
+
+    def _launch_env(self, action: str, mode: str = "official") -> tuple[dict[str, str], str, mock.Mock]:
+        with mock.patch.object(linux_platform, "flatpak_steam_policy", return_value=action) as policy:
+            env, err = self._run_extras(mode, self._probe())
+        return env, err, policy
+
+    def test_policy_decisions(self) -> None:
+        policy = linux_platform.flatpak_steam_policy
+        cases = [
+            # (flatpak_lib, running, isolated, mode, expected)
+            (False, True, True, "official", "proceed"),   # native steamclient.so: never touched
+            (False, False, False, "p2p", "proceed"),
+            (True, True, True, "official", "offline"),    # certain crash: still playable offline
+            (True, True, True, "p2p", "abort"),           # p2p without Steam is pointless
+            (True, False, False, "official", "warn"),     # no crash, but no Steam either
+            (True, False, False, "p2p", "warn"),
+            (True, True, False, "official", "proceed"),   # launched from inside Steam's namespace
+            (True, True, False, "p2p", "proceed"),
+        ]
+        for flatpak_lib, running, isolated, mode, expected in cases:
+            probe = self._probe(flatpak_lib=flatpak_lib, running=running, isolated=isolated)
+            with self.subTest(flatpak_lib=flatpak_lib, running=running, isolated=isolated, mode=mode):
+                self.assertEqual(policy(probe, mode), expected)
+
+    def test_official_launch_on_flatpak_steam_falls_back_to_offline(self) -> None:
+        env, err = self._run_extras("official", self._probe())
+        self.assertIn("falling back to offline", err)
+        self.assertEqual(env.get("DOPAMINE_ONLINE_MODE"), "offline")
+        self.assertEqual(env.get("DOPAMINE_STEAM_P2P"), "0")
+        self.assertNotIn("SteamAppId", env)
+
+    def test_p2p_launch_on_flatpak_steam_is_blocked(self) -> None:
+        with self.assertRaises(platforms.LaunchBlocked) as ctx:
+            self._run_extras("p2p", self._probe())
+        self.assertIn("pick offline mode", str(ctx.exception))
+
+    def test_warning_explains_that_flatpak_steam_is_not_running(self) -> None:
+        env, err = self._run_extras("official", self._probe(running=False, isolated=False))
+        self.assertIn("Flatpak Steam is not running", err)
+        self.assertEqual(env.get("SteamAppId"), "291550")
+        self.assertEqual(env.get("DOPAMINE_ONLINE_MODE"), "official")
+
+    def test_native_steam_launch_is_silent(self) -> None:
+        env, err = self._run_extras("official", self._probe(flatpak_lib=False))
+        self.assertEqual(err, "")
+        self.assertEqual(env.get("SteamAppId"), "291550")
+
+    def test_proceed_keeps_online_launch(self) -> None:
+        env, err, policy = self._launch_env("proceed", mode="p2p")
+        policy.assert_called_once()
+        self.assertEqual(policy.call_args.args[1], "p2p")
+        self.assertEqual(env.get("SteamAppId"), "291550")
+        self.assertEqual(env.get("DOPAMINE_ONLINE_MODE"), "p2p")
+        self.assertEqual(env.get("DOPAMINE_STEAM_P2P"), "1")
+        self.assertEqual(err, "")
+
+    def test_warn_prints_explanation_but_stays_online(self) -> None:
+        env, err, _ = self._launch_env("warn")
+        self.assertIn("steam guard:", err)
+        self.assertEqual(env.get("SteamAppId"), "291550")
+        self.assertEqual(env.get("DOPAMINE_STEAM_P2P"), "1")
+
+    def test_offline_action_switches_launch_to_offline(self) -> None:
+        env, err, _ = self._launch_env("offline")
+        self.assertIn("falling back to offline", err)
+        self.assertEqual(env.get("DOPAMINE_ONLINE_MODE"), "offline")
+        self.assertEqual(env.get("BH_PORT_OFFLINE"), "1")
+        self.assertEqual(env.get("DOPAMINE_OFFLINE"), "1")
+        self.assertEqual(env.get("DOPAMINE_STEAM_P2P"), "0")
+        self.assertNotIn("SteamAppId", env)
+        self.assertNotIn("SteamGameId", env)
+
+    def test_abort_action_blocks_launch(self) -> None:
+        with self.assertRaises(platforms.LaunchBlocked) as ctx:
+            self._launch_env("abort")
+        self.assertIn("launch cancelled", str(ctx.exception))
+
+    def test_unknown_action_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            self._launch_env("maybe")
+
+    def test_cmd_run_exits_2_when_launch_is_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            (d / platforms.current().client_binary_name).write_bytes(b"")
+            info = paths.InstallInfo(
+                root_dir=d, resources_dir=d, swf_path=d / "BrawlhallaAir.swf", swf_sha256="0" * 64,
+                swf_size=100, game_version="11.01.17529", platform_kind="linux-steam",
+                has_steam_air=True, has_sound_engine=True,
+            )
+            args = argparse.Namespace(
+                out=d, game=None, renderer=None, fps=None, vsync=None, overlay=None, overlay_pos=None,
+                storage=d / "storage", offline=False, mode=None, p2p=False, seconds=None, shots=None, extra=[],
+            )
+            err = io.StringIO()
+            with mock.patch.object(dopamine.paths, "find_installs", return_value=[info]), \
+                    mock.patch.object(dopamine, "load_config", return_value=dict(dopamine.DEFAULT_CONFIG)), \
+                    mock.patch.object(dopamine, "build_launch_env",
+                                      side_effect=platforms.LaunchBlocked("steam guard: blocked")), \
+                    mock.patch.object(dopamine.subprocess, "call") as call, \
+                    contextlib.redirect_stderr(err):
+                rc = dopamine.cmd_run(args)
+            self.assertEqual(rc, 2)
+            call.assert_not_called()
+            self.assertIn("steam guard: blocked", err.getvalue())
+
 
 class TestRankedPreviewHooks(unittest.TestCase):
     def test_ranked_1v1_preview_hooks_are_wired(self) -> None:
@@ -604,20 +858,24 @@ class TestPlatformIsolation(unittest.TestCase):
             self.assertEqual(lin_env.get("DOPAMINE_REALTIME_QOS"), "0")
             self.assertEqual(lin_env.get("DOPAMINE_OFFLINE"), "1")
 
-            lin_online = dopamine.build_launch_env(
-                info, d / "storage", d / "client", dict(dopamine.DEFAULT_CONFIG, offlineMode=False),
-                offline=False, seconds=None, shots=None, log_file=d / "boot.txt", plat=lin,
-            )
+            # Pin the Steam probe so online-mode results don't depend on this machine's Steam setup.
+            native_steam = mock.patch.object(linux_platform, "probe_steam_client", return_value=_native_steam_probe())
+            with native_steam:
+                lin_online = dopamine.build_launch_env(
+                    info, d / "storage", d / "client", dict(dopamine.DEFAULT_CONFIG, offlineMode=False),
+                    offline=False, seconds=None, shots=None, log_file=d / "boot.txt", plat=lin,
+                )
             self.assertEqual(lin_online.get("SteamAppId"), "291550")
             self.assertEqual(lin_online.get("SteamGameId"), "291550")
             self.assertEqual(lin_online.get("DOPAMINE_ONLINE_MODE"), "official")
             self.assertEqual(lin_online.get("DOPAMINE_STEAM_P2P"), "1")
             self.assertNotIn("DOPAMINE_OFFLINE", lin_online)
 
-            lin_p2p = dopamine.build_launch_env(
-                info, d / "storage", d / "client", dict(dopamine.DEFAULT_CONFIG, onlineMode="p2p"),
-                offline=False, seconds=None, shots=None, log_file=d / "boot.txt", plat=lin,
-            )
+            with native_steam:
+                lin_p2p = dopamine.build_launch_env(
+                    info, d / "storage", d / "client", dict(dopamine.DEFAULT_CONFIG, onlineMode="p2p"),
+                    offline=False, seconds=None, shots=None, log_file=d / "boot.txt", plat=lin,
+                )
             self.assertEqual(lin_p2p.get("DOPAMINE_ONLINE_MODE"), "p2p")
             self.assertEqual(lin_p2p.get("DOPAMINE_OFFLINE"), "1")
             self.assertEqual(lin_p2p.get("BH_PORT_OFFLINE"), "1")
