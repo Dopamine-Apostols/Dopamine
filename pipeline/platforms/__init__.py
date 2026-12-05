@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import platform as _platform
 
-from .base import PlatformBackend
+from .base import LaunchBlocked, PlatformBackend
 from .linux import LinuxPlatform
 from .macos import MacOSPlatform
 from .windows import WindowsPlatform
 
 __all__ = [
+    "LaunchBlocked",
     "PlatformBackend",
     "MacOSPlatform",
     "LinuxPlatform",

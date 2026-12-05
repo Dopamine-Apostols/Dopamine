@@ -18,7 +18,13 @@ class Platform {
         safeInit("TrainingMenu", TrainingMenu.init);
         safeInit("InputDisplay", InputDisplay.init);
         safeInit("RankedPreview", RankedPreview.init);
+        safeInit("OnlineTrainingPanel", OnlineTrainingPanel.init);
+        safeInit("TrainingSync", bh.platform.net.TrainingSync.init);
         safeInit("DiscordPresenceMod", bh.mods.discordpresence.DiscordPresenceMod.register);
+        Hooks.frameStarting.add(port.runtime.NcTrainLink.tick);
+        Hooks.beforeSimulation.add(bh.platform.net.P2PSession.beforeSimulation);
+        Hooks.inputsFlushed.add(bh.platform.net.P2PSession.onInputsFlushed);
+        Hooks.trainingRowChange.add(bh.platform.net.TrainingSync.onMenuChange);
     }
 
     static function safeInit(name:String, fn:Void->Void):Void {

@@ -584,19 +584,92 @@ HL_PRIM void ncane_video_pause(int h, bool p) { (void)h; (void)p; }
 HL_PRIM void ncane_video_seek(int h, double t) { (void)h; (void)t; }
 HL_PRIM void ncane_video_close(int h) { (void)h; }
 
-HL_PRIM int ncane_steam_open(void) { return -1; }
-HL_PRIM vbyte *ncane_steam_status(int *n) { *n = 0; return NULL; }
-HL_PRIM vbyte *ncane_steam_link(vbyte *id, int *n) { (void)id; *n = 0; return NULL; }
-HL_PRIM void ncane_steam_pump(void) {}
-HL_PRIM vbyte *ncane_steam_me(int *n) { *n = 0; return NULL; }
-HL_PRIM vbyte *ncane_steam_friends(int *n) { *n = 0; return NULL; }
-HL_PRIM vbyte *ncane_steam_avatar(vbyte *id, int *w, int *h) { (void)id; *w = 0; *h = 0; return NULL; }
-HL_PRIM int ncane_steam_send(vbyte *id, vbyte *d, int l, int ch, bool rel) { (void)id; (void)d; (void)l; (void)ch; (void)rel; return -1; }
-HL_PRIM vbyte *ncane_steam_receive(int ch, int *n) { (void)ch; *n = 0; return NULL; }
-HL_PRIM vbyte *ncane_steam_request(int *n) { *n = 0; return NULL; }
-HL_PRIM bool ncane_steam_accept(vbyte *id) { (void)id; return false; }
-HL_PRIM bool ncane_steam_close(vbyte *id) { (void)id; return false; }
-HL_PRIM int ncane_steam_state(vbyte *id) { (void)id; return 0; }
+/* ---- Steam P2P Networking & Friends (Online Training Mode) ---- */
+static vbyte *ncane_steam_str(char *buf, int *n);
+
+HL_PRIM int ncane_steam_open(void) {
+    return dopamine_steam_p2p_open();
+}
+HL_PRIM vbyte *ncane_steam_status(int *n) {
+    char b[768];
+    b[0] = 0;
+    if (!dopamine_steam_p2p_status(b, sizeof b)) { *n = 0; return NULL; }
+    return ncane_steam_str(b, n);
+}
+HL_PRIM vbyte *ncane_steam_link(vbyte *id, int *n) {
+    char b[512];
+    b[0] = 0;
+    if (!id || !dopamine_steam_p2p_link((const char *)id, b, sizeof b)) { *n = 0; return NULL; }
+    return ncane_steam_str(b, n);
+}
+HL_PRIM void ncane_steam_pump(void) {
+    dopamine_steam_p2p_pump();
+}
+HL_PRIM vbyte *ncane_steam_me(int *n) {
+    char b[512];
+    b[0] = 0;
+    if (!dopamine_steam_p2p_me(b, sizeof b)) { *n = 0; return NULL; }
+    return ncane_steam_str(b, n);
+}
+HL_PRIM vbyte *ncane_steam_friends(int *n) {
+    int len = 0;
+    char *s = dopamine_steam_p2p_friends(&len);
+    *n = 0;
+    if (!s) return NULL;
+    vbyte *out = hl_copy_bytes((const vbyte *)s, len + 1);
+    free(s);
+    if (out) *n = len;
+    return out;
+}
+HL_PRIM vbyte *ncane_steam_avatar(vbyte *id, int *w, int *h) {
+    int aw = 0, ah = 0;
+    *w = 0;
+    *h = 0;
+    if (!id) return NULL;
+    uint8_t *rgba = dopamine_steam_p2p_avatar((const char *)id, &aw, &ah);
+    if (!rgba || aw <= 0 || ah <= 0) { free(rgba); return NULL; }
+    int nbytes = aw * ah * 4;
+    vbyte *out = (vbyte *)hl_gc_alloc_noptr(nbytes);
+    if (out) {
+        memcpy(out, rgba, (size_t)nbytes);
+        *w = aw;
+        *h = ah;
+    }
+    free(rgba);
+    return out;
+}
+HL_PRIM int ncane_steam_send(vbyte *id, vbyte *d, int l, int ch, bool rel) {
+    if (!id || !d) return -1;
+    return dopamine_steam_p2p_send((const char *)id, d, l, ch, rel ? 1 : 0);
+}
+HL_PRIM vbyte *ncane_steam_receive(int ch, int *n) {
+    int len = 0;
+    *n = 0;
+    uint8_t *buf = dopamine_steam_p2p_receive(ch, &len);
+    if (!buf || len <= 0) { free(buf); return NULL; }
+    vbyte *out = (vbyte *)hl_gc_alloc_noptr(len);
+    if (out) {
+        memcpy(out, buf, (size_t)len);
+        *n = len;
+    }
+    free(buf);
+    return out;
+}
+HL_PRIM vbyte *ncane_steam_request(int *n) {
+    char b[64];
+    b[0] = 0;
+    if (!dopamine_steam_p2p_request(b, sizeof b)) { *n = 0; return NULL; }
+    return ncane_steam_str(b, n);
+}
+HL_PRIM bool ncane_steam_accept(vbyte *id) {
+    return id && dopamine_steam_p2p_accept((const char *)id) != 0;
+}
+HL_PRIM bool ncane_steam_close(vbyte *id) {
+    return id && dopamine_steam_p2p_close((const char *)id) != 0;
+}
+HL_PRIM int ncane_steam_state(vbyte *id) {
+    return id ? dopamine_steam_p2p_state((const char *)id) : -1;
+}
 
 /* ---- Steam EncryptedAppTicket (official file-content attestation) ---- */
 HL_PRIM int ncane_steam_ticket_start(void) {

@@ -1,13 +1,18 @@
 """Linux platform backend (x86_64 & ARM64, OpenGL + Winelib Wine64 Wwise audio helper)."""
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import shutil
 import subprocess
+import sys
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
-from .base import PlatformBackend, RunCmdFn
+from .base import LaunchBlocked, PlatformBackend, RunCmdFn
 
 WINE_HELPER_WRAPPER = """#!/bin/sh
 set -eu
@@ -163,6 +168,175 @@ def _find_tool(name: str) -> str | None:
 
 def _gl_fallback_dir() -> Path:
     return Path(__file__).resolve().parents[2] / "native" / "linux" / "gl_fallback"
+
+
+# ------------------------------------------------------------------ Flatpak Steam guard
+#
+# The native Steam bridge (ds_find_lib in native/common/dopamine_steam.c) dlopens a
+# steamclient.so and talks to the running Steam client over its IPC pipe, which identifies
+# the game by getpid(). Flatpak Steam runs in its own PID namespace and cannot find our
+# host PID. It drops the game at once ("ThreadGetProcessExitCode: no such process") and
+# closes the pipe, and about 5 s later steamclient.so aborts us
+# ("pipes.cpp (903) : Fatal assert", exit code 1).
+
+FLATPAK_STEAM_APP_ID = "com.valvesoftware.Steam"
+
+FlatpakSteamAction = Literal["proceed", "warn", "offline", "abort"]
+
+
+@dataclass(frozen=True)
+class SteamClientProbe:
+    """The Steam client the native bridge would reach if this launch goes online."""
+
+    lib: Path | None
+    """steamclient.so that ds_find_lib will dlopen (None: it falls back to the loader search path)."""
+    lib_is_flatpak: bool
+    """That library lives in the Flatpak Steam data dir (~/.var/app/com.valvesoftware.Steam)."""
+    flatpak_steam_running: bool
+    """A live com.valvesoftware.Steam sandbox exists for this user."""
+    flatpak_pid_isolated: bool
+    """That sandbox has a different PID namespace than ours, which is what triggers the crash.
+    False when we run inside Steam's namespace, e.g. launched from Steam itself."""
+
+
+def _steam_client_candidates(home: Path) -> list[Path]:
+    # Same order as ds_find_lib() in native/common/dopamine_steam.c (checked by a test).
+    return [
+        home / ".local/share/Steam/linux64/steamclient.so",
+        home / ".steam/sdk64/steamclient.so",
+        home / ".steam/steam/linux64/steamclient.so",
+        home / ".var/app" / FLATPAK_STEAM_APP_ID / ".local/share/Steam/linux64/steamclient.so",
+    ]
+
+
+def _resolve_steam_client_lib(env: Mapping[str, str], home: Path | None) -> Path | None:
+    override = env.get("DOPAMINE_BH_STEAM_SO") or env.get("DOPAMINE_BH_STEAM_DYLIB")
+    if override:
+        return Path(override)
+    if home is None:
+        return None
+    for cand in _steam_client_candidates(home):
+        if os.access(cand, os.R_OK):
+            return cand
+    return None
+
+
+def _pid_namespace_of(pid: int | str) -> int | None:
+    """Inode of /proc/<pid>/ns/pid, or None when the process is gone or unreadable."""
+    try:
+        return os.stat(f"/proc/{pid}/ns/pid").st_ino
+    except OSError:
+        return None
+
+
+def _flatpak_steam_pid_namespaces(runtime_dir: Path) -> list[int]:
+    """PID namespaces of live Flatpak Steam sandboxes, from $XDG_RUNTIME_DIR/.flatpak/<instance>/."""
+    found: list[int] = []
+    try:
+        instances = list((runtime_dir / ".flatpak").iterdir())
+    except OSError:
+        return found
+    for inst in instances:
+        try:
+            info = (inst / "info").read_text(encoding="utf-8", errors="replace")
+            bwrap = json.loads((inst / "bwrapinfo.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if f"name={FLATPAK_STEAM_APP_ID}" not in (line.strip() for line in info.splitlines()):
+            continue
+        ns = bwrap.get("pid-namespace")
+        child = bwrap.get("child-pid")
+        # A crashed sandbox can leave its instance dir behind, so trust only an instance
+        # whose child process is still alive in that namespace.
+        if isinstance(ns, int) and isinstance(child, int) and _pid_namespace_of(child) == ns:
+            found.append(ns)
+    return found
+
+
+def probe_steam_client(env: Mapping[str, str]) -> SteamClientProbe:
+    home_s = env.get("HOME")
+    home = Path(home_s) if home_s else None
+    lib = _resolve_steam_client_lib(env, home)
+    lib_is_flatpak = False
+    if lib is not None and home is not None:
+        flatpak_root = (home / ".var/app" / FLATPAK_STEAM_APP_ID).resolve()
+        lib_is_flatpak = lib.resolve().is_relative_to(flatpak_root)
+    runtime_dir = Path(env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+    namespaces = _flatpak_steam_pid_namespaces(runtime_dir)
+    own_ns = _pid_namespace_of("self")
+    return SteamClientProbe(
+        lib=lib,
+        lib_is_flatpak=lib_is_flatpak,
+        flatpak_steam_running=bool(namespaces),
+        flatpak_pid_isolated=any(ns != own_ns for ns in namespaces),
+    )
+
+
+def flatpak_steam_policy(probe: SteamClientProbe, mode: str) -> FlatpakSteamAction:
+    """Decide how an online launch reacts to the detected Steam setup.
+
+    `mode` is "official" (Steam login + ranked servers) or "p2p" (Steam networking only).
+    Offline launches never reach this function.
+
+    Return one of:
+      "proceed"  launch unchanged (behaviour before this guard)
+      "warn"     launch unchanged, but print the Flatpak explanation first
+      "offline"  print the explanation, then launch in offline mode instead
+      "abort"    print the explanation and refuse to launch (exit code 2)
+
+    The known crash needs `probe.flatpak_pid_isolated`, whichever steamclient.so is loaded.
+    """
+    if probe.flatpak_pid_isolated:
+        # Certain crash, even with a native steamclient.so: Steam's IPC goes through shared memory
+        # that Flatpak shares with the host (share=ipc), so a live Flatpak Steam can take the
+        # connection (seen with a leftover instance next to native Steam).
+        # Official play still works offline (and the game shows it is offline); p2p only exists to
+        # reach friends through Steam, so a silent offline launch would mislead.
+        return "abort" if mode == "p2p" else "offline"
+    if probe.lib_is_flatpak and not probe.flatpak_steam_running:
+        # No crash: the connection just fails. Say why, since starting Flatpak Steam won't fix it.
+        return "warn"
+    return "proceed"  # Native Steam, or same PID namespace as Flatpak Steam (launched from Steam).
+
+
+def _flatpak_steam_message(probe: SteamClientProbe) -> str:
+    lib = probe.lib or "steamclient.so"
+    if probe.flatpak_steam_running:
+        lines = [
+            f"A Flatpak Steam client ({FLATPAK_STEAM_APP_ID}) is running in its own PID namespace.",
+            "The game's steamclient.so can connect to it even when native Steam runs too.",
+            "That client cannot see the game's process: it drops the connection, and steamclient.so",
+            "aborts the game about 7 s after launch.",
+            f"Fix: quit it ('flatpak kill {FLATPAK_STEAM_APP_ID}', or log out of your session)",
+            "and use native Steam, or pick offline mode.",
+        ]
+    else:
+        lines = [
+            f"steamclient.so comes from Flatpak Steam ({lib}), which is not running: this launch has",
+            "no Steam connection. Starting Flatpak Steam would not help: it runs in its own PID namespace",
+            "and steamclient.so would abort the game about 7 s after launch.",
+            "Fix: install the native Steam package and log in there, or pick offline mode.",
+        ]
+    return "\n".join(f"steam guard: {line}" for line in lines)
+
+
+def _apply_flatpak_steam_action(action: str, probe: SteamClientProbe, env: dict[str, str]) -> None:
+    if action == "proceed":
+        return
+    msg = _flatpak_steam_message(probe)
+    if action == "warn":
+        print(msg, file=sys.stderr, flush=True)
+        return
+    if action == "offline":
+        print(msg + "\nsteam guard: falling back to offline mode for this launch.", file=sys.stderr, flush=True)
+        env["DOPAMINE_ONLINE_MODE"] = "offline"
+        env["BH_PORT_OFFLINE"] = "1"
+        env["DOPAMINE_OFFLINE"] = "1"
+        env["DOPAMINE_STEAM_P2P"] = "0"
+        return
+    if action == "abort":
+        raise LaunchBlocked(msg + "\nsteam guard: launch cancelled.")
+    raise ValueError(f"flatpak_steam_policy returned unknown action {action!r}")
 
 
 class LinuxPlatform(PlatformBackend):
@@ -494,6 +668,11 @@ class LinuxPlatform(PlatformBackend):
         cfg: dict | None = None,
     ) -> None:
         del resources_dir, client_dir
+        if not offline:
+            probe = probe_steam_client(env)
+            mode = env.get("DOPAMINE_ONLINE_MODE", "official")
+            _apply_flatpak_steam_action(flatpak_steam_policy(probe, mode), probe, env)
+            offline = env.get("DOPAMINE_ONLINE_MODE") == "offline"
         if not offline:
             env.setdefault("SteamAppId", "291550")
             env.setdefault("SteamGameId", "291550")

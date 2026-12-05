@@ -70,9 +70,7 @@ class DummyRecovery {
 
     static function dummyBrain(core:Dynamic):Dynamic {
         if (core == null || (port.runtime.As3.toUInt(core.mGameState) & TRAINING_MODE) == 0) return null;
-        var players:Dynamic = core.mEntities;
-        if (players == null || port.runtime.As3.toInt(players.length) < 2) return null;
-        var dummy:Dynamic = port.runtime.As3.index(players, 1);
+        var dummy:Dynamic = OnlineTraining.findDummy(core);
         if (dummy == null) return null;
         var b:Dynamic = dummy.mBrain;
         return b != null && port.runtime.As3.toBool(b.mbUseTrainerState) ? b : null;
@@ -87,19 +85,20 @@ class DummyRecovery {
     }
 
     static function onFrame(core:Dynamic):Void {
+        if (OnlineTraining.active && OnlineTraining.localSlot != 0) return;
         if (brain == null && mode == 0) return;
         var b:Dynamic = dummyBrain(core);
         if (brain != null && (b != brain || !recovering(b))) {
             end(core);
         }
         if (brain == null && b != null && mode != 0 && recovering(b)) {
-            var dummy:Dynamic = port.runtime.As3.index(core.mEntities, 1);
+            var dummy:Dynamic = OnlineTraining.findDummy(core);
             if (dummy != null && port.runtime.As3.toBool(dummy.mbAirborne())) {
                 start(core, b);
             }
         }
         if (brain != null) {
-            var dummy:Dynamic = port.runtime.As3.index(core.mEntities, 1);
+            var dummy:Dynamic = OnlineTraining.findDummy(core);
             if (dummy != null && port.runtime.As3.toUInt(dummy.mEntState) == 3) {
                 knockedOut = true;
             }
@@ -117,9 +116,11 @@ class DummyRecovery {
         brain = b;
         level = port.runtime.As3.toUInt(b.mDifficulty);
         kinds = port.runtime.As3.toUInt(b.var_13275);
-        episode = mode == RANDOM ? FULL + Std.int(Math.random() * 3) : mode;
-        waiting = episode != FULL;
         startedAt = port.runtime.As3.toUInt(core.mServerTimeLastTick);
+        episode = mode == RANDOM
+            ? (OnlineTraining.active ? cast (FULL + OnlineTraining.detRand(startedAt, 0xAE, 3)) : FULL + Std.int(Math.random() * 3))
+            : mode;
+        waiting = episode != FULL;
         knockedOut = false;
         episodes++;
         if (episode == FULL) setUp();
@@ -135,8 +136,7 @@ class DummyRecovery {
             brain.mDifficulty = level;
             brain.var_13275 = kinds;
         }
-        var dummy:Dynamic = core != null && core.mEntities != null && port.runtime.As3.toInt(core.mEntities.length) > 1
-            ? port.runtime.As3.index(core.mEntities, 1) : null;
+        var dummy:Dynamic = OnlineTraining.findDummy(core);
         var nowTick:UInt = core != null ? port.runtime.As3.toUInt(core.mServerTimeLastTick) : startedAt;
         lastEnd = NAMES[episode]
             + (knockedOut ? " KO, " : " ")
@@ -149,12 +149,13 @@ class DummyRecovery {
     static function onSampling(state:Dynamic, time:UInt):Bool {
         if (brain == null || !waiting) return false;
         var core:Dynamic = state.owner;
-        if (core == null || core.mEntities == null || port.runtime.As3.toInt(core.mEntities.length) < 2) return false;
-        var dummy:Dynamic = port.runtime.As3.index(core.mEntities, 1);
+        var dummy:Dynamic = OnlineTraining.findDummy(core);
         if (dummy == null || dummy.mPlayerInput != state) return false;
         if (RemoteInput.bitsAt(state, time) != 0) {
             RemoteInput.feed(state, time, 0);
         }
+        state.var_14079 = port.runtime.As3.toUInt(0);
+        Hooks.inputSampled.fire3(state, time, port.runtime.As3.toUInt(0));
         return true;
     }
 }
