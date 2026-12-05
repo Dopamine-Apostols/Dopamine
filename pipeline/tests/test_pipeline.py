@@ -1449,12 +1449,26 @@ class Hook {
     public function add(fn:Dynamic):Void fns.push(fn);
     public function fire1(a:Dynamic):Void for (f in fns) f(a);
     public function fire3(a:Dynamic, b:Dynamic, c:Dynamic):Void for (f in fns) f(a, b, c);
+    public function fireUntilHandled2(a:Dynamic, b:Dynamic):Bool {
+        for (f in fns) if (f(a, b)) return true;
+        return false;
+    }
 }
 """,
                 "bh/platform/Hooks.hx": """package bh.platform;
 class Hooks {
     public static final inputSampled = new Hook("inputSampled");
     public static final matchEnded = new Hook("matchEnded");
+    public static final trainingRowValue = new Hook("trainingRowValue");
+    public static final trainingRowState = new Hook("trainingRowState");
+}
+""",
+                "ScreenTrainingMenu.hx": """class ScreenTrainingMenu {
+    public static var BOT_ATTACK_LABELS:Array<Int> = [10,11,12,13,14,9,3,4,5,6,7,8];
+    public static var var_3952:Array<Int> = [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15];
+    public static var BOT_CPU_LABELS:Array<Int> = [9999,0,1,8,2,4,9,10,6,5,8888];
+    public static var BOT_JUMP_LABELS:Array<Int> = [9999,0,8,4,8888];
+    public static var BOT_DODGE_LABELS:Array<Int> = [9999,1,2,3,11,7,8,8888];
 }
 """,
                 "InputState.hx": """class InputState {
@@ -1780,10 +1794,31 @@ class FakeTrainingMenu {
         }
     }
 
-    public function ForceUpdate():Void {}
+    public var lastRenderedValue:haxe.ds.IntMap<String> = new haxe.ds.IntMap();
+    public var lastRowEnabled:haxe.ds.IntMap<Bool> = new haxe.ds.IntMap();
+
+    public function ForceUpdate():Void {
+        for (r in var_2341) {
+            UpdateValuesFromExternalSource(r);
+            method_7520(r);
+        }
+    }
     public function Refresh():Void {}
-    public function UpdateValuesFromExternalSource(_:Dynamic):Void {}
-    public function method_7520(_:Dynamic):Void {}
+    public function UpdateValuesFromExternalSource(row:Class_704):Void {
+        if (bh.platform.Hooks.trainingRowValue.fireUntilHandled2(this, row)) return;
+        var idx:Int = row.var_5193.index;
+        switch (idx) {
+            case 24: lastRenderedValue.set(24, var_2832 ? "UI_On" : "UI_Off");
+            case 25: lastRenderedValue.set(25, var_8125 ? "UI_On" : "UI_Off");
+            case 26: lastRenderedValue.set(26, var_11913 ? "Grounded" : "Timed");
+            default:
+        }
+    }
+    public function method_7520(row:Class_704):Void {
+        if (bh.platform.Hooks.trainingRowState.fireUntilHandled2(this, row)) return;
+        var idx:Int = row.var_5193.index;
+        if (idx == 26) lastRowEnabled.set(26, var_2832 || var_8125);
+    }
     public function method_7839():Void {}
     public function method_2221():Void {}
     public function method_5021():Void {}
@@ -1791,7 +1826,10 @@ class FakeTrainingMenu {
     public function method_3663():Void {}
 
     public function method_2960(row:Class_704, dir:Int):Bool {
-        if (TrainingSync.onMenuChange(this, row, dir)) return true;
+        if (TrainingSync.onMenuChange(this, row, dir)) {
+            UpdateValuesFromExternalSource(row);
+            return true;
+        }
         var idx:Int = row.var_5193.index;
         switch (idx) {
             case 4:
@@ -1804,8 +1842,12 @@ class FakeTrainingMenu {
                 var_3054 = (var_3054 + dir * 10);
                 if (var_3054 < 0) var_3054 = 0;
                 method_599(row);
+            case 24:
+                var_2832 = !var_2832;
+                ForceUpdate();
             default:
         }
+        UpdateValuesFromExternalSource(row);
         return true;
     }
 
@@ -1951,6 +1993,15 @@ class TestOnlineTrainingMain {
                 hostMenu.method_599(hostMenu.var_2341[16]); // direct confirm press!
                 hostMenu.var_3054 = 70;
                 hostMenu.method_599(hostMenu.var_2341[23]); // direct confirm press!
+                // Toggle Damage Reset (idx 24) while paused: UI must reflect UI_On and enable Reset Mode (idx 26)
+                // immediately while live var_2832 stays false until P + 1!
+                hostMenu.method_2960(hostMenu.var_2341[24], 1);
+                assertEq(hostMenu.lastRenderedValue.get(24), "UI_On", "Damage Reset displays UI_On immediately while paused");
+                assertEq(hostMenu.lastRowEnabled.get(26), true, "Reset Mode enables immediately while paused");
+                assertEq(hostMenu.var_2832, false, "live var_2832 stays untouched until P + 1");
+                TrainingSync.setDrift(2);
+                assertEq(TrainingSync.displayDrift(), 2, "drift preview updates immediately while paused");
+                assertEq(bh.platform.DummyDrift.mode, 0, "live drift stays untouched until P + 1");
                 unpauseAtTick = hostTicks + 2;
             }
 
@@ -2043,6 +2094,8 @@ class TestOnlineTrainingMain {
 
         assertEq(P2PSession.desyncCount, 0, "zero desyncs between Host and Guest");
         assertEq(guestFinal, hostFinal, "bit-for-bit identical final state across Host and Guest");
+        assertEq(guestMenu.var_2832, true, "guest applied synced Damage Reset at P + 1");
+        assertEq(bh.platform.DummyDrift.mode, 2, "guest applied synced drift at P + 1");
         assertEq(guestMenu.fullSwapCalls, 2, "guest ran full hero swap once per swap (replays skipped sound reload)");
         assertEq(hostFullSwaps, 2, "host ran full hero swap once per swap");
 
@@ -2185,6 +2238,16 @@ class TestOnlineTrainingMain {
                 env={**__import__("os").environ, "HAXE_STD_PATH": str(haxe_bin.parent / "std")},
             )
             self.assertEqual(res.returncode, 0, f"Online training Haxe test failed:\n{res.stdout}\n{res.stderr}")
+
+    def test_training_menu_ui_input_mode_patch_is_wired(self) -> None:
+        sys.path.insert(0, str(ROOT / "engine" / "tools"))
+        import nc_layer  # type: ignore
+
+        gamecore_patches = [new for rel, _old, new in nc_layer.GAME_PATCHES if rel == "GameCore.hx"]
+        self.assertTrue(
+            any("method_5055" in p and "ScreenManager.screenTrainingMenu.isActive" in p for p in gamecore_patches),
+            "GameCore.method_5055 must route keyboard/controller input to UI when ScreenTrainingMenu is active",
+        )
 
 
 if __name__ == "__main__":

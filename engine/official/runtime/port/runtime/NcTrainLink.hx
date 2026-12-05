@@ -557,7 +557,7 @@ class NcTrainLink {
 
     public static function signature():String {
         return state + "|" + partnerName + "|" + invites.length + "|" + friends(true).length + "|" + note
-            + "|" + PeerTraining.currentMap() + "|" + (OnlineTraining.teamDamage ? "1" : "0")
+            + "|" + PeerTraining.currentMap() + "|" + (TrainingSync.displayTeamDamage() ? "1" : "0")
             + "|" + P2PSession.ping + "|" + P2PSession.rollbackCount + "|" + P2PSession.desyncCount;
     }
 }

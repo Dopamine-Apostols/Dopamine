@@ -132,10 +132,10 @@ class OnlineTrainingPanel {
         }
 
         // 2v2 Team Damage toggle
-        var tdOn = OnlineTraining.teamDamage;
+        var tdOn = TrainingSync.displayTeamDamage();
         UiKit.text(box, "2v2 Team Damage (Host + Guest vs Dummy)", 16, y + 4, 13, UiKit.WHITE, UiKit.BOLD);
         makeBtn(box, tdOn ? "ON" : "OFF", PANEL_W - 86, y, 70, 26, tdOn ? BTN_ACCENT : BTN_COLOR, function() {
-            TrainingSync.setTeamDamage(!OnlineTraining.teamDamage);
+            TrainingSync.setTeamDamage(!TrainingSync.displayTeamDamage());
         });
         y += 38;
 

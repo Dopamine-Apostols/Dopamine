@@ -63,7 +63,7 @@ class TrainingMenu {
                 name: "Bot_BhDrift",
                 label: "Bot DI and Drift (Ctrl+F4)",
                 values: DummyDrift.NAMES,
-                get: function():Int return cast DummyDrift.mode,
+                get: function():Int return bh.platform.net.TrainingSync.displayDrift(),
                 set: function(i:Int):Void {
                     if (bh.platform.net.TrainingSync.usable) bh.platform.net.TrainingSync.setDrift(i);
                     else DummyDrift.mode = cast i;
@@ -75,7 +75,7 @@ class TrainingMenu {
                 name: "Bot_BhRecovery",
                 label: "Bot Recovery (Shift+F4)",
                 values: DummyRecovery.NAMES,
-                get: function():Int return cast DummyRecovery.mode,
+                get: function():Int return bh.platform.net.TrainingSync.displayRecovery(),
                 set: function(i:Int):Void {
                     if (bh.platform.net.TrainingSync.usable) bh.platform.net.TrainingSync.setRecovery(i);
                     else DummyRecovery.mode = cast i;
@@ -96,7 +96,7 @@ class TrainingMenu {
                 name: "Online_BhTeamDamage",
                 label: "2v2 Team Damage",
                 values: ["Off", "On"],
-                get: function():Int return OnlineTraining.teamDamage ? 1 : 0,
+                get: function():Int return bh.platform.net.TrainingSync.displayTeamDamage() ? 1 : 0,
                 set: function(i:Int):Void bh.platform.net.TrainingSync.setTeamDamage(i != 0),
                 index: 0,
                 enumValue: null

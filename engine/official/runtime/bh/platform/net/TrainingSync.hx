@@ -2,6 +2,7 @@ package bh.platform.net;
 
 import bh.platform.DummyDrift;
 import bh.platform.DummyRecovery;
+import bh.platform.Hooks;
 import bh.platform.OnlineTraining;
 import bh.platform.Platform;
 
@@ -68,9 +69,16 @@ class TrainingSync {
 
     public static var paused:Bool = false;
     public static var usable(get, never):Bool;
+    static var hooksAdded:Bool = false;
     static var applyingRemote:Bool = false;
+    static var previewingUi:Bool = false;
     static var swapHistory:Array<SwapRecord> = [];
     static var settingHistory:Array<SettingSnapshot> = [];
+    static var pendingMenuVal:haxe.ds.IntMap<Int> = new haxe.ds.IntMap();
+    static var pendingMenuCount:Int = 0;
+    static var pendingDrift:Null<Int> = null;
+    static var pendingRecovery:Null<Int> = null;
+    static var pendingTeamDamage:Null<Bool> = null;
 
     static function get_usable():Bool {
         return OnlineTraining.active && P2PSession.isActive() && P2PSession.ready;
@@ -83,13 +91,157 @@ class TrainingSync {
         P2PSession.onDesync = function(frame:Int, _lh:Int, _rh:Int):Void {
             DummyDrift.show("Online Training desync detected at frame " + frame, 3500);
         };
+        if (!hooksAdded) {
+            hooksAdded = true;
+            Hooks.trainingRowValue.add(onMenuRowValue);
+            Hooks.trainingRowState.add(onMenuRowState);
+        }
     }
 
     public static function reset():Void {
         paused = false;
         applyingRemote = false;
+        previewingUi = false;
         swapHistory = [];
         settingHistory = [];
+        pendingMenuVal = new haxe.ds.IntMap();
+        pendingMenuCount = 0;
+        pendingDrift = null;
+        pendingRecovery = null;
+        pendingTeamDamage = null;
+    }
+
+    static function setPendingMenuVal(idx:Int, val:Int):Void {
+        if (!pendingMenuVal.exists(idx)) pendingMenuCount++;
+        pendingMenuVal.set(idx, val);
+    }
+
+    static function clearPendingMenuVal(idx:Int):Void {
+        if (pendingMenuVal.exists(idx)) {
+            pendingMenuVal.remove(idx);
+            pendingMenuCount--;
+            if (pendingMenuCount < 0) pendingMenuCount = 0;
+        }
+    }
+
+    static function readMenuField(m:Dynamic, idx:Int):Int {
+        return switch (idx) {
+            case 12: port.runtime.As3.toBool(m.var_2835) ? 1 : 0;
+            case 18: port.runtime.As3.toInt(m.var_1677);
+            case 19: port.runtime.As3.toInt(m.var_12994);
+            case 20: port.runtime.As3.toInt(m.var_1075);
+            case 21: port.runtime.As3.toInt(m.var_12755);
+            case 22: port.runtime.As3.toInt(m.var_10595);
+            case 24: port.runtime.As3.toBool(m.var_2832) ? 1 : 0;
+            case 25: port.runtime.As3.toBool(m.var_8125) ? 1 : 0;
+            case 26: port.runtime.As3.toBool(m.var_11913) ? 1 : 0;
+            default: 0;
+        };
+    }
+
+    static function writeMenuField(m:Dynamic, idx:Int, val:Int):Void {
+        switch (idx) {
+            case 12: m.var_2835 = val != 0;
+            case 18: m.var_1677 = port.runtime.As3.toUInt(val);
+            case 19: m.var_12994 = port.runtime.As3.toUInt(val);
+            case 20: m.var_1075 = port.runtime.As3.toUInt(val);
+            case 21: m.var_12755 = port.runtime.As3.toUInt(val);
+            case 22: m.var_10595 = port.runtime.As3.toUInt(val);
+            case 24: m.var_2832 = val != 0;
+            case 25: m.var_8125 = val != 0;
+            case 26: m.var_11913 = val != 0;
+            default:
+        }
+    }
+
+    static function menuArrayLen(idx:Int):Int {
+        return try {
+            switch (idx) {
+                case 18: port.runtime.As3.toInt(ScreenTrainingMenu.BOT_ATTACK_LABELS.length);
+                case 19: port.runtime.As3.toInt(ScreenTrainingMenu.var_3952.length);
+                case 20: port.runtime.As3.toInt(ScreenTrainingMenu.BOT_CPU_LABELS.length);
+                case 21: port.runtime.As3.toInt(ScreenTrainingMenu.BOT_JUMP_LABELS.length);
+                case 22: port.runtime.As3.toInt(ScreenTrainingMenu.BOT_DODGE_LABELS.length);
+                default: 2;
+            }
+        } catch (_:Dynamic) {
+            switch (idx) {
+                case 18: 12;
+                case 19: 16;
+                case 20: 11;
+                case 21: 5;
+                case 22: 8;
+                default: 2;
+            }
+        };
+    }
+
+    static function stepMenuValue(idx:Int, cur:Int, dir:Int):Int {
+        if (idx == 12 || idx == 24 || idx == 25 || idx == 26) {
+            return cur == 0 ? 1 : 0;
+        }
+        var len = menuArrayLen(idx);
+        if (len <= 0) return 0;
+        var next = (cur + dir) % len;
+        return next < 0 ? next + len : next;
+    }
+
+    // Displays pending queued values in ScreenTrainingMenu immediately while paused so the user
+    // sees toggles/choices update right away without mutating live simulation state before P + 1.
+    public static function onMenuRowValue(screen:Dynamic, rowObj:Dynamic):Bool {
+        if (previewingUi || pendingMenuCount == 0 || !usable || screen == null) return false;
+        var e:Dynamic = rowObj != null ? rowObj.var_5193 : null;
+        if (e == null) return false;
+        var idx = port.runtime.As3.toInt(e.index);
+        if (!pendingMenuVal.exists(idx)) return false;
+        previewingUi = true;
+        var saved = readMenuField(screen, idx);
+        writeMenuField(screen, idx, pendingMenuVal.get(idx));
+        try screen.UpdateValuesFromExternalSource(rowObj) catch (_:Dynamic) {}
+        writeMenuField(screen, idx, saved);
+        previewingUi = false;
+        return true;
+    }
+
+    // Updates enabled/disabled state of dependent rows (Bot_Constraint=19 depends on Bot_Difficulty=18;
+    // Bot_ResetMode=26 depends on Bot_HealthResetToggle=24 and Bot_PositionResetToggle=25) while paused.
+    public static function onMenuRowState(screen:Dynamic, rowObj:Dynamic):Bool {
+        if (previewingUi || pendingMenuCount == 0 || !usable || screen == null) return false;
+        var e:Dynamic = rowObj != null ? rowObj.var_5193 : null;
+        if (e == null) return false;
+        var idx = port.runtime.As3.toInt(e.index);
+        if (idx != 19 && idx != 26) return false;
+        if (idx == 19 && !pendingMenuVal.exists(18)) return false;
+        if (idx == 26 && !pendingMenuVal.exists(24) && !pendingMenuVal.exists(25)) return false;
+        previewingUi = true;
+        if (idx == 19) {
+            var s18 = readMenuField(screen, 18);
+            writeMenuField(screen, 18, pendingMenuVal.get(18));
+            try screen.method_7520(rowObj) catch (_:Dynamic) {}
+            writeMenuField(screen, 18, s18);
+        } else {
+            var s24 = readMenuField(screen, 24);
+            var s25 = readMenuField(screen, 25);
+            if (pendingMenuVal.exists(24)) writeMenuField(screen, 24, pendingMenuVal.get(24));
+            if (pendingMenuVal.exists(25)) writeMenuField(screen, 25, pendingMenuVal.get(25));
+            try screen.method_7520(rowObj) catch (_:Dynamic) {}
+            writeMenuField(screen, 24, s24);
+            writeMenuField(screen, 25, s25);
+        }
+        previewingUi = false;
+        return true;
+    }
+
+    public static function displayDrift():Int {
+        return (usable && pendingDrift != null) ? pendingDrift : cast DummyDrift.mode;
+    }
+
+    public static function displayRecovery():Int {
+        return (usable && pendingRecovery != null) ? pendingRecovery : cast DummyRecovery.mode;
+    }
+
+    public static function displayTeamDamage():Bool {
+        return (usable && pendingTeamDamage != null) ? pendingTeamDamage : OnlineTraining.teamDamage;
     }
 
     // Called from GameCore's per-frame simulation loop right before snapshots and entity ticks
@@ -284,7 +436,20 @@ class TrainingSync {
         }
         // Sync shared gameplay settings: item spawn (12), bot AI/reactions/reset (18..22, 24..26)
         if (idx == 12 || (idx >= 18 && idx <= 22) || (idx >= 24 && idx <= 26)) {
+            if (idx >= 18 && idx <= 22 && dir == 0) return true;
+            var cur = pendingMenuVal.exists(idx) ? pendingMenuVal.get(idx) : readMenuField(screen, idx);
+            var nextVal = stepMenuValue(idx, cur, dir);
+            setPendingMenuVal(idx, nextVal);
+            if (idx == 18) {
+                try {
+                    var diff = port.runtime.As3.toUInt(port.runtime.As3.index(ScreenTrainingMenu.BOT_ATTACK_LABELS, nextVal));
+                    if (diff < 2 || diff > 8) setPendingMenuVal(19, 0);
+                } catch (_:Dynamic) {}
+            }
             P2PSession.scheduleCommand(OnlineTraining.core(), CMD_SETTING, idx, dir, -1);
+            if (idx == 18 || idx == 24 || idx == 25) {
+                try screen.ForceUpdate() catch (_:Dynamic) {}
+            }
             return true;
         }
         return false;
@@ -392,6 +557,7 @@ class TrainingSync {
 
     public static function setTeamDamage(on:Bool):Void {
         if (usable) {
+            pendingTeamDamage = on;
             P2PSession.scheduleCommand(OnlineTraining.core(), CMD_TEAM_DAMAGE, on ? 1 : 0, 0, -1);
         } else {
             OnlineTraining.applyTeamFlags(OnlineTraining.core(), on);
@@ -400,12 +566,14 @@ class TrainingSync {
 
     public static function setDrift(mode:Int):Void {
         if (usable && !applyingRemote) {
+            pendingDrift = mode;
             P2PSession.scheduleCommand(OnlineTraining.core(), CMD_DRIFT, mode, 0, -1);
         }
     }
 
     public static function setRecovery(mode:Int):Void {
         if (usable && !applyingRemote) {
+            pendingRecovery = mode;
             P2PSession.scheduleCommand(OnlineTraining.core(), CMD_RECOVERY, mode, 0, -1);
         }
     }
@@ -499,7 +667,10 @@ class TrainingSync {
                     if (!isReplay) captureSettingSnapshot(execFrame, senderSlot, seq);
                     applyMenuSetting(c, arg1, arg2, isReplay);
                 case CMD_TEAM_DAMAGE:
-                    if (!isReplay) captureSettingSnapshot(execFrame, senderSlot, seq);
+                    if (!isReplay) {
+                        captureSettingSnapshot(execFrame, senderSlot, seq);
+                        pendingTeamDamage = null;
+                    }
                     var on = arg1 != 0;
                     OnlineTraining.applyTeamFlags(c, on);
                     if (!isReplay) {
@@ -507,11 +678,17 @@ class TrainingSync {
                         refreshMenu();
                     }
                 case CMD_DRIFT:
-                    if (!isReplay) captureSettingSnapshot(execFrame, senderSlot, seq);
+                    if (!isReplay) {
+                        captureSettingSnapshot(execFrame, senderSlot, seq);
+                        pendingDrift = null;
+                    }
                     DummyDrift.mode = cast arg1;
                     if (!isReplay) refreshMenu();
                 case CMD_RECOVERY:
-                    if (!isReplay) captureSettingSnapshot(execFrame, senderSlot, seq);
+                    if (!isReplay) {
+                        captureSettingSnapshot(execFrame, senderSlot, seq);
+                        pendingRecovery = null;
+                    }
                     DummyRecovery.mode = cast arg1;
                     if (!isReplay) refreshMenu();
                 case CMD_PLAYER_EQUIP:
@@ -538,6 +715,11 @@ class TrainingSync {
             try m.method_599(hit.row) catch (_:Dynamic) {}
         } else {
             try m.method_2960(hit.row, arg2) catch (_:Dynamic) {}
+        }
+
+        if (!isReplay) {
+            clearPendingMenuVal(idx);
+            if (idx == 18) clearPendingMenuVal(19);
         }
 
         if (!isReplay && hit.real && port.runtime.As3.toBool(m.isActive)) {
