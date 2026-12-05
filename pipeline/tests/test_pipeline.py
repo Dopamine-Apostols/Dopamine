@@ -352,8 +352,10 @@ class TestFlatpakSteamGuard(unittest.TestCase):
         policy = linux_platform.flatpak_steam_policy
         cases = [
             # (flatpak_lib, running, isolated, mode, expected)
-            (False, True, True, "official", "proceed"),   # native steamclient.so: never touched
+            (False, False, False, "official", "proceed"),  # native Steam only
             (False, False, False, "p2p", "proceed"),
+            (False, True, True, "official", "offline"),   # leftover Flatpak Steam still grabs the IPC
+            (False, True, True, "p2p", "abort"),
             (True, True, True, "official", "offline"),    # certain crash: still playable offline
             (True, True, True, "p2p", "abort"),           # p2p without Steam is pointless
             (True, False, False, "official", "warn"),     # no crash, but no Steam either
@@ -380,14 +382,22 @@ class TestFlatpakSteamGuard(unittest.TestCase):
 
     def test_warning_explains_that_flatpak_steam_is_not_running(self) -> None:
         env, err = self._run_extras("official", self._probe(running=False, isolated=False))
-        self.assertIn("Flatpak Steam is not running", err)
+        self.assertIn("which is not running", err)
         self.assertEqual(env.get("SteamAppId"), "291550")
         self.assertEqual(env.get("DOPAMINE_ONLINE_MODE"), "official")
 
     def test_native_steam_launch_is_silent(self) -> None:
-        env, err = self._run_extras("official", self._probe(flatpak_lib=False))
+        env, err = self._run_extras("official", self._probe(flatpak_lib=False, running=False, isolated=False))
         self.assertEqual(err, "")
         self.assertEqual(env.get("SteamAppId"), "291550")
+
+    def test_leftover_flatpak_steam_is_caught_even_with_native_steamclient(self) -> None:
+        # Regression: Flatpak Steam uninstalled but its instance still running next to native Steam.
+        # The native steamclient.so connected to the Flatpak client and crashed at 4 s.
+        env, err = self._run_extras("official", self._probe(flatpak_lib=False, running=True, isolated=True))
+        self.assertIn("flatpak kill com.valvesoftware.Steam", err)
+        self.assertEqual(env.get("DOPAMINE_ONLINE_MODE"), "offline")
+        self.assertNotIn("SteamAppId", env)
 
     def test_proceed_keeps_online_launch(self) -> None:
         env, err, policy = self._launch_env("proceed", mode="p2p")

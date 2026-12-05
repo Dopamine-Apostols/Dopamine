@@ -284,30 +284,39 @@ def flatpak_steam_policy(probe: SteamClientProbe, mode: str) -> FlatpakSteamActi
       "offline"  print the explanation, then launch in offline mode instead
       "abort"    print the explanation and refuse to launch (exit code 2)
 
-    The known crash needs `probe.lib_is_flatpak and probe.flatpak_pid_isolated`.
+    The known crash needs `probe.flatpak_pid_isolated`, whichever steamclient.so is loaded.
     """
-    if not probe.lib_is_flatpak:
-        return "proceed"
     if probe.flatpak_pid_isolated:
-        # Certain crash. Official play still works offline (and the game shows it is offline);
-        # p2p only exists to reach friends through Steam, so a silent offline launch would mislead.
+        # Certain crash, even with a native steamclient.so: Steam's IPC goes through shared memory
+        # that Flatpak shares with the host (share=ipc), so a live Flatpak Steam can take the
+        # connection (seen with a leftover instance next to native Steam).
+        # Official play still works offline (and the game shows it is offline); p2p only exists to
+        # reach friends through Steam, so a silent offline launch would mislead.
         return "abort" if mode == "p2p" else "offline"
-    if not probe.flatpak_steam_running:
+    if probe.lib_is_flatpak and not probe.flatpak_steam_running:
         # No crash: the connection just fails. Say why, since starting Flatpak Steam won't fix it.
         return "warn"
-    return "proceed"  # Same PID namespace as Steam (launched from Steam itself): this works.
+    return "proceed"  # Native Steam, or same PID namespace as Flatpak Steam (launched from Steam).
 
 
 def _flatpak_steam_message(probe: SteamClientProbe) -> str:
     lib = probe.lib or "steamclient.so"
-    lines = [
-        f"Steam is the Flatpak build ({lib}).",
-        "It runs in its own PID namespace and cannot see this game's process: once connected, it drops",
-        "the connection and steamclient.so aborts the game about 7 s after launch.",
-    ]
-    if not probe.flatpak_steam_running:
-        lines.append("Flatpak Steam is not running, so this launch has no Steam connection at all.")
-    lines.append("Fix: install the native Steam package and log in there, or pick offline mode.")
+    if probe.flatpak_steam_running:
+        lines = [
+            f"A Flatpak Steam client ({FLATPAK_STEAM_APP_ID}) is running in its own PID namespace.",
+            "The game's steamclient.so can connect to it even when native Steam runs too.",
+            "That client cannot see the game's process: it drops the connection, and steamclient.so",
+            "aborts the game about 7 s after launch.",
+            f"Fix: quit it ('flatpak kill {FLATPAK_STEAM_APP_ID}', or log out of your session)",
+            "and use native Steam, or pick offline mode.",
+        ]
+    else:
+        lines = [
+            f"steamclient.so comes from Flatpak Steam ({lib}), which is not running: this launch has",
+            "no Steam connection. Starting Flatpak Steam would not help: it runs in its own PID namespace",
+            "and steamclient.so would abort the game about 7 s after launch.",
+            "Fix: install the native Steam package and log in there, or pick offline mode.",
+        ]
     return "\n".join(f"steam guard: {line}" for line in lines)
 
 
