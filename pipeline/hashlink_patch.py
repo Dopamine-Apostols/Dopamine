@@ -15,6 +15,7 @@ with clang -O3 on macOS (arm64/x86_64) & Linux, or MSVC /O2 on Windows.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import platform
 import shlex
@@ -381,6 +382,20 @@ def _sdl2_cflags() -> list[str]:
     return platforms.current().sdl2_cflags()
 
 
+def _cc_supports_flag(cc: str, flag: str) -> bool:
+    try:
+        res = subprocess.run(
+            [cc, "-x", "c", flag, "-fsyntax-only", "-"],
+            input="int _dopamine_flag_probe;\n",
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        return res.returncode == 0
+    except OSError:
+        return False
+
+
 def build_native_hl_static(src_orig: Path, out_dir: Path, arch: str | None = None) -> dict[str, Path]:
     """Patch HashLink 1.15 and compile static libhl.a + libhl_libs.a for HL/C native AOT linking."""
     from pipeline import platforms
@@ -390,8 +405,16 @@ def build_native_hl_static(src_orig: Path, out_dir: Path, arch: str | None = Non
     obj_dir = out_dir / "obj"
     libhl_a = out_dir / "libhl.a"
     libs_a = out_dir / "libhl_libs.a"
+    patch_stamp = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    stamp_file = out_dir / ".patch-stamp"
 
-    if libhl_a.exists() and libs_a.exists() and staged.exists():
+    if (
+        libhl_a.exists()
+        and libs_a.exists()
+        and (staged / "src" / "hl.h").is_file()
+        and stamp_file.is_file()
+        and stamp_file.read_text(encoding="utf-8").strip() == patch_stamp
+    ):
         return {"src": staged, "libhl": libhl_a, "libs": libs_a}
 
     patch_hashlink_tree(src_orig, staged)
@@ -504,6 +527,9 @@ def build_native_hl_static(src_orig: Path, out_dir: Path, arch: str | None = Non
         '-DMBEDTLS_USER_CONFIG_FILE="mbedtls_user_config.h"',
         "-w",
     ]
+    # GCC 15+ leaves union padding/remaining members uninitialized on `{ 0, { 0 } }` (breaking Mbed TLS 3.6.1 PSA_*_OPERATION_INIT).
+    if _cc_supports_flag(cc, "-fzero-init-padding-bits=all"):
+        ssl_extra.append("-fzero-init-padding-bits=all")
     for s in ssl_sources:
         add_job("libs", s, ssl_extra)
 
@@ -543,6 +569,7 @@ def build_native_hl_static(src_orig: Path, out_dir: Path, arch: str | None = Non
             archive.unlink()
         subprocess.run([ar, "rcs", str(archive)] + [str(o) for o in objs], check=True)
 
+    stamp_file.write_text(patch_stamp + "\n", encoding="utf-8")
     print(f"Built {libhl_a} and {libs_a}", flush=True)
     return {"src": staged, "libhl": libhl_a, "libs": libs_a}
 

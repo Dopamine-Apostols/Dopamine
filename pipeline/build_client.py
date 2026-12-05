@@ -139,8 +139,7 @@ def ensure_hashlink_libs() -> tuple[Path, Path, Path]:
     libhl = out / "libhl.a"
     libhl_libs = out / "libhl_libs.a"
     patched = out / "hl-src-patched"
-    if not (libhl.exists() and libhl_libs.exists() and (patched / "src" / "hl.h").exists()):
-        hashlink_patch.build_native_hl_static(hl_src, out)
+    hashlink_patch.build_native_hl_static(hl_src, out)
     return patched, libhl, libhl_libs
 
 

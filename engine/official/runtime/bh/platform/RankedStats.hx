@@ -18,7 +18,7 @@ import flash.net.URLRequestHeader;
 class RankedStats {
     static inline var API = "https://api.brawlhalla.com";
     static inline var BANNER_DIR = "images/UI/RankedBanner";
-    static inline var RETRY_MS:Int = 1500;
+    static inline var RETRY_MS:Int = 1000;
     static inline var CACHE_MS:Int = 90000;
     static inline var CACHE_MAX:Int = 256;
 
@@ -235,13 +235,27 @@ class RankedStats {
         var info:Dynamic = null;
         try {
             if (line.userId > 0 && line.teammateId > 0) {
-                info = core.method_4607(line.userId, line.teammateId);
+                info = core.method_4607(line.userId, line.teammateId, 0);
+                if (info == null && core.mBestThreeTeams != null) {
+                    var best:Dynamic = core.mBestThreeTeams;
+                    var count = port.runtime.As3.toInt(best.length);
+                    for (i in 0...count) {
+                        var entry:Dynamic = port.runtime.As3.index(best, i);
+                        if (entry == null) continue;
+                        var u1 = port.runtime.As3.toInt(entry.userID);
+                        var u2 = port.runtime.As3.toInt(entry.userIDTwo);
+                        if ((u1 == line.userId && u2 == line.teammateId) || (u1 == line.teammateId && u2 == line.userId)) {
+                            info = entry;
+                            break;
+                        }
+                    }
+                }
             }
         } catch (_:Dynamic) {}
         if (info != null) {
             applyRatingInfo(line, info);
         }
-        if (line.peak >= 0 && line.peak < line.elo) line.peak = line.elo;
+        if (line.elo > 0 && line.peak < line.elo) line.peak = line.elo;
         return line;
     }
 
@@ -249,7 +263,8 @@ class RankedStats {
         line.games = port.runtime.As3.toInt(info.games);
         var wins = parseIntLabel(Std.string(info), "Wins:");
         if (wins >= 0) line.wins = wins;
-        line.peak = port.runtime.As3.toInt(info.bestRating);
+        var peak = port.runtime.As3.toInt(info.bestRating);
+        if (peak > 0) line.peak = peak;
         line.rank = port.runtime.As3.toInt(info.rank);
         var star = port.runtime.As3.toInt(info.starRating);
         if (star > 0) line.star = star;
@@ -368,21 +383,26 @@ class RankedStats {
 
     /** Fills what `line` is missing from the keyless Brawlhalla v1 API, then calls `done` (on the main thread). */
     public static function fetch(line:RankedLine, done:Void->Void, retried:Bool = false):Void {
-        var queryId = line.userId > 0 ? line.userId : (line.isTeam ? line.teammateId : 0);
+        var retriesLeft = retried ? 0 : 2;
+        if (line.isTeam) {
+            fetchTeam(line, done, retriesLeft);
+        } else {
+            fetchPlayer(line, done, retriesLeft);
+        }
+    }
+
+    static function fetchPlayer(line:RankedLine, done:Void->Void, retriesLeft:Int):Void {
+        var queryId = line.userId;
         if (queryId <= 0) return;
         var now = port.runtime.As3.getTimer();
-        var cached = line.isTeam
-            ? (teamCacheGet(queryId, now) != null ? teamCacheGet(queryId, now) : (line.teammateId > 0 ? teamCacheGet(line.teammateId, now) : null))
-            : cacheGet(queryId, now);
+        var cached = cacheGet(queryId, now);
         if (cached != null) {
-            if (line.isTeam) applyTeam(line, cached) else apply(line, cached);
+            apply(line, cached);
             line.status = "";
             notify(done);
             return;
         }
-        var url = line.isTeam
-            ? API + "/v1/player/teams?brawlhalla_id=" + queryId
-            : API + "/v1/player/stats?brawlhalla_id=" + queryId + "&mode=ranked_1v1";
+        var url = API + "/v1/player/stats?brawlhalla_id=" + queryId + "&mode=ranked_1v1";
         var request = new URLRequest(url);
         request.requestHeaders = [new URLRequestHeader("Accept", "application/json"), new URLRequestHeader("User-Agent", "DopamineBH")];
         var loader = new URLLoader();
@@ -397,13 +417,8 @@ class RankedStats {
             try {
                 var parsed:Dynamic = haxe.Json.parse(Std.string(loader.data));
                 var ts = port.runtime.As3.getTimer();
-                if (line.isTeam) {
-                    teamCachePut(queryId, parsed, ts);
-                    applyTeam(line, parsed);
-                } else {
-                    cachePut(queryId, parsed, ts);
-                    apply(line, parsed);
-                }
+                cachePut(queryId, parsed, ts);
+                apply(line, parsed);
                 line.status = "";
             } catch (e:Dynamic) {
                 line.status = "failed";
@@ -411,20 +426,22 @@ class RankedStats {
             }
             notify(done);
         });
-        loader.addEventListener("ioError", function(_:Dynamic):Void {
+        loader.addEventListener("ioError", function(e:Dynamic):Void {
             try {
-                // v1 occasionally answers transient 404 / 502 / 503 for existing players: ask once more.
-                if ((status == 404 || status == 502 || status == 503) && !retried) {
+                var errText = errorDetail(e);
+                // v1 occasionally answers transient 404 / 502 / 503 / 429 / 0 for existing players: retry up to twice.
+                if (retriesLeft > 0 && (status == 404 || status == 502 || status == 503 || status == 429 || status == 0)) {
                     haxe.Timer.delay(function():Void {
                         try {
-                            fetch(line, done, true);
+                            fetchPlayer(line, done, retriesLeft - 1);
                         } catch (_:Dynamic) {}
                     }, RETRY_MS);
                     return;
                 }
                 line.status = "failed";
                 Platform.log("ranked stats: Brawlhalla API answered HTTP " + status + " for player " + queryId
-                    + (status == 429 ? " (rate limited)" : ""));
+                    + (status == 429 ? " (rate limited)" : "")
+                    + (errText != "" ? " [" + errText + "]" : ""));
             } catch (_:Dynamic) {}
             notify(done);
         });
@@ -436,32 +453,155 @@ class RankedStats {
         }
     }
 
-    /** Matches `(line.userId, line.teammateId)` inside a `/v1/player/teams` reply; marks 0 games (default 750 Elo) for brand-new duos. */
-    public static function applyTeam(line:RankedLine, data:Dynamic):Void {
-        if (data == null || !Reflect.isObject(data)) return;
+    static function fetchTeam(line:RankedLine, done:Void->Void, retriesLeft:Int):Void {
+        var now = port.runtime.As3.getTimer();
+        var toQuery:Array<Int> = [];
+        var alreadyCachedCount = 0;
+        for (id in [line.userId, line.teammateId]) {
+            if (id <= 0 || toQuery.indexOf(id) >= 0) continue;
+            var cached = teamCacheGet(id, now);
+            if (cached != null) {
+                var entry = findTeamEntry(cached, line.userId, line.teammateId);
+                if (entry != null) {
+                    apply(line, entry);
+                    line.status = "";
+                    notify(done);
+                    return;
+                }
+                alreadyCachedCount++;
+            } else {
+                toQuery.push(id);
+            }
+        }
+        if (toQuery.length == 0) {
+            if (alreadyCachedCount > 0) {
+                markNewTeam(line);
+                line.status = "";
+                notify(done);
+            }
+            return;
+        }
+        line.status = "loading";
+        var any200 = alreadyCachedCount > 0;
+        var index = 0;
+        var lastStatus = 0;
+        var lastError = "";
+
+        function next():Void {
+            if (index >= toQuery.length) {
+                if (any200) {
+                    markNewTeam(line);
+                    line.status = "";
+                    notify(done);
+                } else if (retriesLeft > 0 && (lastStatus == 404 || lastStatus == 502 || lastStatus == 503 || lastStatus == 429 || lastStatus == 0)) {
+                    haxe.Timer.delay(function():Void {
+                        try {
+                            fetchTeam(line, done, retriesLeft - 1);
+                        } catch (_:Dynamic) {}
+                    }, RETRY_MS);
+                } else {
+                    line.status = "failed";
+                    Platform.log("ranked stats: Brawlhalla API failed for team " + line.userId + "+" + line.teammateId
+                        + " (last HTTP " + lastStatus + (lastError != "" ? ", " + lastError : "") + ")");
+                    notify(done);
+                }
+                return;
+            }
+            var queryId = toQuery[index++];
+            var url = API + "/v1/player/teams?brawlhalla_id=" + queryId;
+            var request = new URLRequest(url);
+            request.requestHeaders = [new URLRequestHeader("Accept", "application/json"), new URLRequestHeader("User-Agent", "DopamineBH")];
+            var loader = new URLLoader();
+            var status = 0;
+            loader.addEventListener("httpStatus", function(e:Dynamic):Void {
+                try {
+                    status = port.runtime.As3.toInt(e.status);
+                } catch (_:Dynamic) {}
+            });
+            loader.addEventListener("complete", function(_:Dynamic):Void {
+                try {
+                    var parsed:Dynamic = haxe.Json.parse(Std.string(loader.data));
+                    var ts = port.runtime.As3.getTimer();
+                    teamCachePut(queryId, parsed, ts);
+                    var entry = findTeamEntry(parsed, line.userId, line.teammateId);
+                    if (entry != null) {
+                        apply(line, entry);
+                        line.status = "";
+                        notify(done);
+                        return;
+                    }
+                    any200 = true;
+                } catch (e:Dynamic) {
+                    Platform.log("ranked stats: unreadable API reply for player " + queryId);
+                }
+                next();
+            });
+            loader.addEventListener("ioError", function(e:Dynamic):Void {
+                lastStatus = status;
+                lastError = errorDetail(e);
+                next();
+            });
+            try {
+                loader.load(request);
+            } catch (e:Dynamic) {
+                lastStatus = 0;
+                lastError = Std.string(e);
+                Platform.log("ranked stats: request not sent: " + Std.string(e));
+                next();
+            }
+        }
+
+        next();
+    }
+
+    static function errorDetail(e:Dynamic):String {
+        if (e == null) return "";
+        try {
+            var text:Dynamic = Reflect.field(e, "text");
+            if (text != null) return StringTools.trim(Std.string(text));
+        } catch (_:Dynamic) {}
+        return "";
+    }
+
+    public static function findTeamEntry(data:Dynamic, a:Int, b:Int):Null<Dynamic> {
+        if (data == null || !Reflect.isObject(data)) return null;
         var container:Dynamic = Reflect.field(data, "teams");
         var raw:Dynamic = container != null && Reflect.isObject(container)
             ? Reflect.field(container, "ranked_2v2")
             : Reflect.field(data, "ranked_2v2");
-        if (!Std.isOfType(raw, Array)) return;
+        if (!Std.isOfType(raw, Array)) return null;
         var list:Array<Dynamic> = cast raw;
-        var a = line.userId;
-        var b = line.teammateId;
         for (entry in list) {
             if (entry == null || !Reflect.isObject(entry)) continue;
             var id1 = field(entry, "brawlhalla_id_one");
             var id2 = field(entry, "brawlhalla_id_two");
             if ((id1 == a && id2 == b) || (id1 == b && id2 == a)) {
-                apply(line, entry);
-                return;
+                return entry;
             }
         }
-        // Pair not listed yet: first match together this season.
+        return null;
+    }
+
+    public static function markNewTeam(line:RankedLine):Void {
         if (line.games < 0) line.games = 0;
         if (line.wins < 0) line.wins = 0;
         if (line.rank < 0) line.rank = 0;
         if (line.elo <= 0) line.elo = 750;
         if (line.peak < 0) line.peak = line.elo;
+    }
+
+    /** Matches `(line.userId, line.teammateId)` inside a `/v1/player/teams` reply; marks 0 games (default 750 Elo) for brand-new duos. */
+    public static function applyTeam(line:RankedLine, data:Dynamic):Bool {
+        if (data == null || !Reflect.isObject(data)) return false;
+        var entry = findTeamEntry(data, line.userId, line.teammateId);
+        if (entry != null) {
+            apply(line, entry);
+            return true;
+        }
+        if (Reflect.hasField(data, "teams") || Reflect.hasField(data, "ranked_2v2")) {
+            markNewTeam(line);
+        }
+        return false;
     }
 
     static function notify(done:Void->Void):Void {
@@ -478,7 +618,7 @@ class RankedStats {
         if (line.wins < 0 && wins >= 0) line.wins = wins;
         if (line.peak < 0 && peak > 0) line.peak = peak;
         if (line.elo <= 0 && rating > 0) line.elo = rating;
-        if (line.peak >= 0 && line.peak < line.elo) line.peak = line.elo;
+        if (line.elo > 0 && line.peak < line.elo) line.peak = line.elo;
         if (line.rank <= 0) {
             var rank = extractRank(data);
             if (rank >= 0) line.rank = rank;
@@ -486,7 +626,7 @@ class RankedStats {
         if (line.star < 0) {
             var tier:Dynamic = Reflect.field(data, "tier");
             var star = tier != null ? starFromTierName(Std.string(tier)) : -1;
-            if (star >= 0) line.star = star;
+            if (star > 0) line.star = star;
         }
         if (line.legendId > 0 && line.legendGames < 0) {
             applyLegend(line, Reflect.field(data, "legends"));
