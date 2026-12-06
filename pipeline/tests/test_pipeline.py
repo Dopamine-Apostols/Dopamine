@@ -3456,5 +3456,233 @@ class TestCrossoverMain {
             self.assertEqual(res.returncode, 0, f"CrossoverToggle Haxe test failed:\n{res.stdout}\n{res.stderr}")
 
 
+class TestGameReview(unittest.TestCase):
+    def test_no_ffdec_ids_and_platform_wired(self):
+        import nc_layer
+        for rel, old, new in nc_layer.GAME_PATCHES:
+            if "GameReview" in new:
+                self.assertNotIn("var_", old, f"FFDec var_ in GameReview anchor for {rel}")
+                self.assertNotIn("method_", old, f"FFDec method_ in GameReview anchor for {rel}")
+                self.assertNotIn("var_", new, f"FFDec var_ in GameReview replacement for {rel}")
+                self.assertNotIn("method_", new, f"FFDec method_ in GameReview replacement for {rel}")
+        platform = (ROOT / "engine" / "official" / "runtime" / "bh" / "platform" / "Platform.hx").read_text(encoding="utf-8")
+        self.assertIn("GameReview.init", platform)
+        for fname in ("GameReviewData.hx", "GameReviewRecorder.hx", "GameReviewPanel.hx", "GameReview.hx"):
+            text = (ROOT / "engine" / "official" / "runtime" / "bh" / "platform" / fname).read_text(encoding="utf-8")
+            self.assertNotIn("var_", text, f"FFDec var_ leaked into {fname}")
+            self.assertNotIn("method_", text, f"FFDec method_ leaked into {fname}")
+
+    def test_game_review_fold_store_and_naming_haxe_interp(self):
+        haxe_bin = next((p for p in (
+            ROOT / ".tools" / "haxe" / "haxe",
+            ROOT / ".tools" / "haxe" / "haxe.exe",
+        ) if p.exists()), None)
+        if haxe_bin is None:
+            self.skipTest("haxe binary not found in .tools/haxe")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            store_dir = d / "store"
+            stubs = {
+                "port/runtime/services/Launch.hx": "package port.runtime.services; class Launch { public static function storageDirectory():String return \"\"; }",
+                "TestGameReviewMain.hx": f"""
+import bh.platform.GameReviewData;
+import bh.platform.GameReviewRecorder;
+
+class TestGameReviewMain {{
+    static function assertEq(actual:Dynamic, expected:Dynamic, label:String):Void {{
+        if (actual != expected) throw label + ": expected " + expected + ", got " + actual;
+    }}
+
+    static function main():Void {{
+        // 1. Dodge direction 3x3 grid + opposing-bit cancellation
+        assertEq(GameReviewData.dodgeDirectionIndex(1 | 4), 0, "UL = 0");
+        assertEq(GameReviewData.dodgeDirectionIndex(1), 1, "U = 1");
+        assertEq(GameReviewData.dodgeDirectionIndex(1 | 8), 2, "UR = 2");
+        assertEq(GameReviewData.dodgeDirectionIndex(4), 3, "L = 3");
+        assertEq(GameReviewData.dodgeDirectionIndex(0), 4, "Spot = 4");
+        assertEq(GameReviewData.dodgeDirectionIndex(8), 5, "R = 5");
+        assertEq(GameReviewData.dodgeDirectionIndex(2 | 4), 6, "DL = 6");
+        assertEq(GameReviewData.dodgeDirectionIndex(2), 7, "D = 7");
+        assertEq(GameReviewData.dodgeDirectionIndex(2 | 8), 8, "DR = 8");
+        assertEq(GameReviewData.dodgeDirectionIndex(1 | 2 | 4 | 8), 4, "opposing bits cancel to Spot = 4");
+
+        // 2. Attack label resolution
+        var l1 = GameReviewRecorder.resolveLabel("HammerNair", "Hammer", 4, false, true);
+        assertEq(l1.name, "Hammer Neutral Air", "slot 4 Hammer -> Hammer Neutral Air");
+        assertEq(l1.weaponKey, "Hammer", "weaponKey Hammer");
+        var l2 = GameReviewRecorder.resolveLabel("", "RocketLance", 0, true, false);
+        assertEq(l2.name, "Rocket Lance Throw", "throw RocketLance -> Rocket Lance Throw");
+        assertEq(l2.weaponKey, "RocketLance", "weaponKey RocketLance");
+        var l3 = GameReviewRecorder.resolveLabel("KatarSlight", "", 0, false, false);
+        assertEq(l3.name, "Katar Side Light", "heuristic KatarSlight");
+        assertEq(l3.weaponKey, "Katar", "heuristic weaponKey Katar");
+        var l4 = GameReviewRecorder.resolveLabel("UnarmedNlight", "Unarmed", 1, false, false);
+        assertEq(l4.name, "Unarmed Neutral Light", "unarmed label");
+        assertEq(l4.weaponKey, "", "unarmed has empty weaponKey");
+
+        // 3. Full 1v1 timeline with multi-hit, true combo, string, counter-hit break, clash, KO, and rollback
+        var fold = new GameReviewFold();
+        var s1 = fold.slotFor(1);
+        var s2 = fold.slotFor(2);
+        assertEq(s1, 0, "slot 1");
+        assertEq(s2, 1, "slot 2");
+
+        var roster:Array<GameReviewRosterEntry> = [
+            {{entId: 1, userId: 101, name: "Scarlet", team: 0, isLocal: true, legendId: 9, legendName: "Scarlet", portrait: "Scarlet", portraitFile: ""}},
+            {{entId: 2, userId: 202, name: "Ember", team: 0, isLocal: false, legendId: 22, legendName: "Ember", portrait: "Ember", portraitFile: ""}}
+        ];
+
+        // 4 ticks: p1 airborne on 2, wall on 1; p2 airborne on 1, wall on 0
+        fold.recordTick(1000, 3, 1, 1);
+        fold.recordTick(1016, 3, 3, 0);
+        fold.recordTick(1032, 3, 0, 0);
+        fold.recordTick(1048, 3, 0, 0);
+
+        fold.recordDodge(1016, 1, 4, true); // p1 air left dodge
+        fold.recordDodge(1032, 2, 0, false); // p2 ground spot dodge
+        fold.recordDash(1032, 2);
+        fold.recordJump(1032, 1);
+        fold.recordClash(1048, 1, 2);
+        fold.recordClash(1048, 2, 1); // duplicate reverse-pair in same tick must be deduplicated
+
+        // Multi-hit move (seq 1) should count as 1 hit with summed damage
+        fold.recordPowerUse(1064, 1, "Hammer_Neutral Air", "Hammer Neutral Air", "Hammer", 1);
+        fold.recordHit(1080, 1, 2, 10.0, false, "Hammer_Neutral Air", "Hammer Neutral Air", "Hammer", 1, false);
+        fold.recordHit(1096, 1, 2, 12.0, true, "Hammer_Neutral Air", "Hammer Neutral Air", "Hammer", 1, false);
+
+        // Follow-up true combo (seq 2 while stunned) -> true combo 2 hits, 38 dmg (10+12+16)
+        fold.recordPowerUse(1150, 1, "Hammer_Side Air", "Hammer Side Air", "Hammer", 2);
+        fold.recordHit(1166, 1, 2, 16.0, true, "Hammer_Side Air", "Hammer Side Air", "Hammer", 2, false);
+
+        // Delayed follow-up within 1500ms while not stunned -> extends string to 3 hits, 58 dmg
+        fold.recordPowerUse(1600, 1, "Hammer_Down Heavy", "Hammer Down Heavy", "Hammer", 3);
+        fold.recordHit(1616, 1, 2, 20.0, false, "Hammer_Down Heavy", "Hammer Down Heavy", "Hammer", 3, false);
+
+        // Rollback test: record bogus event at tick 2000 then roll back to 1700
+        fold.recordDash(2000, 1);
+        fold.recordHit(2016, 2, 1, 99.0, false, "Katar_Side Light", "Katar Side Light", "Katar", 99, false);
+        fold.recordTick(2016, 3, 3, 3);
+        fold.rollback(1700);
+
+        // Victim KOs after Hammer Down Heavy
+        fold.recordKill(1800, 2, 1);
+        // Self-KO for p1
+        fold.recordKill(2200, 1, 0);
+
+        var m = fold.build("STOCK", "Brawlhaven", false, roster, 1000);
+        assertEq(m.durationMs, 1200, "duration 2200 - 1000 = 1200ms");
+        assertEq(m.players.length, 2, "2 players");
+
+        var p1 = m.players[0];
+        var p2 = m.players[1];
+        assertEq(p1.damageDealt, 58, "p1 damage dealt");
+        assertEq(p2.damageTaken, 58, "p2 damage taken");
+        assertEq(p1.damageTaken, 0, "rolled back hit removed from p1 damageTaken");
+        assertEq(p1.kos, 1, "p1 kos");
+        assertEq(p2.falls, 1, "p2 falls");
+        assertEq(p2.selfKos, 0, "p2 selfKos");
+        assertEq(p1.falls, 1, "p1 falls");
+        assertEq(p1.selfKos, 1, "p1 selfKos");
+        assertEq(p1.dodges, 1, "p1 dodges");
+        assertEq(p1.airDodges, 1, "p1 airDodges");
+        assertEq(p1.dodgeGrid[3], 1, "p1 left dodge cell");
+        assertEq(p2.dodgeGrid[4], 1, "p2 spot dodge cell");
+        assertEq(p2.dashes, 1, "p2 dashes (bogus p1 dash rolled back)");
+        assertEq(p1.dashes, 0, "p1 dashes rolled back");
+        assertEq(p1.jumps, 1, "p1 jumps");
+        assertEq(p1.airPct, 50, "p1 2/4 air = 50%");
+        assertEq(p1.wallPct, 25, "p1 1/4 wall = 25%");
+        assertEq(p1.clashes, 1, "p1 clash");
+        assertEq(p2.clashes, 1, "p2 clash");
+        assertEq(p1.trueCombos, 1, "p1 1 true combo");
+        assertEq(p1.bestComboHits, 2, "p1 best true combo 2 hits");
+        assertEq(p1.bestComboDamage, 38, "p1 best true combo 38 dmg");
+        assertEq(p1.strings, 1, "p1 1 string");
+        assertEq(p1.bestStringHits, 3, "p1 best string 3 hits");
+        assertEq(p1.bestStringDamage, 58, "p1 best string 58 dmg");
+
+        // KO attribution on p2's last killer attack (Hammer Down Heavy)
+        var foundDHeavy = false;
+        for (a in p1.attacks) {{
+            if (a.key == "Hammer_Down Heavy") {{
+                foundDHeavy = true;
+                assertEq(a.kos, 1, "Hammer Down Heavy credited with 1 KO");
+                assertEq(a.hits, 1, "Hammer Down Heavy 1 hit");
+                assertEq(a.damage, 20, "Hammer Down Heavy 20 dmg");
+            }}
+            if (a.key == "Hammer_Neutral Air") {{
+                assertEq(a.hits, 1, "multi-hit Nair deduplicated to 1 hit");
+                assertEq(a.damage, 22, "multi-hit Nair summed to 22 dmg");
+            }}
+        }}
+        assertEq(foundDHeavy, true, "found Hammer Down Heavy");
+
+        // Damage curve KO marker check on p2
+        var koMarker = false;
+        for (pt in p2.damageCurve) {{
+            if (pt.isKO && pt.damage == 58) koMarker = true;
+        }}
+        assertEq(koMarker, true, "p2 damage curve has KO marker at 58 dmg");
+
+        // 4. 4-player teams friendly-fire exclusion
+        var f4 = new GameReviewFold();
+        f4.slotFor(1); f4.slotFor(2); f4.slotFor(3); f4.slotFor(4);
+        var r4:Array<GameReviewRosterEntry> = [
+            {{entId: 1, userId: 1, name: "A", team: 1, isLocal: true, legendId: 1, legendName: "Bodvar", portrait: "", portraitFile: ""}},
+            {{entId: 2, userId: 2, name: "B", team: 1, isLocal: false, legendId: 2, legendName: "Cassidy", portrait: "", portraitFile: ""}},
+            {{entId: 3, userId: 3, name: "C", team: 2, isLocal: false, legendId: 3, legendName: "Orion", portrait: "", portraitFile: ""}},
+            {{entId: 4, userId: 4, name: "D", team: 2, isLocal: false, legendId: 4, legendName: "Lord Vraxx", portrait: "", portraitFile: ""}}
+        ];
+        f4.recordTick(100, 15, 0, 0);
+        // Teammate hit should not count as damageDealt for attacker or combo, but victim still takes damage
+        f4.recordHit(116, 1, 2, 15.0, false, "Sword_Side Light", "Sword Side Light", "Sword", 1, false);
+        f4.recordHit(132, 1, 3, 20.0, false, "Sword_Side Light", "Sword Side Light", "Sword", 2, false);
+        var m4 = f4.build("STOCK", "Mammoth Fortress", true, r4, 100);
+        assertEq(m4.players.length, 4, "4 players");
+        assertEq(m4.players[0].damageDealt, 20, "team friendly-fire excluded from attacker damageDealt");
+        assertEq(m4.players[1].damageTaken, 15, "teammate still records damageTaken");
+
+        // 5. JSON round-trip & GameReviewStore persistence
+        GameReviewStore.dirOverride = __JSON_DIR__;
+        GameReviewStore.clearCache();
+        var replayName = "[2026-12-06] Scarlet vs Ember (1).replay";
+        assertEq(GameReviewStore.has(replayName), false, "no sidecar yet");
+        var saved = GameReviewStore.save(replayName, m);
+        assertEq(saved, true, "sidecar saved");
+        GameReviewStore.clearCache();
+        assertEq(GameReviewStore.has(replayName), true, "sidecar exists after cache clear");
+        var loaded = GameReviewStore.load(replayName);
+        assertEq(loaded != null, true, "loaded non-null");
+        assertEq(loaded.players[0].damageDealt, 58, "loaded p1 damageDealt");
+        assertEq(loaded.players[0].bestStringHits, 3, "loaded p1 bestStringHits");
+        assertEq(loaded.players[0].dodgeGrid[3], 1, "loaded p1 dodgeGrid");
+        assertEq(loaded.players[1].damageCurve.length, m.players[1].damageCurve.length, "loaded curve length");
+    }}
+}}
+""",
+            }
+            stubs["TestGameReviewMain.hx"] = stubs["TestGameReviewMain.hx"].replace(
+                "__JSON_DIR__", __import__("json").dumps(str(store_dir))
+            )
+            for rel, code in stubs.items():
+                p = d / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(code, encoding="utf-8")
+            res = subprocess.run(
+                [
+                    str(haxe_bin),
+                    "-cp", str(ROOT / "engine" / "official" / "runtime"),
+                    "-cp", str(d),
+                    "--main", "TestGameReviewMain",
+                    "--interp",
+                ],
+                capture_output=True,
+                text=True,
+                env={**__import__("os").environ, "HAXE_STD_PATH": str(haxe_bin.parent / "std")},
+            )
+            self.assertEqual(res.returncode, 0, f"GameReview Haxe test failed:\n{res.stdout}\n{res.stderr}")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -389,6 +389,115 @@ GAME_PATCHES = [
      "         }\n"
      "         return param1;\n"
      "      }\n"),
+    # Game Review: live match recording, rollback sync, replay sidecar save, and scoreboard/replays buttons
+    ("GameCore.hx",
+     "            mCombatManager.ClearHitQueue();\n",
+     "            mCombatManager.ClearHitQueue();\n"
+     "            bh.platform.GameReviewRecorder.onRollback(this,_loc7_);\n"),
+    ("GameCore.hx",
+     "            _loc17_ = port.runtime.As3.toUInt(port.runtime.As3.numeric('+', _loc17_, 16));\n",
+     "            _loc17_ = port.runtime.As3.toUInt(port.runtime.As3.numeric('+', _loc17_, 16));\n"
+     "            bh.platform.GameReviewRecorder.onSimTick(this,_loc17_);\n"),
+    ("Entity.hx",
+     "         mDodgeDuration = port.runtime.As3.toUInt(_loc16_.mDodgeID);\n",
+     "         mDodgeDuration = port.runtime.As3.toUInt(_loc16_.mDodgeID);\n"
+     "         bh.platform.GameReviewRecorder.onDodge(this,param1,param2);\n"),
+    ("Entity.hx",
+     "            mbCosmetic_WasHitThisFrame = true;\n",
+     "            mbCosmetic_WasHitThisFrame = true;\n"
+     "            bh.platform.GameReviewRecorder.onDash(this,param1);\n"),
+    ("Entity.hx",
+     "         mLastTimeDroppedThrough = port.runtime.As3.toUInt(0);\n"
+     "         var _loc7_:Float = (param2) ? 0.86 : 1.0;\n",
+     "         mLastTimeDroppedThrough = port.runtime.As3.toUInt(0);\n"
+     "         bh.platform.GameReviewRecorder.onJump(this,param1);\n"
+     "         var _loc7_:Float = (param2) ? 0.86 : 1.0;\n"),
+    ("Entity.hx",
+     "         var _loc6_:Moment = cast(owner.mMomentManager.LogMoment_Kill(param1,_loc4_,this));\n",
+     "         bh.platform.GameReviewRecorder.onKill(this,_loc4_,param1);\n"
+     "         var _loc6_:Moment = cast(owner.mMomentManager.LogMoment_Kill(param1,_loc4_,this));\n"),
+    ("CombatManager.hx",
+     "         var _loc5_:Entity = (cast port.runtime.As3.imapGet(owner.mEntitiesHash, port.runtime.As3.toInt(param2.sourceEntID)) : Entity);\n"
+     "         var _loc6_:Entity = (cast port.runtime.As3.imapGet(owner.mEntitiesHash, port.runtime.As3.toInt(param3.sourceEntID)) : Entity);\n",
+     "         var _loc5_:Entity = (cast port.runtime.As3.imapGet(owner.mEntitiesHash, port.runtime.As3.toInt(param2.sourceEntID)) : Entity);\n"
+     "         var _loc6_:Entity = (cast port.runtime.As3.imapGet(owner.mEntitiesHash, port.runtime.As3.toInt(param3.sourceEntID)) : Entity);\n"
+     "         bh.platform.GameReviewRecorder.onClash(owner,param1,_loc5_,_loc6_);\n"),
+    ("CombatManager.hx",
+     "         if(param3.mCombatBroadcast.mEquippedItem != null)\n"
+     "         {\n"
+     "            param3.mCombatBroadcast.mEquippedItem.mDamageTakenWhileEquipped += param4;\n"
+     "         }\n"
+     "      }\n",
+     "         if(param3.mCombatBroadcast.mEquippedItem != null)\n"
+     "         {\n"
+     "            param3.mCombatBroadcast.mEquippedItem.mDamageTakenWhileEquipped += param4;\n"
+     "         }\n"
+     "         bh.platform.GameReviewRecorder.onDamage(param1,param2,param3,param4,param5,param7);\n"
+     "      }\n"),
+    ("CombatState.hx",
+     "            if(!port.runtime.As3.toBool(_loc7_.mbIsTaunt) && !port.runtime.As3.toBool(_loc7_.mbIsThrow) && mActivePower != null && !port.runtime.As3.toBool(mActivePower.bBackgroundPower))\n"
+     "            {\n",
+     "            if(!port.runtime.As3.toBool(_loc7_.mbIsTaunt) && !port.runtime.As3.toBool(_loc7_.mbIsThrow) && mActivePower != null && !port.runtime.As3.toBool(mActivePower.bBackgroundPower))\n"
+     "            {\n"
+     "               bh.platform.GameReviewRecorder.onPowerUsed(mActivePower.mOwnerEnt,param1,_loc7_,param2);\n"),
+    ("CombatState.hx",
+     "            _loc13_.mThrownTimeStamp = param1;\n",
+     "            _loc13_.mThrownTimeStamp = param1;\n"
+     "            bh.platform.GameReviewRecorder.onThrowUsed(owner,param1,_loc13_.mThrownByEntID,_loc13_.mItemType);\n"),
+    ("ReplayWrite.hx",
+     "            mFileStream.open(_loc11_,FileMode.WRITE);\n"
+     "            mFileStream.writeBytes(mBitStream.mByteList);\n"
+     "            mFileStream.close();\n",
+     "            mFileStream.open(_loc11_,FileMode.WRITE);\n"
+     "            mFileStream.writeBytes(mBitStream.mByteList);\n"
+     "            mFileStream.close();\n"
+     "            bh.platform.GameReviewRecorder.onReplaySaved(_loc11_.nativePath);\n"),
+    ("ScreenScoreboard.hx",
+     "         OnInitDisplayWithParams(param1,param2,param3);\n"
+     "         activate();\n",
+     "         OnInitDisplayWithParams(param1,param2,param3);\n"
+     "         activate();\n"
+     "         bh.platform.GameReview.onScoreboardShown(this,param3);\n"),
+    ("ScreenScoreboard.hx", CLEAR_START,
+     CLEAR_START + "         bh.platform.GameReview.onScoreboardCleared();\n"),
+    ("ScreenScoreboard.hx", DESTROY_START,
+     DESTROY_START + "         bh.platform.GameReview.onScoreboardCleared();\n"),
+    ("SubScreenReplays.hx",
+     "      override public function OnInitDisplay():Void\n"
+     "      {\n",
+     "      override public function OnInitDisplay():Void\n"
+     "      {\n"
+     "         bh.platform.GameReview.onReplaysOpened(this);\n"),
+    ("SubScreenReplays.hx", CLEAR_START,
+     CLEAR_START + "         bh.platform.GameReview.onReplaysCleared();\n"),
+    ("SubScreenReplays.hx", DESTROY_START,
+     DESTROY_START + "         bh.platform.GameReview.onReplaysCleared();\n"),
+    ("SubScreenReplays.hx",
+     "      override public function OnDropFocus():Void\n"
+     "      {\n",
+     "      override public function OnDropFocus():Void\n"
+     "      {\n"
+     "         bh.platform.GameReview.onReplayPreviewed(null);\n"),
+    ("SubScreenReplays.hx",
+     "            PreviewFile(_loc4_.mFile.name,_loc8_);\n",
+     "            PreviewFile(_loc4_.mFile.name,_loc8_);\n"
+     "            bh.platform.GameReview.onReplayPreviewed(_loc4_.mFile.name);\n"),
+    ("SubScreenReplays.hx",
+     "         RenderFolderPreview();\n",
+     "         RenderFolderPreview();\n"
+     "         bh.platform.GameReview.onReplayPreviewed(null);\n"),
+    ("SubScreenReplays.hx",
+     "      public function RenderEmptyPreview():Void\n"
+     "      {\n",
+     "      public function RenderEmptyPreview():Void\n"
+     "      {\n"
+     "         bh.platform.GameReview.onReplayPreviewed(null);\n"),
+    ("SubScreenReplays.hx",
+     "      public function RenderPreviewError(param1:Bool):Void\n"
+     "      {\n",
+     "      public function RenderPreviewError(param1:Bool):Void\n"
+     "      {\n"
+     "         bh.platform.GameReview.onReplayPreviewed(null);\n"),
 ]
 
 

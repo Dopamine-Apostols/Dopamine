@@ -20,6 +20,7 @@ class Platform {
         safeInit("RankedPreview", RankedPreview.init);
         safeInit("CrossoverToggle", CrossoverToggle.init);
         safeInit("ProfileAnalyzer", ProfileAnalyzer.init);
+        safeInit("GameReview", GameReview.init);
         safeInit("OnlineTrainingPanel", OnlineTrainingPanel.init);
         safeInit("TrainingSync", bh.platform.net.TrainingSync.init);
         safeInit("DiscordPresenceMod", bh.mods.discordpresence.DiscordPresenceMod.register);
