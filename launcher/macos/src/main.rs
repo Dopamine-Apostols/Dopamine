@@ -1,6 +1,6 @@
 use dopamine_launcher_core::{
     run_launcher,
-    theme::setting_row,
+    theme::{self, setting_row, toggle},
     DopamineConfig, PlatformLauncher,
 };
 use eframe::egui::{self, Color32};
@@ -34,7 +34,7 @@ impl PlatformLauncher for MacosLauncher {
     }
 
     fn accent_color(&self) -> Color32 {
-        Color32::from_rgb(96, 165, 250)
+        theme::CYAN
     }
 
     fn default_renderer(&self) -> &'static str {
@@ -106,7 +106,7 @@ impl PlatformLauncher for MacosLauncher {
             "Apple Silicon P-Core Real-Time QoS",
             "Pin simulation & render thread with QOS_CLASS_USER_INTERACTIVE + THREAD_TIME_CONSTRAINT_POLICY.",
             |ui| {
-                ui.checkbox(&mut cfg.pcore_qos, "");
+                toggle(ui, &mut cfg.pcore_qos);
             },
         );
         ui.separator();
@@ -118,7 +118,7 @@ impl PlatformLauncher for MacosLauncher {
                 "Apple Metal Performance HUD",
                 "Sets MTL_HUD_ENABLED=1 to show Apple's native GPU/FPS overlay (Metal backend only).",
                 |ui| {
-                    ui.checkbox(&mut cfg.macos.metal_hud, "");
+                    toggle(ui, &mut cfg.macos.metal_hud);
                 },
             );
         });

@@ -1,6 +1,6 @@
 use dopamine_launcher_core::{
     run_launcher,
-    theme::{pill, setting_row, STATUS_OK, TEXT_MUTED},
+    theme::{self, dark_input, pill, setting_row, toggle, STATUS_OK, TEXT_MUTED},
     DopamineConfig, PlatformLauncher,
 };
 use eframe::egui::{self, Color32};
@@ -111,7 +111,7 @@ impl PlatformLauncher for LinuxLauncher {
     }
 
     fn accent_color(&self) -> Color32 {
-        Color32::from_rgb(56, 189, 248)
+        theme::CYAN
     }
 
     fn default_renderer(&self) -> &'static str {
@@ -217,7 +217,7 @@ impl PlatformLauncher for LinuxLauncher {
             "Feral GameMode",
             "Launch through gamemoderun to request CPU performance governor & I/O priority.",
             |ui| {
-                ui.checkbox(&mut cfg.linux.gamemode, "");
+                toggle(ui, &mut cfg.linux.gamemode);
                 if self.has_gamemode {
                     pill(ui, "INSTALLED", STATUS_OK);
                 } else {
@@ -235,7 +235,7 @@ impl PlatformLauncher for LinuxLauncher {
                 "Optional path for DOPAMINE_WINE (blank auto-detects system wine or Proton).",
                 |ui| {
                     ui.add(
-                        egui::TextEdit::singleline(&mut cfg.linux.wine_binary)
+                        dark_input(egui::TextEdit::singleline(&mut cfg.linux.wine_binary))
                             .desired_width(220.0)
                             .hint_text("auto (wine / Proton)"),
                     );
@@ -252,7 +252,7 @@ impl PlatformLauncher for LinuxLauncher {
                 "Optional path for DOPAMINE_WINEPREFIX (blank uses ~/.cache/dopaminebh/wineprefix).",
                 |ui| {
                     ui.add(
-                        egui::TextEdit::singleline(&mut cfg.linux.wine_prefix)
+                        dark_input(egui::TextEdit::singleline(&mut cfg.linux.wine_prefix))
                             .desired_width(240.0)
                             .hint_text("~/.cache/dopaminebh/wineprefix"),
                     );

@@ -45,3 +45,9 @@ Downloaded locally by `pipeline/toolchain.py` at build time (not committed to th
 ## stb_image_write.h (Public Domain / MIT)
 
 `native/third_party/stb_image_write.h` by Sean Barrett — dual-licensed Public Domain (Unlicense) / MIT License.
+
+---
+
+## Nunito font (SIL Open Font License 1.1)
+
+DopamineBH Studio bundles the Bold and Black weights of [Nunito](https://github.com/googlefonts/nunito) (Copyright 2014 The Nunito Project Authors) in `launcher/core/assets/fonts/`, as an open stand-in for the game's own typeface, which is not redistributed. The full license text ships next to the fonts in `launcher/core/assets/fonts/OFL.txt`.

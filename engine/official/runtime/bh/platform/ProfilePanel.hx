@@ -26,26 +26,20 @@ class ProfilePanel {
     static inline var PAGE_SIZE:Int = 8;
     static inline var FADE_MS:Float = 160.0;
 
-    // Brawlhalla dark navy / steel / gold / teal palette
-    static inline var BG:Int = 0x0B1626;
-    static inline var HEADER_BG:Int = 0x07101E;
-    static inline var CARD_BG:Int = 0x112238;
-    static inline var CARD_ALT:Int = 0x0E1B2E;
-    static inline var ROW_ODD:Int = 0x12243B;
-    static inline var ROW_EVEN:Int = 0x0E1D31;
-    static inline var EDGE:Int = 0x2D5B88;
-    static inline var CARD_EDGE:Int = 0x244266;
-    static inline var RULE:Int = 0x1E3958;
-    static inline var GOLD:Int = 0xF2B830;
-    static inline var GOLD_DIM:Int = 0x9C751D;
-    static inline var BTN_BG:Int = 0x162C46;
-    static inline var BTN_HOVER:Int = 0x204064;
-    static inline var BTN_ACTIVE:Int = 0x1B4B5A;
-    static inline var WIN_COL:Int = 0x5BD66E;
-    static inline var LOSS_COL:Int = 0xFF5D6E;
-    static inline var AMBER:Int = 0xF59E42;
-    static inline var BAR_OFF:Int = 0x1A2E46;
-    static inline var CAPTION:Int = 0x8FA4BD;
+    // Shared UiKit palette (issue #22): yellow for highlights, cyan for good values, team red for bad ones.
+    static inline var CARD_EDGE:Int = 0x2B5C9E;
+    static inline var RULE:Int = 0x22508F;
+    static inline var GOLD:Int = 0xFFD21F;
+    static inline var GOLD_DIM:Int = 0xA88A12;
+    static inline var WIN_COL:Int = 0x3EF0CF;
+    static inline var LOSS_COL:Int = 0xF2264B;
+    static inline var AMBER:Int = 0xFF8C1A;
+    static inline var BAR_OFF:Int = 0x06214A;
+    static inline var CAPTION:Int = 0xA9C6F0;
+
+    static inline var BTN_WHITE:Int = 0;
+    static inline var BTN_ON:Int = 1;
+    static inline var BTN_DARK:Int = 2;
 
     static var TABS:Array<String> = ["OVERVIEW", "RANKED", "LEGENDS", "WEAPONS", "2V2 TEAMS", "COMBAT"];
     static var LEGEND_SORTS:Array<String> = ["Games", "Win %", "Level", "Time", "Ranked Elo", "KOs", "Damage"];
@@ -295,7 +289,7 @@ class ProfilePanel {
 
         var sg = scrim.graphics;
         sg.clear();
-        sg.beginFill(0x040A14, 0.80);
+        sg.beginFill(UiKit.SHADOW, 0.82);
         sg.drawRect(0, 0, sw, sh);
         sg.endFill();
 
@@ -310,44 +304,10 @@ class ProfilePanel {
     function drawModalChrome(target:Sprite):Void {
         var g = target.graphics;
         g.clear();
-        // Outer steel-blue frame + midnight navy body
-        g.lineStyle(2, EDGE, 1.0);
-        g.beginFill(BG, 0.98);
-        g.drawRoundRect(0, 0, PANEL_W, PANEL_H, 14, 14);
-        g.endFill();
-
-        // Subtle inner border
-        g.lineStyle(1, 0x18304E, 0.9);
-        g.drawRoundRect(3, 3, PANEL_W - 6, PANEL_H - 6, 11, 11);
-        g.lineStyle();
-
-        // Dark header slab
-        g.beginFill(HEADER_BG, 1.0);
-        g.drawRoundRectComplex(2, 2, PANEL_W - 4, HEADER_H - 2, 12, 12, 0, 0);
-        g.endFill();
-
-        // Top gold + teal Brawlhalla accent bars
-        g.beginFill(GOLD, 0.95);
-        g.drawRect(20, 2, PANEL_W - 40, 2.5);
-        g.endFill();
-        g.beginFill(UiKit.TEAL, 0.75);
+        UiKit.panel(g, 0, 0, PANEL_W, PANEL_H, 18, 6, 0.98);
+        g.beginFill(UiKit.EDGE, 0.2);
         g.drawRect(2, HEADER_H, PANEL_W - 4, 1.5);
-        g.endFill();
-
-        // Tab strip background
-        g.beginFill(0x091322, 0.95);
-        g.drawRect(2, TAB_Y - 1, PANEL_W - 4, TAB_H + 4);
-        g.endFill();
-        g.beginFill(RULE, 1.0);
-        g.drawRect(2, TAB_Y + TAB_H + 3, PANEL_W - 4, 1);
-        g.endFill();
-
-        // Footer bar
-        g.beginFill(HEADER_BG, 0.96);
-        g.drawRoundRectComplex(2, FOOTER_Y, PANEL_W - 4, FOOTER_H - 2, 0, 0, 12, 12);
-        g.endFill();
-        g.beginFill(RULE, 1.0);
-        g.drawRect(2, FOOTER_Y, PANEL_W - 4, 1);
+        g.drawRect(2, FOOTER_Y, PANEL_W - 4, 1.5);
         g.endFill();
     }
 
@@ -382,16 +342,16 @@ class ProfilePanel {
 
         // Player name + ID
         var displayName = profile.name != "" ? profile.name : ("Player #" + profile.userId);
-        var nameTf = UiKit.text(headerLayer, displayName, textX, 14, 22, UiKit.WHITE, UiKit.BOLD);
+        var nameTf = UiKit.text(headerLayer, displayName, textX, 12, 24, UiKit.WHITE, UiKit.HEAVY);
         UiKit.fit(nameTf, 350);
 
         var idStr = "BH ID #" + profile.userId;
         var nextBadgeX = textX + nameTf.width + 12;
         if (profile.region != "") {
-            nextBadgeX += drawPill(headerLayer, profile.region.toUpperCase(), nextBadgeX, 18, 0x1A3D5C, UiKit.TEAL) + 8;
+            nextBadgeX += UiKit.chip(headerLayer, profile.region.toUpperCase(), nextBadgeX, 19, UiKit.CYAN, 19) + 8;
         }
         if (profile.clan != null && profile.clan.name != "") {
-            drawPill(headerLayer, "<" + profile.clan.name + ">", nextBadgeX, 18, 0x2B2412, GOLD);
+            UiKit.chip(headerLayer, "<" + profile.clan.name + ">", nextBadgeX, 19, GOLD, 19);
         }
 
         // Sub-line: ID, Level + XP bar, Ranked 1v1 quick chip
@@ -402,79 +362,47 @@ class ProfilePanel {
         if (r1.elo > 0) {
             subText += "   ·   1v1: " + r1.elo + " ELO (Peak " + r1.peak + ")";
         }
-        UiKit.text(headerLayer, subText, textX, 46, 11.5, CAPTION, UiKit.MEDIUM);
+        UiKit.text(headerLayer, subText, textX, 46, 11.5, CAPTION, UiKit.STRONG);
 
         // Live API status pill
         var statusLabel = profile.loadingSummary();
-        var statusBg = profile.anyError() ? 0x4A1B24 : (profile.isLoading() ? 0x1A3350 : 0x153B34);
-        var statusFg = profile.anyError() ? LOSS_COL : (profile.isLoading() ? GOLD : WIN_COL);
-        drawPill(headerLayer, statusLabel, PANEL_W - 314, 26, statusBg, statusFg);
+        var statusBg = profile.anyError() ? UiKit.TEAM_RED : (profile.isLoading() ? GOLD : WIN_COL);
+        var statusFg = profile.anyError() ? UiKit.WHITE : UiKit.INK;
+        var status = new Sprite();
+        headerLayer.addChild(status);
+        var statusW = UiKit.chip(status, statusLabel.toUpperCase(), 0, 0, statusBg, 20, true, statusFg);
+        status.x = Math.round(PANEL_W - 236 - statusW);
+        status.y = 28;
 
-        // Refresh & Close buttons
-        makeButton(headerLayer, "Refresh [R]", PANEL_W - 216, 22, 98, 32, BTN_BG, UiKit.TEAL, function():Void {
+        // Refresh & Close buttons (keys are in the footer hints)
+        makeButton(headerLayer, "REFRESH", PANEL_W - 224, 22, 104, 32, BTN_WHITE, function():Void {
             if (onRefreshCb != null) onRefreshCb();
-        });
-        makeButton(headerLayer, "Close [ESC]", PANEL_W - 108, 22, 90, 32, 0x3D1B26, 0xFF8A95, function():Void {
+        }, 13);
+        makeButton(headerLayer, "CLOSE", PANEL_W - 112, 22, 90, 32, BTN_WHITE, function():Void {
             if (onCloseCb != null) onCloseCb();
-        });
+        }, 13);
     }
 
     function redrawTabs():Void {
         if (tabLayer == null) return;
         clearChildren(tabLayer);
 
-        var tabW:Float = (INNER_W - (TABS.length - 1) * 8.0) / TABS.length;
+        var gap = 10.0;
+        var tabW:Float = (INNER_W - (TABS.length - 1) * gap) / TABS.length;
         for (i in 0...TABS.length) {
             var idx = i;
-            var active = (idx == activeTab);
-            var tx = PAD + idx * (tabW + 8.0);
-            var tab = new Sprite();
-            tab.x = tx;
-            tab.y = TAB_Y + 2;
-            tab.buttonMode = true;
-            tab.useHandCursor = true;
-
-            function paint(hover:Bool):Void {
-                var g = tab.graphics;
-                g.clear();
-                var bg = active ? BTN_ACTIVE : (hover ? BTN_HOVER : 0x0F1E33);
-                var border = active ? UiKit.TEAL : (hover ? EDGE : CARD_EDGE);
-                g.lineStyle(1, border, active ? 0.95 : 0.7);
-                g.beginFill(bg, 1.0);
-                g.drawRoundRect(0, 0, tabW, TAB_H - 2, 6, 6);
-                g.endFill();
-                if (active) {
-                    g.lineStyle();
-                    g.beginFill(GOLD, 1.0);
-                    g.drawRect(8, TAB_H - 5, tabW - 16, 2.5);
-                    g.endFill();
-                }
-            }
-            paint(false);
-
-            var label = (idx + 1) + ". " + TABS[idx];
-            var tf = UiKit.text(tab, label, tabW * 0.5, 6, 12, active ? UiKit.WHITE : CAPTION, UiKit.BOLD, 0, true);
-            tf.x = Math.round((tabW - tf.width) * 0.5);
-
-            tab.addEventListener(MouseEvent.ROLL_OVER, function(_:Dynamic):Void {
-                if (!active) paint(true);
-            });
-            tab.addEventListener(MouseEvent.ROLL_OUT, function(_:Dynamic):Void {
-                if (!active) paint(false);
-            });
-            tab.addEventListener(MouseEvent.CLICK, function(_:Dynamic):Void {
-                setTab(idx);
-            });
-            tabLayer.addChild(tab);
+            UiKit.button(tabLayer, TABS[idx], PAD + idx * (tabW + gap), TAB_Y + 2, tabW, TAB_H - 5, UiKit.WHITE, 12.5,
+                function():Void setTab(idx), idx == activeTab);
         }
     }
 
     function redrawFooter():Void {
         if (footerLayer == null) return;
         clearChildren(footerLayer);
-        var hint = "LB/RB · 1-6: Tabs   |   D-Pad · Wheel: Page   |   X · S: Sort   |   Y · R: Refresh   |   B · ESC: Close";
-        var tf = UiKit.text(footerLayer, hint, PANEL_W * 0.5, FOOTER_Y + 7, 10.5, CAPTION, UiKit.MEDIUM, 0, true);
-        tf.x = Math.round((PANEL_W - tf.width) * 0.5);
+        var strip = UiKit.hints(footerLayer, [
+            ["[ ]", "TABS"], ["LEFTRIGHT", "PAGE"], ["S", "SORT"], ["R", "REFRESH"], ["ESC", "CLOSE"]
+        ], 0, FOOTER_Y + 4, false, 23);
+        strip.x = Math.round((PANEL_W - strip.width) * 0.5);
     }
 
     function redrawBody():Void {
@@ -527,7 +455,7 @@ class ProfilePanel {
         // Card 2: Career Lifetime
         var c2 = makeCard(PAD + c1W + gap, BODY_Y, c2W, topH, true);
         bodyLayer.addChild(c2);
-        drawCardHeader(c2, c2W, "LIFETIME CAREER", UiKit.TEAL);
+        drawCardHeader(c2, c2W, "LIFETIME CAREER", UiKit.CYAN);
 
         if (!p.allDone && p.games <= 0) {
             UiKit.text(c2, "Loading career statistics...", 16, 48, 12, CAPTION, UiKit.MEDIUM);
@@ -549,7 +477,7 @@ class ProfilePanel {
             statRow(c2, 16, 150, c2W - 32, "Avg Match Length", ProfileStats.formatDuration(avgGame), CAPTION);
             statRow(c2, 16, 170, c2W - 32, "KOs / Falls (K/D)",
                 ProfileStats.formatNumber(p.kos) + " / " + ProfileStats.formatNumber(p.falls) + " (" + round2(p.kd()) + ")",
-                UiKit.TEAL);
+                UiKit.CYAN);
             statRow(c2, 16, 190, c2W - 32, "Damage Dealt", ProfileStats.formatNumber(p.damageDealt), UiKit.WHITE);
             statRow(c2, 16, 210, c2W - 32, "Damage Taken", ProfileStats.formatNumber(p.damageTaken), CAPTION);
             var dmgRatio = p.damageTaken > 0 ? round2(p.damageDealt / p.damageTaken) : 0.0;
@@ -576,7 +504,7 @@ class ProfilePanel {
 
         var resetElo = ProfileStats.softResetElo(p.ranked1v1.elo);
         statRow(c3, 16, 108, c3W - 32, "Best Season Peak", glory.peak > 0 ? Std.string(glory.peak) : "-", UiKit.WHITE);
-        statRow(c3, 16, 128, c3W - 32, "1v1 Soft Reset", resetElo > 0 ? Std.string(resetElo) + " ELO" : "-", UiKit.TEAL);
+        statRow(c3, 16, 128, c3W - 32, "1v1 Soft Reset", resetElo > 0 ? Std.string(resetElo) + " ELO" : "-", UiKit.CYAN);
 
         // Divider for Clan section
         var cg = c3.graphics;
@@ -584,7 +512,7 @@ class ProfilePanel {
         cg.drawRect(14, 152, c3W - 28, 1);
         cg.endFill();
 
-        UiKit.text(c3, "GUILD / CLAN", 16, 160, 10, UiKit.TEAL, UiKit.BOLD);
+        UiKit.text(c3, "GUILD / CLAN", 16, 160, 10, UiKit.CYAN, UiKit.BOLD);
         if (p.clan != null && p.clan.name != "") {
             var cname = UiKit.text(c3, p.clan.name, 16, 176, 14, UiKit.WHITE, UiKit.BOLD);
             UiKit.fit(cname, c3W - 32);
@@ -608,12 +536,12 @@ class ProfilePanel {
 
         var legBox = makeCard(PAD, botY, halfW, botH, true);
         bodyLayer.addChild(legBox);
-        drawCardHeader(legBox, halfW, "MOST PLAYED LEGENDS", UiKit.TEAL);
+        drawCardHeader(legBox, halfW, "MOST PLAYED LEGENDS", UiKit.CYAN);
         drawTopLegendsList(legBox, halfW, p);
 
         var weapBox = makeCard(PAD + halfW + gap, botY, halfW, botH, true);
         bodyLayer.addChild(weapBox);
-        drawCardHeader(weapBox, halfW, "MOST PLAYED WEAPONS", UiKit.TEAL);
+        drawCardHeader(weapBox, halfW, "MOST PLAYED WEAPONS", UiKit.CYAN);
         drawTopWeaponsList(weapBox, halfW, p);
     }
 
@@ -628,11 +556,8 @@ class ProfilePanel {
             if (shown >= 4) break;
             if (leg.games <= 0 && leg.level <= 1) continue;
             var ry = 40.0 + shown * 38.0;
-            var bg = shown % 2 == 0 ? ROW_ODD : ROW_EVEN;
             var g = box.graphics;
-            g.beginFill(bg, 0.9);
-            g.drawRoundRect(10, ry, w - 20, 34, 6, 6);
-            g.endFill();
+            UiKit.well(g, 10, ry, w - 20, 34, 4, shown % 2 == 0 ? 0.7 : 0.45);
 
             placeLegendPortrait(box, leg, 16, ry + 3, 28);
             var nm = UiKit.text(box, leg.name, 50, ry + 3, 12, UiKit.WHITE, UiKit.BOLD);
@@ -665,18 +590,15 @@ class ProfilePanel {
         for (wp in list) {
             if (shown >= 4) break;
             var ry = 40.0 + shown * 38.0;
-            var bg = shown % 2 == 0 ? ROW_ODD : ROW_EVEN;
             var g = box.graphics;
-            g.beginFill(bg, 0.9);
-            g.drawRoundRect(10, ry, w - 20, 34, 6, 6);
-            g.endFill();
+            UiKit.well(g, 10, ry, w - 20, 34, 4, shown % 2 == 0 ? 0.7 : 0.45);
 
             placeWeaponBadge(box, wp, 16, ry + 4, 26);
             var nm = UiKit.text(box, wp.displayName, 48, ry + 3, 12, UiKit.WHITE, UiKit.BOLD);
             UiKit.fit(nm, 130);
-            UiKit.text(box, ProfileStats.formatDuration(wp.timeHeld), 48, ry + 18, 9.5, UiKit.TEAL, UiKit.BOLD);
+            UiKit.text(box, ProfileStats.formatDuration(wp.timeHeld), 48, ry + 18, 9.5, UiKit.CYAN, UiKit.BOLD);
 
-            drawProgressBar(box, 184, ry + 22, 130, 5, maxTime > 0 ? wp.timeHeld / maxTime : 0.0, UiKit.TEAL);
+            drawProgressBar(box, 184, ry + 22, 130, 5, maxTime > 0 ? wp.timeHeld / maxTime : 0.0, UiKit.CYAN);
             UiKit.text(box, ProfileStats.formatNumber(wp.kos) + " KOs  ·  " + round1(wp.dps()) + " DPS", 184, ry + 5, 10.5, UiKit.LIGHT, UiKit.BOLD);
 
             var dmgTf = UiKit.text(box, ProfileStats.formatNumber(wp.damage) + " DMG", w - 100, ry + 10, 10.5, CAPTION, UiKit.BOLD);
@@ -705,7 +627,7 @@ class ProfilePanel {
         // 2. Best 2v2 Team
         var c2 = makeCard(PAD + (cardW + gap), BODY_Y, cardW, topH, true);
         bodyLayer.addChild(c2);
-        drawCardHeader(c2, cardW, "BEST 2V2 TEAM", UiKit.TEAL);
+        drawCardHeader(c2, cardW, "BEST 2V2 TEAM", UiKit.CYAN);
         if (p.teams.length > 0) {
             var best = p.teams[0];
             var summary = new RankedSummary();
@@ -725,7 +647,7 @@ class ProfilePanel {
         // 3. Ranked 3v3 / Seasonal
         var c3 = makeCard(PAD + (cardW + gap) * 2, BODY_Y, cardW, topH, true);
         bodyLayer.addChild(c3);
-        drawCardHeader(c3, cardW, "RANKED 3V3", UiKit.TEAL);
+        drawCardHeader(c3, cardW, "RANKED 3V3", UiKit.CYAN);
         drawRankedCardBody(c3, cardW, p.ranked3v3, p.r3v3Done, true);
 
         // 4. Glory & Reset
@@ -746,7 +668,7 @@ class ProfilePanel {
             UiKit.text(c4, "Need 10 ranked games for Glory", 14, 52, 11.5, CAPTION, UiKit.MEDIUM, cardW - 28);
         }
         var reset1v1 = ProfileStats.softResetElo(p.ranked1v1.elo);
-        statRow(c4, 14, 184, cardW - 28, "1v1 Soft Reset", reset1v1 > 0 ? Std.string(reset1v1) : "-", UiKit.TEAL);
+        statRow(c4, 14, 184, cardW - 28, "1v1 Soft Reset", reset1v1 > 0 ? Std.string(reset1v1) : "-", UiKit.CYAN);
 
         // Bottom: Top Ranked Legends table
         var botY = BODY_Y + topH + 12.0;
@@ -780,9 +702,7 @@ class ProfilePanel {
             var leg = rankedLegs[i];
             var ry = 56.0 + i * 33.0;
             var g = box.graphics;
-            g.beginFill(i % 2 == 0 ? ROW_ODD : ROW_EVEN, 0.9);
-            g.drawRoundRect(10, ry, INNER_W - 20, 29, 5, 5);
-            g.endFill();
+            UiKit.well(g, 10, ry, INNER_W - 20, 29, 4, i % 2 == 0 ? 0.7 : 0.45);
 
             UiKit.text(box, Std.string(i + 1), 18, ry + 7, 11, CAPTION, UiKit.BOLD);
             placeLegendPortrait(box, leg, 48, ry + 3, 23);
@@ -791,7 +711,7 @@ class ProfilePanel {
 
             var lstar = leg.rankedStar > 0 ? leg.rankedStar : (leg.rankedElo > 0 ? RankedStats.starFromElo(leg.rankedElo) : 0);
             var tierTxt = leg.rankedTier != "" ? leg.rankedTier.toUpperCase() : RankedStats.tierLabel(lstar);
-            UiKit.text(box, tierTxt, 300, ry + 7, 10.5, UiKit.TEAL, UiKit.BOLD);
+            UiKit.text(box, tierTxt, 300, ry + 7, 10.5, UiKit.CYAN, UiKit.BOLD);
             UiKit.text(box, Std.string(leg.rankedElo), 470, ry + 6, 12, GOLD, UiKit.BOLD);
             UiKit.text(box, leg.rankedPeak > 0 ? Std.string(leg.rankedPeak) : "-", 560, ry + 7, 11, UiKit.LIGHT, UiKit.MEDIUM);
             UiKit.text(box, leg.rankedWins + "W - " + leg.rankedLosses() + "L (" + leg.rankedGames + ")", 650, ry + 7, 11, UiKit.LIGHT, UiKit.MEDIUM);
@@ -855,9 +775,7 @@ class ProfilePanel {
             var rowIdx = i - start;
             var ry = 30.0 + rowIdx * 48.0;
             var g = box.graphics;
-            g.beginFill(rowIdx % 2 == 0 ? ROW_ODD : ROW_EVEN, 0.92);
-            g.drawRoundRect(8, ry, INNER_W - 16, 44, 6, 6);
-            g.endFill();
+            UiKit.well(g, 8, ry, INNER_W - 16, 44, 6, rowIdx % 2 == 0 ? 0.7 : 0.45);
 
             UiKit.text(box, Std.string(i + 1), 16, ry + 13, 11, CAPTION, UiKit.BOLD);
             placeLegendPortrait(box, leg, 44, ry + 5, 34);
@@ -879,7 +797,7 @@ class ProfilePanel {
             drawProgressBar(box, 515, ry + 27, 84, 5, wr, wr >= 0.5 ? WIN_COL : LOSS_COL);
 
             UiKit.text(box, ProfileStats.formatDuration(leg.matchTime), 625, ry + 13, 11, UiKit.LIGHT, UiKit.MEDIUM);
-            UiKit.text(box, leg.kos + " / " + leg.falls + " (" + round1(leg.kd()) + ")", 705, ry + 13, 10.5, UiKit.TEAL, UiKit.MEDIUM);
+            UiKit.text(box, leg.kos + " / " + leg.falls + " (" + round1(leg.kd()) + ")", 705, ry + 13, 10.5, UiKit.CYAN, UiKit.MEDIUM);
             UiKit.text(box, ProfileStats.formatNumber(leg.damageDealt), 825, ry + 13, 11, UiKit.WHITE, UiKit.MEDIUM);
             UiKit.text(box, leg.rankedElo > 0 ? Std.string(leg.rankedElo) : "-", 920, ry + 13, 11.5, leg.rankedElo > 0 ? GOLD : CAPTION, UiKit.BOLD);
         }
@@ -962,9 +880,7 @@ class ProfilePanel {
             var rowIdx = i - start;
             var ry = 30.0 + rowIdx * 48.0;
             var g = box.graphics;
-            g.beginFill(rowIdx % 2 == 0 ? ROW_ODD : ROW_EVEN, 0.92);
-            g.drawRoundRect(8, ry, INNER_W - 16, 44, 6, 6);
-            g.endFill();
+            UiKit.well(g, 8, ry, INNER_W - 16, 44, 6, rowIdx % 2 == 0 ? 0.7 : 0.45);
 
             UiKit.text(box, Std.string(i + 1), 16, ry + 13, 11, CAPTION, UiKit.BOLD);
             placeWeaponBadge(box, wp, 44, ry + 6, 32);
@@ -974,8 +890,8 @@ class ProfilePanel {
             UiKit.text(box, wp.isSpecial ? "All" : Std.string(wp.legendCount), 245, ry + 13, 11, CAPTION, UiKit.MEDIUM);
 
             if (wp.timeHeld > 0) {
-                UiKit.text(box, ProfileStats.formatDuration(wp.timeHeld), 325, ry + 7, 11, UiKit.TEAL, UiKit.BOLD);
-                drawProgressBar(box, 325, ry + 27, 118, 5, wp.timeHeld / maxTime, UiKit.TEAL);
+                UiKit.text(box, ProfileStats.formatDuration(wp.timeHeld), 325, ry + 7, 11, UiKit.CYAN, UiKit.BOLD);
+                drawProgressBar(box, 325, ry + 27, 118, 5, wp.timeHeld / maxTime, UiKit.CYAN);
             } else {
                 UiKit.text(box, "-", 325, ry + 13, 11, CAPTION, UiKit.MEDIUM);
             }
@@ -1062,9 +978,7 @@ class ProfilePanel {
             var rowIdx = i - start;
             var ry = 30.0 + rowIdx * 48.0;
             var g = box.graphics;
-            g.beginFill(rowIdx % 2 == 0 ? ROW_ODD : ROW_EVEN, 0.92);
-            g.drawRoundRect(8, ry, INNER_W - 16, 44, 6, 6);
-            g.endFill();
+            UiKit.well(g, 8, ry, INNER_W - 16, 44, 6, rowIdx % 2 == 0 ? 0.7 : 0.45);
 
             UiKit.text(box, Std.string(i + 1), 16, ry + 13, 11, CAPTION, UiKit.BOLD);
 
@@ -1084,12 +998,12 @@ class ProfilePanel {
             var tnm = UiKit.text(box, t.teamName != "" ? t.teamName : "Team #" + (i + 1), 82, ry + 5, 12, UiKit.WHITE, UiKit.BOLD);
             UiKit.fit(tnm, 315);
             if (t.partnerName != "" && t.partnerName != t.teamName) {
-                var pnm = UiKit.text(box, "Partner: " + t.partnerName, 82, ry + 23, 9.5, UiKit.TEAL, UiKit.MEDIUM);
+                var pnm = UiKit.text(box, "Partner: " + t.partnerName, 82, ry + 23, 9.5, UiKit.CYAN, UiKit.MEDIUM);
                 UiKit.fit(pnm, 315);
             }
 
             var tierStr = t.tier != "" ? t.tier.toUpperCase() : RankedStats.tierLabel(tstar);
-            UiKit.text(box, tierStr, 415, ry + 13, 11, UiKit.TEAL, UiKit.BOLD);
+            UiKit.text(box, tierStr, 415, ry + 13, 11, UiKit.CYAN, UiKit.BOLD);
             UiKit.text(box, Std.string(t.rating), 560, ry + 12, 12.5, GOLD, UiKit.BOLD);
             UiKit.text(box, t.peak > 0 ? Std.string(t.peak) : "-", 635, ry + 13, 11, UiKit.LIGHT, UiKit.MEDIUM);
             UiKit.text(box, t.wins + "W - " + t.losses() + "L", 715, ry + 13, 11, UiKit.LIGHT, UiKit.MEDIUM);
@@ -1131,7 +1045,7 @@ class ProfilePanel {
         // Top Left: Combat Efficiency
         var c1 = makeCard(PAD, BODY_Y, halfW, topH, true);
         bodyLayer.addChild(c1);
-        drawCardHeader(c1, halfW, "COMBAT EFFICIENCY", UiKit.TEAL);
+        drawCardHeader(c1, halfW, "COMBAT EFFICIENCY", UiKit.CYAN);
 
         var avgDmgGame = p.games > 0 ? p.damageDealt / p.games : 0.0;
         var avgDmgKo = p.kos > 0 ? p.damageDealt / p.kos : 0.0;
@@ -1140,7 +1054,7 @@ class ProfilePanel {
         statRow(c1, 16, 44, halfW - 32, "Total KOs", ProfileStats.formatNumber(p.kos), WIN_COL);
         statRow(c1, 16, 66, halfW - 32, "Total Falls", ProfileStats.formatNumber(p.falls), LOSS_COL);
         statRow(c1, 16, 88, halfW - 32, "Suicides / Team KOs", ProfileStats.formatNumber(p.suicides) + " / " + ProfileStats.formatNumber(p.teamKos), AMBER);
-        statRow(c1, 16, 110, halfW - 32, "K/D Ratio", Std.string(round2(p.kd())), UiKit.TEAL);
+        statRow(c1, 16, 110, halfW - 32, "K/D Ratio", Std.string(round2(p.kd())), UiKit.CYAN);
         statRow(c1, 16, 132, halfW - 32, "Avg Damage / Game", ProfileStats.formatNumber(avgDmgGame), UiKit.WHITE);
         statRow(c1, 16, 154, halfW - 32, "Avg Damage / KO", ProfileStats.formatNumber(avgDmgKo), GOLD);
         statRow(c1, 16, 176, halfW - 32, "Avg Match Duration", ProfileStats.formatDuration(avgLen), CAPTION);
@@ -1167,7 +1081,7 @@ class ProfilePanel {
         if (sumSrc <= 0) sumSrc = 1.0;
 
         var rows = [
-            {label: "Weapons", dmg: wDmg, kos: wKos, col: UiKit.TEAL},
+            {label: "Weapons", dmg: wDmg, kos: wKos, col: UiKit.CYAN},
             {label: "Unarmed", dmg: uDmg, kos: p.koUnarmed, col: GOLD},
             {label: "Thrown Items", dmg: tDmg, kos: p.koThrown, col: AMBER},
             {label: "Gadgets", dmg: gDmg, kos: gKos, col: WIN_COL}
@@ -1190,7 +1104,7 @@ class ProfilePanel {
         var gadgets = [
             {name: "BOUNCY BOMB", kos: p.koBomb, dmg: p.dmgBomb, col: LOSS_COL},
             {name: "PRESSURE MINE", kos: p.koMine, dmg: p.dmgMine, col: AMBER},
-            {name: "SPIKE BALL", kos: p.koSpikeball, dmg: p.dmgSpikeball, col: UiKit.TEAL},
+            {name: "SPIKE BALL", kos: p.koSpikeball, dmg: p.dmgSpikeball, col: UiKit.CYAN},
             {name: "SNOWBALL", kos: p.koSnowball, dmg: p.dmgSnowball, col: 0x7EC8FF},
             {name: "SIDEKICK", kos: p.koSidekick, dmg: p.dmgSidekick, col: GOLD}
         ];
@@ -1252,14 +1166,14 @@ class ProfilePanel {
             var sub = UiKit.text(card, subtitle, bx, 38, 10, UiKit.LIGHT, UiKit.BOLD);
             UiKit.fit(sub, w - bx - 12);
         }
-        var tierTf = UiKit.text(card, tierLabel, bx, subtitle != null ? 52 : 42, 11, UiKit.TEAL, UiKit.BOLD);
+        var tierTf = UiKit.text(card, tierLabel, bx, subtitle != null ? 52 : 42, 11, UiKit.CYAN, UiKit.BOLD);
         UiKit.fit(tierTf, w - bx - 12);
         UiKit.text(card, r.elo > 0 ? Std.string(r.elo) : "-", bx, subtitle != null ? 66 : 56, compact ? 22 : 26, UiKit.WHITE, UiKit.BOLD);
 
         var barY = compact ? 104.0 : 114.0;
         var top = star >= port.runtime.As3.toInt(RatingInfo.STAR_RATING_DIAMOND);
         var filled = top ? 5 : RankedStats.notch(star);
-        drawSegmentedBar(card, 14, barY, w - 28, 6, 5, filled, UiKit.TEAL);
+        drawSegmentedBar(card, 14, barY, w - 28, 6, 5, filled, UiKit.CYAN);
 
         if (!top && r.elo > 0) {
             var next = RankedStats.nextTierElo(r.elo);
@@ -1278,7 +1192,7 @@ class ProfilePanel {
         statRow(card, 14, sy + step * 3, w - 28, "Matches", ProfileStats.formatNumber(r.games), UiKit.WHITE);
         if (!compact) {
             var rankText = r.regionRank > 0 ? ("#" + r.regionRank + (r.region != "" ? " " + r.region : "")) : (r.globalRank > 0 ? "#" + r.globalRank + " Global" : "-");
-            statRow(card, 14, sy + step * 4, w - 28, "Leaderboard", rankText, UiKit.TEAL);
+            statRow(card, 14, sy + step * 4, w - 28, "Leaderboard", rankText, UiKit.CYAN);
         }
     }
 
@@ -1304,23 +1218,22 @@ class ProfilePanel {
                 bodyLayer,
                 labels[idx] + (isAct ? (desc ? " v" : " ^") : ""),
                 sx, BODY_Y + 2, bw, 26,
-                isAct ? BTN_ACTIVE : BTN_BG,
-                isAct ? GOLD : CARD_EDGE,
+                isAct ? BTN_ON : BTN_DARK,
                 function():Void { onSortClick(idx); }
             );
             sx += bw + 6.0;
         }
 
-        makeButton(bodyLayer, desc ? "DESC" : "ASC", sx + 4, BODY_Y + 2, 54, 26, BTN_BG, UiKit.TEAL, onDirClick);
+        makeButton(bodyLayer, desc ? "DESC" : "ASC", sx + 4, BODY_Y + 2, 54, 26, BTN_DARK, onDirClick);
 
         // Right side: count + Prev / Page / Next
         var ctf = UiKit.text(bodyLayer, countText, PANEL_W - 290, BODY_Y + 7, 10.5, CAPTION, UiKit.BOLD);
         ctf.x = PANEL_W - PAD - 208 - ctf.width - 12;
 
-        makeButton(bodyLayer, "<", PANEL_W - PAD - 208, BODY_Y + 2, 34, 26, BTN_BG, CARD_EDGE, onPrev);
+        makeButton(bodyLayer, "<", PANEL_W - PAD - 208, BODY_Y + 2, 34, 26, BTN_WHITE, onPrev, 13);
         var ptf = UiKit.text(bodyLayer, "Page " + (page + 1) + " / " + totalPages, PANEL_W - PAD - 168, BODY_Y + 7, 11, UiKit.WHITE, UiKit.BOLD, 0, true);
         ptf.x = Math.round(PANEL_W - PAD - 104 - ptf.width * 0.5);
-        makeButton(bodyLayer, ">", PANEL_W - PAD - 34, BODY_Y + 2, 34, 26, BTN_BG, CARD_EDGE, onNext);
+        makeButton(bodyLayer, ">", PANEL_W - PAD - 34, BODY_Y + 2, 34, 26, BTN_WHITE, onNext, 13);
     }
 
     function placeLegendPortrait(parent:Sprite, leg:LegendStat, x:Float, y:Float, size:Float):Void {
@@ -1328,10 +1241,11 @@ class ProfilePanel {
         holder.x = x;
         holder.y = y;
         var g = holder.graphics;
-        g.beginFill(0x091322, 1.0);
+        g.beginFill(UiKit.CONSOLE, 1.0);
         g.lineStyle(1, CARD_EDGE, 0.9);
-        g.drawRoundRect(0, 0, size, size, 4, 4);
+        g.drawRect(0, 0, size, size);
         g.endFill();
+        g.lineStyle();
         parent.addChild(holder);
 
         var icon = RankedStats.portrait(leg.portrait, leg.portraitFile);
@@ -1348,7 +1262,7 @@ class ProfilePanel {
             }
         }
         var abbr = leg.name != "" ? leg.name.substr(0, 2).toUpperCase() : "?";
-        var tf = UiKit.text(holder, abbr, size * 0.5, (size - 14) * 0.5, 10, UiKit.TEAL, UiKit.BOLD, 0, true);
+        var tf = UiKit.text(holder, abbr, size * 0.5, (size - 14) * 0.5, 10, UiKit.CYAN, UiKit.BOLD, 0, true);
         tf.x = Math.round((size - tf.width) * 0.5);
     }
 
@@ -1357,10 +1271,11 @@ class ProfilePanel {
         holder.x = x;
         holder.y = y;
         var g = holder.graphics;
-        g.beginFill(0x091322, 1.0);
+        g.beginFill(UiKit.CONSOLE, 1.0);
         g.lineStyle(1, wp.isSpecial ? GOLD_DIM : CARD_EDGE, 0.9);
-        g.drawRoundRect(0, 0, size, size, 5, 5);
+        g.drawRect(0, 0, size, size);
         g.endFill();
+        g.lineStyle();
         parent.addChild(holder);
 
         var icon = ProfileStats.weaponIcon(wp.weaponKey);
@@ -1377,7 +1292,7 @@ class ProfilePanel {
             }
         }
         var abbr = wp.displayName.length >= 2 ? wp.displayName.substr(0, 2).toUpperCase() : wp.displayName;
-        var tf = UiKit.text(holder, abbr, size * 0.5, (size - 14) * 0.5, 10, wp.isSpecial ? GOLD : UiKit.TEAL, UiKit.BOLD, 0, true);
+        var tf = UiKit.text(holder, abbr, size * 0.5, (size - 14) * 0.5, 10, wp.isSpecial ? GOLD : UiKit.CYAN, UiKit.BOLD, 0, true);
         tf.x = Math.round((size - tf.width) * 0.5);
     }
 
@@ -1386,22 +1301,23 @@ class ProfilePanel {
         s.x = x;
         s.y = y;
         var g = s.graphics;
-        g.lineStyle(1, CARD_EDGE, 0.95);
-        g.beginFill(alt ? CARD_BG : CARD_ALT, 0.96);
-        g.drawRoundRect(0, 0, w, h, 8, 8);
+        g.lineStyle(1, UiKit.EDGE, 0.18);
+        g.beginFill(alt ? UiKit.WELL : UiKit.CONSOLE, alt ? 0.55 : 0.7);
+        UiKit.cutRect(g, 0, 0, w, h, 10);
         g.endFill();
+        g.lineStyle();
         return s;
     }
 
+    /** Panel title in the accent colour (cyan by default) over a thin rule. */
     function drawCardHeader(card:Sprite, w:Float, title:String, accent:Int):Void {
         var g = card.graphics;
-        g.beginFill(0x0A1525, 0.95);
-        g.drawRoundRectComplex(1, 1, w - 2, 30, 7, 7, 0, 0);
+        g.beginFill(UiKit.EDGE, 0.16);
+        g.drawRect(10, 30, w - 20, 1.5);
         g.endFill();
-        g.beginFill(accent, 0.9);
-        g.drawRect(1, 30, w - 2, 1.5);
-        g.endFill();
-        UiKit.text(card, title, 14, 7, 11.5, accent, UiKit.BOLD);
+        var t = UiKit.text(card, title, 14, 0, 12.5, accent, UiKit.HEAVY);
+        UiKit.fit(t, w - 28);
+        t.y = Math.round(16 - t.height / 2);
     }
 
     function statRow(parent:Sprite, x:Float, y:Float, w:Float, label:String, value:String, valColor:Int):Void {
@@ -1412,56 +1328,25 @@ class ProfilePanel {
     }
 
     function drawProgressBar(parent:Sprite, x:Float, y:Float, w:Float, h:Float, pct:Float, color:Int):Void {
-        var clamped = Math.max(0.0, Math.min(1.0, pct));
-        var g = parent.graphics;
-        g.beginFill(BAR_OFF, 1.0);
-        g.drawRoundRect(x, y, w, h, h, h);
-        g.endFill();
-        if (clamped > 0.01) {
-            g.beginFill(color, 1.0);
-            g.drawRoundRect(x, y, Math.max(h, w * clamped), h, h, h);
-            g.endFill();
-        }
+        UiKit.meter(parent.graphics, x, y, w, h, pct, color, BAR_OFF);
     }
 
     function drawSplitBar(parent:Sprite, x:Float, y:Float, w:Float, h:Float, leftFrac:Float, leftCol:Int, rightCol:Int):Void {
         var clamped = Math.max(0.05, Math.min(0.95, leftFrac));
         var g = parent.graphics;
-        g.beginFill(rightCol, 1.0);
-        g.drawRoundRect(x, y, w, h, h, h);
-        g.endFill();
-        g.beginFill(leftCol, 1.0);
-        g.drawRoundRect(x, y, w * clamped, h, h, h);
-        g.endFill();
+        var cut = h * UiKit.SKEW;
+        UiKit.slant(g, x, y, w, h, rightCol, 1.0, cut);
+        UiKit.slant(g, x, y, w * clamped, h, leftCol, 1.0, cut);
     }
 
     function drawSegmentedBar(parent:Sprite, x:Float, y:Float, w:Float, h:Float, segments:Int, filled:Int, color:Int):Void {
-        var gap = 4.0;
-        var segW = (w - gap * (segments - 1)) / segments;
-        var g = parent.graphics;
-        for (i in 0...segments) {
-            g.beginFill(i < filled ? color : BAR_OFF, 1.0);
-            g.drawRect(x + i * (segW + gap), y, segW, h);
-            g.endFill();
-        }
+        UiKit.segments(parent.graphics, x, y, w, h, segments, filled, color, BAR_OFF, 4.0);
     }
 
-    function drawPill(parent:Sprite, text:String, x:Float, y:Float, bg:Int, fg:Int):Float {
-        var s = new Sprite();
-        s.x = x;
-        s.y = y;
-        parent.addChild(s);
-        var label = UiKit.text(s, text, 10, 3, 10, fg, UiKit.BOLD);
-        var pw = Math.round(label.width + 20);
-        var ph = 22.0;
-        var g = s.graphics;
-        g.lineStyle(1, fg, 0.45);
-        g.beginFill(bg, 0.96);
-        g.drawRoundRect(0, 0, pw, ph, 11, 11);
-        g.endFill();
-        return pw;
-    }
-
+    /**
+     * Slanted button: BTN_WHITE (white plate), BTN_ON (cyan with the pink offset shadow, for the
+     * active sort) or BTN_DARK (dark plate that lightens on hover).
+     */
     function makeButton(
         parent:Sprite,
         label:String,
@@ -1469,29 +1354,27 @@ class ProfilePanel {
         y:Float,
         w:Float,
         h:Float,
-        bg:Int,
-        border:Int,
-        onClick:Void->Void
+        style:Int,
+        onClick:Void->Void,
+        size:Float = 10.5
     ):Sprite {
+        if (style != BTN_DARK) {
+            return UiKit.button(parent, label, x, y, w, h, UiKit.WHITE, size, onClick, style == BTN_ON);
+        }
         var btn = new Sprite();
         btn.x = x;
         btn.y = y;
         btn.buttonMode = true;
         btn.useHandCursor = true;
+        btn.mouseChildren = false;
 
         function paint(hover:Bool):Void {
             var g = btn.graphics;
             g.clear();
-            g.lineStyle(1, border, hover ? 1.0 : 0.75);
-            g.beginFill(hover ? BTN_HOVER : bg, 0.98);
-            g.drawRoundRect(0, 0, w, h, 6, 6);
-            g.endFill();
+            UiKit.slant(g, 0, 0, w, h, hover ? 0x15478A : UiKit.WELL, 0.9, h * 0.23);
         }
         paint(false);
-
-        var tf = UiKit.text(btn, label, w * 0.5, (h - 17) * 0.5, 11, UiKit.WHITE, UiKit.BOLD, 0, true);
-        UiKit.fit(tf, w - 10);
-        tf.x = Math.round((w - tf.width) * 0.5);
+        UiKit.textAt(btn, label, w / 2, h / 2, size, UiKit.WHITE, UiKit.HEAVY, w - 10);
 
         btn.addEventListener(MouseEvent.ROLL_OVER, function(_:Dynamic):Void { paint(true); });
         btn.addEventListener(MouseEvent.ROLL_OUT, function(_:Dynamic):Void { paint(false); });

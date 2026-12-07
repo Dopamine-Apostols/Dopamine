@@ -2,7 +2,7 @@
 
 use dopamine_launcher_core::{
     run_launcher,
-    theme::setting_row,
+    theme::{self, setting_row, toggle},
     DopamineConfig, PlatformLauncher,
 };
 use eframe::egui::{self, Color32};
@@ -31,7 +31,7 @@ impl PlatformLauncher for WindowsLauncher {
     }
 
     fn accent_color(&self) -> Color32 {
-        Color32::from_rgb(129, 140, 248)
+        theme::CYAN
     }
 
     fn default_renderer(&self) -> &'static str {
@@ -90,7 +90,7 @@ impl PlatformLauncher for WindowsLauncher {
             "High-Priority Thread & 1ms Timer",
             "Enables timeBeginPeriod(1), WaitableTimerEx(HIGH_RESOLUTION), and THREAD_PRIORITY_HIGHEST.",
             |ui| {
-                ui.checkbox(&mut cfg.pcore_qos, "");
+                toggle(ui, &mut cfg.pcore_qos);
             },
         );
         ui.separator();

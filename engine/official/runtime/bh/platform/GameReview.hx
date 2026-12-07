@@ -8,7 +8,7 @@ import flash.text.TextField;
 
 /**
  * Controller for the Game Review feature:
- * - Shows a floating "GAME REVIEW [G]" button on ScreenScoreboard and SubScreenReplays.
+ * - Shows a floating "GAME REVIEW" button (G key) on ScreenScoreboard and SubScreenReplays.
  * - Opens the full-modal GameReviewPanel from either the post-game match or a replay sidecar.
  * - Isolates keyboard & controller inputs while the modal is open.
  * Uses only stable/aliased identifiers.
@@ -17,10 +17,6 @@ class GameReview {
     static inline var LOG_W:Float = 1280.0;
     static inline var LOG_H:Float = 720.0;
 
-    static inline var BTN_CYANS:Int = 0x38F2D8;
-    static inline var BTN_NAVY:Int = 0x0B2336;
-    static inline var BTN_DIM_BG:Int = 0x162433;
-    static inline var BTN_DIM_FG:Int = 0x62778C;
 
     static var stage:Null<Stage> = null;
     static var panel:GameReviewPanel = new GameReviewPanel();
@@ -156,21 +152,22 @@ class GameReview {
         btn.useHandCursor = btnEnabled;
         btn.mouseEnabled = btnEnabled;
 
-        var fill = btnEnabled ? BTN_CYANS : BTN_DIM_BG;
-        var fg = btnEnabled ? BTN_NAVY : BTN_DIM_FG;
-        var slant = 7.0;
-        btn.graphics.beginFill(fill, btnEnabled ? 0.98 : 0.85);
-        btn.graphics.lineStyle(1.5, btnEnabled ? 0xFFFFFF : 0x263A4E, btnEnabled ? 0.9 : 0.6);
-        btn.graphics.moveTo(0, 0);
-        btn.graphics.lineTo(w, 0);
-        btn.graphics.lineTo(w - slant, h);
-        btn.graphics.lineTo(0, h);
-        btn.graphics.lineTo(0, 0);
-        btn.graphics.endFill();
-
-        var label = btnEnabled ? "GAME REVIEW  [G]" : "NO REVIEW";
-        var tf = UiKit.text(btn, label, w * 0.5, (h - 20) * 0.5, 14, fg, UiKit.BOLD, 0, true);
-        tf.x = Math.round((w - tf.width) * 0.5);
+        // White plate with a key cap, like the vanilla buttons; dimmed when no review exists.
+        var cut = 8.0;
+        if (btnEnabled) {
+            UiKit.plate(btn.graphics, 0, 0, w, h, UiKit.WHITE, 1.0, cut, 3.5);
+            var tf = UiKit.text(btn, "GAME REVIEW", 0, 0, 15, UiKit.INK, UiKit.HEAVY);
+            var capW = 22.0;
+            var total = tf.width + 10 + capW;
+            tf.x = Math.round((w - total) / 2);
+            tf.y = Math.round((h - tf.height) / 2);
+            UiKit.keyCap(btn, "G", tf.x + tf.width + 10, Math.round((h - capW) / 2), capW);
+        } else {
+            UiKit.plate(btn.graphics, 0, 0, w, h, UiKit.PANEL, 0.85, cut, 3.5);
+            var tf = UiKit.text(btn, "NO REVIEW", 0, 0, 15, UiKit.DIM, UiKit.HEAVY);
+            tf.x = Math.round((w - tf.width) / 2);
+            tf.y = Math.round((h - tf.height) / 2);
+        }
 
         if (btnEnabled) {
             btn.addEventListener(MouseEvent.CLICK, function(e:Dynamic):Void {
