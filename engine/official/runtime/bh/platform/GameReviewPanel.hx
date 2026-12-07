@@ -499,11 +499,18 @@ class GameReviewPanel {
                 valR: pR.bestStringHits >= 2 ? (pR.bestStringHits + " hits, " + pR.bestStringDamage) : "—",
                 winL: pL.bestStringHits > pR.bestStringHits || (pL.bestStringHits == pR.bestStringHits && pL.bestStringDamage > pR.bestStringDamage),
                 winR: pR.bestStringHits > pL.bestStringHits || (pR.bestStringHits == pL.bestStringHits && pR.bestStringDamage > pL.bestStringDamage)
+            },
+            {
+                label: "ACTIONS PER SECOND",
+                valL: formatAps(pL),
+                valR: formatAps(pR),
+                winL: pL.apsAvg > pR.apsAvg,
+                winR: pR.apsAvg > pL.apsAvg
             }
         ];
 
         var y:Float = 46.0;
-        var rowH:Float = 26.5;
+        var rowH:Float = 25.0;
         for (i in 0...rows.length) {
             var r = rows[i];
             var bg = (i % 2 == 0) ? ROW_ODD : ROW_EVEN;
@@ -511,21 +518,30 @@ class GameReviewPanel {
             box.graphics.drawRect(8, y, CONTENT_W - 16, rowH);
             box.graphics.endFill();
 
-            UiKit.text(box, r.label, 24, y + 4, 13, MUTED, UiKit.BOLD);
-            UiKit.text(box, r.valL, leftColX, y + 4, 14, r.winL ? CYAN : UiKit.WHITE, UiKit.BOLD, 0, true);
+            var valSizeL = r.valL.length > 20 ? 12.5 : 13.5;
+            var valSizeR = r.valR.length > 20 ? 12.5 : 13.5;
+            UiKit.text(box, r.label, 24, y + 3, 13, MUTED, UiKit.BOLD);
+            UiKit.text(box, r.valL, leftColX, y + 3, valSizeL, r.winL ? CYAN : UiKit.WHITE, UiKit.BOLD, 0, true);
             if (match.players.length > 1) {
-                UiKit.text(box, r.valR, rightColX, y + 4, 14, r.winR ? CYAN : UiKit.WHITE, UiKit.BOLD, 0, true);
+                UiKit.text(box, r.valR, rightColX, y + 3, valSizeR, r.winR ? CYAN : UiKit.WHITE, UiKit.BOLD, 0, true);
             }
             y += rowH;
         }
 
         // Dodge Directions 3x3 Heatmaps
-        var gridY = y + 8;
+        var gridY = y + 6;
         UiKit.text(box, "DODGE DIRECTIONS", 24, gridY + 34, 13, MUTED, UiKit.BOLD);
         drawDodgeGrid(box, pL.dodgeGrid, pL.color, leftColX - 52, gridY);
         if (match.players.length > 1) {
             drawDodgeGrid(box, pR.dodgeGrid, pR.color, rightColX - 52, gridY);
         }
+    }
+
+    static function formatAps(p:GameReviewPlayer):String {
+        return "Peak " + p.apsPeak
+            + " | Avg " + GameReviewData.formatDecimal(p.apsAvg, true)
+            + " | Med " + GameReviewData.formatDecimal(p.apsMedian, false)
+            + " | Low " + p.apsLowest;
     }
 
     function drawPlayerHeader(

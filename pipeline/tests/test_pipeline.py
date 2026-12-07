@@ -3643,17 +3643,66 @@ class TestGameReviewMain {{
         assertEq(m4.players[0].damageDealt, 20, "team friendly-fire excluded from attacker damageDealt");
         assertEq(m4.players[1].damageTaken, 15, "teammate still records damageTaken");
 
-        // 5. JSON round-trip & GameReviewStore persistence
+        // 5. Actions per second (popcount, formatDecimal, even & odd medians, partial-second exclusion, rollback)
+        assertEq(GameReviewData.popcount(0), 0, "popcount(0)");
+        assertEq(GameReviewData.popcount(0x3FDF), 13, "popcount(0x3FDF)");
+        assertEq(GameReviewData.formatDecimal(5.0, false), "5", "formatDecimal 5.0 no force");
+        assertEq(GameReviewData.formatDecimal(5.0, true), "5.0", "formatDecimal 5.0 forced");
+        assertEq(GameReviewData.formatDecimal(4.67, false), "4.7", "formatDecimal rounding");
+
+        // 4 full seconds + 250ms trailing partial second: buckets [2, 8, 4, 6]
+        var fAps = new GameReviewFold();
+        fAps.slotFor(1); fAps.slotFor(2);
+        fAps.recordTick(1000, 3, 0, 0);
+        fAps.recordInputPresses(1100, 1, 2); // sec 0 -> 2
+        fAps.recordInputPresses(2100, 1, 5);
+        fAps.recordInputPresses(2500, 1, 3); // sec 1 -> 8
+        fAps.recordInputPresses(3200, 1, 4); // sec 2 -> 4
+        fAps.recordInputPresses(4400, 1, 6); // sec 3 -> 6
+        fAps.recordInputPresses(5100, 1, 99); // bogus rollback press
+        fAps.rollback(5050);
+        fAps.recordInputPresses(5150, 1, 1); // trailing partial second (4250ms total -> 4 full secs)
+        fAps.recordTick(5250, 3, 0, 0);
+        var mAps = fAps.build("STOCK", "Brawlhaven", false, roster, 1000);
+        var pAps = mAps.players[0];
+        assertEq(pAps.apsPeak, 8, "APS even peak");
+        assertEq(pAps.apsLowest, 2, "APS even lowest (partial second excluded)");
+        assertEq(pAps.apsAvg, 5.0, "APS even average");
+        assertEq(pAps.apsMedian, 5.0, "APS even median (4+6)/2");
+
+        // Odd-length match (3 full seconds): buckets [1, 9, 4]
+        var fOdd = new GameReviewFold();
+        fOdd.slotFor(1); fOdd.slotFor(2);
+        fOdd.recordTick(1000, 3, 0, 0);
+        fOdd.recordInputPresses(1100, 1, 1); // sec 0 -> 1
+        fOdd.recordInputPresses(2200, 1, 9); // sec 1 -> 9
+        fOdd.recordInputPresses(3300, 1, 4); // sec 2 -> 4
+        fOdd.recordTick(4000, 3, 0, 0);
+        var mOdd = fOdd.build("STOCK", "Brawlhaven", false, roster, 1000);
+        assertEq(mOdd.players[0].apsPeak, 9, "APS odd peak");
+        assertEq(mOdd.players[0].apsLowest, 1, "APS odd lowest");
+        assertEq(mOdd.players[0].apsAvg, 4.7, "APS odd avg 14/3 = 4.7");
+        assertEq(mOdd.players[0].apsMedian, 4.0, "APS odd median = 4");
+
+        // 6. JSON round-trip & GameReviewStore persistence
         GameReviewStore.dirOverride = __JSON_DIR__;
         GameReviewStore.clearCache();
         var replayName = "[2026-12-06] Scarlet vs Ember (1).replay";
         assertEq(GameReviewStore.has(replayName), false, "no sidecar yet");
-        var saved = GameReviewStore.save(replayName, m);
+        var saved = GameReviewStore.save(replayName, mAps);
         assertEq(saved, true, "sidecar saved");
         GameReviewStore.clearCache();
         assertEq(GameReviewStore.has(replayName), true, "sidecar exists after cache clear");
         var loaded = GameReviewStore.load(replayName);
         assertEq(loaded != null, true, "loaded non-null");
+        assertEq(loaded.players[0].apsPeak, 8, "loaded p1 apsPeak");
+        assertEq(loaded.players[0].apsAvg, 5.0, "loaded p1 apsAvg");
+        assertEq(loaded.players[0].apsMedian, 5.0, "loaded p1 apsMedian");
+        assertEq(loaded.players[0].apsLowest, 2, "loaded p1 apsLowest");
+        var saved1 = GameReviewStore.save(replayName, m);
+        assertEq(saved1, true, "sidecar overwritten");
+        GameReviewStore.clearCache();
+        loaded = GameReviewStore.load(replayName);
         assertEq(loaded.players[0].damageDealt, 58, "loaded p1 damageDealt");
         assertEq(loaded.players[0].bestStringHits, 3, "loaded p1 bestStringHits");
         assertEq(loaded.players[0].dodgeGrid[3], 1, "loaded p1 dodgeGrid");
