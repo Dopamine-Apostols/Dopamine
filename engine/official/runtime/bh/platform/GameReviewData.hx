@@ -26,6 +26,10 @@ class GameReviewDamagePoint {
     public var timeMs:Int;
     public var damage:Int;
     public var isKO:Bool;
+    /** On a KO point: the killer's entId, 0 for a self-KO, -1 when unknown (older sidecars). */
+    public var killerEnt:Int = -1;
+    /** On a KO point: display name of the attack that landed the KO, "" when unknown. */
+    public var attack:String = "";
 
     public function new(timeMs:Int, damage:Int, isKO:Bool = false) {
         this.timeMs = timeMs;
@@ -321,7 +325,12 @@ class GameReviewData {
         for (p in match.players) {
             var curve:Array<Dynamic> = [];
             for (pt in p.damageCurve) {
-                curve.push({t: pt.timeMs, d: pt.damage, k: pt.isKO});
+                var o:Dynamic = {t: pt.timeMs, d: pt.damage, k: pt.isKO};
+                if (pt.isKO && pt.killerEnt >= 0) {
+                    o.ke = pt.killerEnt;
+                    o.a = pt.attack;
+                }
+                curve.push(o);
             }
             var atks:Array<Dynamic> = [];
             for (a in p.attacks) {
@@ -448,11 +457,12 @@ class GameReviewData {
                     var cArr:Array<Dynamic> = cast item.damageCurve;
                     for (pt in cArr) {
                         if (pt == null) continue;
-                        p.damageCurve.push(new GameReviewDamagePoint(
-                            asInt(pt.t, 0),
-                            asInt(pt.d, 0),
-                            pt.k == true
-                        ));
+                        var point = new GameReviewDamagePoint(asInt(pt.t, 0), asInt(pt.d, 0), pt.k == true);
+                        if (point.isKO && pt.ke != null) {
+                            point.killerEnt = asInt(pt.ke, -1);
+                            point.attack = pt.a != null ? Std.string(pt.a) : "";
+                        }
+                        p.damageCurve.push(point);
                     }
                 }
                 if (item.attacks != null && Std.isOfType(item.attacks, Array)) {
@@ -974,25 +984,30 @@ class GameReviewFold {
                     var killerId = ev.entB;
                     if (vic != null) {
                         vic.player.falls++;
+                        var koBy = 0;
+                        var koAttack = "";
                         if (killerId <= 0 || killerId == ev.entA) {
                             vic.player.selfKos++;
                         } else {
                             var killer = accByEnt.get(killerId);
                             var teamKill = isTeams && killer != null && killer.player.team != 0 && killer.player.team == vic.player.team;
-                            if (killer != null && !teamKill) {
-                                killer.player.kos++;
-                                if (vic.lastHitAttackerId == killerId && vic.lastHitAttackKey != "") {
-                                    var kAtk = killer.attackMap.get(vic.lastHitAttackKey);
-                                    if (kAtk != null) kAtk.atk.kos++;
+                            if (killer != null) koBy = killerId;
+                            if (killer != null && vic.lastHitAttackerId == killerId && vic.lastHitAttackKey != "") {
+                                var kAtk = killer.attackMap.get(vic.lastHitAttackKey);
+                                if (kAtk != null) {
+                                    koAttack = kAtk.atk.name;
+                                    if (!teamKill) kAtk.atk.kos++;
                                 }
                             }
+                            if (killer != null && !teamKill) killer.player.kos++;
                         }
                         var peakRounded = Math.round(vic.stockDmgF);
                         var curve = vic.player.damageCurve;
-                        if (curve.length > 0 && relMs > curve[curve.length - 1].timeMs) {
-                            curve.push(new GameReviewDamagePoint(relMs, peakRounded, true));
-                        } else if (curve.length > 0) {
-                            curve.push(new GameReviewDamagePoint(relMs, peakRounded, true));
+                        if (curve.length > 0) {
+                            var koPoint = new GameReviewDamagePoint(relMs, peakRounded, true);
+                            koPoint.killerEnt = koBy;
+                            koPoint.attack = koAttack;
+                            curve.push(koPoint);
                         }
                         curve.push(new GameReviewDamagePoint(relMs, 0, false));
                         vic.stockDmgF = 0.0;

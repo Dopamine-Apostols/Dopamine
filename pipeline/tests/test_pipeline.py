@@ -3625,6 +3625,16 @@ class TestGameReviewMain {{
         }}
         assertEq(koMarker, true, "p2 damage curve has KO marker at 58 dmg");
 
+        // KO points carry the killer and the attack (Game Review damage tab KO cards)
+        var koPt:GameReviewDamagePoint = null;
+        for (pt in p2.damageCurve) if (pt.isKO) koPt = pt;
+        assertEq(koPt.killerEnt, 1, "p2 KO point credits entId 1");
+        assertEq(koPt.attack, "Hammer Down Heavy", "p2 KO point attack name");
+        var selfPt:GameReviewDamagePoint = null;
+        for (pt in p1.damageCurve) if (pt.isKO) selfPt = pt;
+        assertEq(selfPt.killerEnt, 0, "p1 self-KO point has killerEnt 0");
+        assertEq(selfPt.attack, "", "p1 self-KO point has no attack");
+
         // 4. 4-player teams friendly-fire exclusion
         var f4 = new GameReviewFold();
         f4.slotFor(1); f4.slotFor(2); f4.slotFor(3); f4.slotFor(4);
@@ -3707,6 +3717,12 @@ class TestGameReviewMain {{
         assertEq(loaded.players[0].bestStringHits, 3, "loaded p1 bestStringHits");
         assertEq(loaded.players[0].dodgeGrid[3], 1, "loaded p1 dodgeGrid");
         assertEq(loaded.players[1].damageCurve.length, m.players[1].damageCurve.length, "loaded curve length");
+        var loadedKo:GameReviewDamagePoint = null;
+        for (pt in loaded.players[1].damageCurve) if (pt.isKO) loadedKo = pt;
+        assertEq(loadedKo.killerEnt, 1, "loaded KO point killer");
+        assertEq(loadedKo.attack, "Hammer Down Heavy", "loaded KO point attack");
+        var plain = new GameReviewDamagePoint(5, 10, false);
+        assertEq(plain.killerEnt, -1, "non-KO point has unknown killer");
     }}
 }}
 """,
