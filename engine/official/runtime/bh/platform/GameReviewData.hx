@@ -64,6 +64,10 @@ class GameReviewPlayer {
     public var bestComboDamage:Int;
     public var bestStringHits:Int;
     public var bestStringDamage:Int;
+    public var apsPeak:Int;
+    public var apsAvg:Float;
+    public var apsMedian:Float;
+    public var apsLowest:Int;
     public var damageCurve:Array<GameReviewDamagePoint>;
     public var attacks:Array<GameReviewAttack>;
 
@@ -97,6 +101,10 @@ class GameReviewPlayer {
         bestComboDamage = 0;
         bestStringHits = 0;
         bestStringDamage = 0;
+        apsPeak = 0;
+        apsAvg = 0.0;
+        apsMedian = 0.0;
+        apsLowest = 0;
         damageCurve = [];
         attacks = [];
     }
@@ -191,6 +199,7 @@ private class FoldPlayerAcc {
     public var lastHitTick:Int = -1;
     public var bestComboDmgF:Float = 0.0;
     public var bestStringDmgF:Float = 0.0;
+    public var apsBuckets:Array<Int> = [];
 
     public function new(p:GameReviewPlayer) {
         this.player = p;
@@ -217,6 +226,7 @@ class GameReviewData {
     public static inline var EV_POWER_USE:Int = 5;
     public static inline var EV_HIT:Int = 6;
     public static inline var EV_KILL:Int = 7;
+    public static inline var EV_INPUT:Int = 8;
 
     public static inline var STRING_WINDOW_MS:Int = 1500;
 
@@ -284,6 +294,27 @@ class GameReviewData {
         return mins + ":" + (secs < 10 ? "0" + secs : "" + secs);
     }
 
+    public static function popcount(mask:Int):Int {
+        var m = mask;
+        var count = 0;
+        while (m != 0) {
+            m &= m - 1;
+            count++;
+        }
+        return count;
+    }
+
+    public static function formatDecimal(v:Float, forceDecimal:Bool = false):String {
+        var neg = v < 0;
+        var absV = neg ? -v : v;
+        var tenths = Math.round(absV * 10.0);
+        var whole = Std.int(tenths / 10);
+        var frac = tenths % 10;
+        var prefix = (neg && tenths > 0) ? "-" : "";
+        if (frac == 0 && !forceDecimal) return prefix + whole;
+        return prefix + whole + "." + frac;
+    }
+
     public static function toJson(match:GameReviewMatch):String {
         if (match == null) return "{}";
         var pList:Array<Dynamic> = [];
@@ -334,6 +365,10 @@ class GameReviewData {
                 bestComboDamage: p.bestComboDamage,
                 bestStringHits: p.bestStringHits,
                 bestStringDamage: p.bestStringDamage,
+                apsPeak: p.apsPeak,
+                apsAvg: p.apsAvg,
+                apsMedian: p.apsMedian,
+                apsLowest: p.apsLowest,
                 damageCurve: curve,
                 attacks: atks
             });
@@ -404,6 +439,10 @@ class GameReviewData {
                 p.bestComboDamage = asInt(item.bestComboDamage, 0);
                 p.bestStringHits = asInt(item.bestStringHits, 0);
                 p.bestStringDamage = asInt(item.bestStringDamage, 0);
+                p.apsPeak = asInt(item.apsPeak, 0);
+                p.apsAvg = asFloat(item.apsAvg, 0.0);
+                p.apsMedian = asFloat(item.apsMedian, 0.0);
+                p.apsLowest = asInt(item.apsLowest, 0);
 
                 if (item.damageCurve != null && Std.isOfType(item.damageCurve, Array)) {
                     var cArr:Array<Dynamic> = cast item.damageCurve;
@@ -653,6 +692,25 @@ class GameReviewFold {
         });
     }
 
+    public function recordInputPresses(tick:Int, entId:Int, count:Int):Void {
+        if (count <= 0) return;
+        events.push({
+            kind: GameReviewData.EV_INPUT,
+            tick: tick,
+            entA: entId,
+            entB: 0,
+            dirMask: count,
+            airborne: false,
+            wasStunned: false,
+            damage: 0.0,
+            seq: 0,
+            isThrow: false,
+            atkKey: "",
+            atkName: "",
+            weaponKey: ""
+        });
+    }
+
     public function rollback(rollbackTick:Int):Void {
         while (events.length > 0 && events[events.length - 1].tick >= rollbackTick) {
             events.pop();
@@ -707,6 +765,12 @@ class GameReviewFold {
         for (t in tickTimes) if (t > tEnd) tEnd = t;
         for (ev in events) if (ev.tick > tEnd) tEnd = ev.tick;
         match.durationMs = tEnd > t0 ? (tEnd - t0) : 0;
+
+        var numSecs = Std.int(Math.floor(match.durationMs / 1000.0));
+        if (numSecs <= 0 && match.durationMs > 0) numSecs = 1;
+        for (acc in accByEnt) {
+            acc.apsBuckets = [for (_ in 0...numSecs) 0];
+        }
 
         // Air & Wall time percentages from tick masks
         var activeTicks = new Map<Int, Int>();
@@ -941,6 +1005,15 @@ class GameReviewFold {
                         }
                     }
 
+                case GameReviewData.EV_INPUT:
+                    var acc = accByEnt.get(ev.entA);
+                    if (acc != null && numSecs > 0) {
+                        var secIdx = Std.int(Math.floor(relMs / 1000.0));
+                        if (secIdx >= 0 && secIdx < numSecs) {
+                            acc.apsBuckets[secIdx] += ev.dirMask;
+                        }
+                    }
+
                 default:
             }
         }
@@ -953,6 +1026,28 @@ class GameReviewFold {
             var p = acc.player;
             p.damageDealt = Math.round(acc.dmgDealtF);
             p.damageTaken = Math.round(acc.dmgTakenF);
+
+            if (numSecs > 0 && acc.apsBuckets.length == numSecs) {
+                var sum = 0;
+                var peak = acc.apsBuckets[0];
+                var lowest = acc.apsBuckets[0];
+                for (c in acc.apsBuckets) {
+                    sum += c;
+                    if (c > peak) peak = c;
+                    if (c < lowest) lowest = c;
+                }
+                p.apsPeak = peak;
+                p.apsLowest = lowest;
+                p.apsAvg = Math.round((sum / numSecs) * 10.0) / 10.0;
+                var sorted = acc.apsBuckets.copy();
+                sorted.sort(function(a:Int, b:Int):Int return a - b);
+                var mid = Std.int(numSecs / 2);
+                if ((numSecs & 1) == 1) {
+                    p.apsMedian = sorted[mid];
+                } else {
+                    p.apsMedian = Math.round(((sorted[mid - 1] + sorted[mid]) * 0.5) * 10.0) / 10.0;
+                }
+            }
 
             var endRounded = Math.round(acc.stockDmgF);
             var curve = p.damageCurve;

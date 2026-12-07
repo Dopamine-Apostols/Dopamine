@@ -13,6 +13,8 @@ typedef PowerLabel = {
  * Relies exclusively on stable/aliased fields and structural reflection (no obfuscated FFDec IDs).
  */
 class GameReviewRecorder {
+    static inline var INPUT_PRESS_MASK:Int = 0x3FDF;
+
     public static var lastMatchReview:Null<GameReviewMatch> = null;
 
     static var fold:GameReviewFold = new GameReviewFold();
@@ -374,6 +376,17 @@ class GameReviewRecorder {
                     wallMask |= bit;
                 }
             }
+
+            try {
+                if (ent.mPlayerInput != null) {
+                    var prevMask = t >= 16
+                        ? (port.runtime.As3.toInt(ent.mPlayerInput.FindInputStateForTime(port.runtime.As3.toUInt(t - 16))) & INPUT_PRESS_MASK)
+                        : 0;
+                    var curMask = port.runtime.As3.toInt(ent.mPlayerInput.FindInputStateForTime(tickTime)) & INPUT_PRESS_MASK;
+                    var cnt = GameReviewData.popcount(curMask & (~prevMask));
+                    if (cnt > 0) fold.recordInputPresses(t, entId, cnt);
+                }
+            } catch (_:Dynamic) {}
         }
         fold.recordTick(t, activeMask, airMask, wallMask);
     }
