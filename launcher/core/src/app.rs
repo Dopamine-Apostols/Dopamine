@@ -1819,7 +1819,9 @@ pub fn run_launcher<P: PlatformLauncher + 'static>(platform: P) -> eframe::Resul
         options,
         Box::new(move |cc| {
             apply_theme(&cc.egui_ctx, accent);
-            Ok(Box::new(StudioApp::new(platform)))
+            let app = StudioApp::new(platform);
+            theme::load_local_assets(&cc.egui_ctx, &app.root);
+            Ok(Box::new(app))
         }),
     )
 }

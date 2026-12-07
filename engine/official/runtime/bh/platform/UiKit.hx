@@ -1,5 +1,7 @@
 package bh.platform;
 
+import flash.display.Bitmap;
+import flash.display.BitmapData;
 import flash.display.GradientType;
 import flash.display.Graphics;
 import flash.display.Sprite;
@@ -425,6 +427,38 @@ class UiKit {
      * Menu background drawn in code (the press-kit art cannot ship): arena blue to teal, darker
      * edges, and with `torn` the white and cyan shards of the vanilla menu screens.
      */
+    static var artCache:Map<String, Null<BitmapData>> = new Map();
+
+    /**
+        Local arena art from `ui-assets/` (press-kit material, never committed), which
+        `dopamine.py run` exposes through DOPAMINE_UI_DIR: `background-shapes.png` with the torn
+        shards, `background.png` without. Null when absent, so callers draw `background()`.
+        Each file is decoded once.
+    **/
+    public static function backgroundArt(shapes:Bool):Null<BitmapData> {
+        var name = shapes ? "background-shapes.png" : "background.png";
+        if (artCache.exists(name)) return artCache.get(name);
+        var art:Null<BitmapData> = null;
+        var dir = Sys.getEnv("DOPAMINE_UI_DIR");
+        if (dir != null && dir != "") {
+            var path = haxe.io.Path.join([dir, name]);
+            if (sys.FileSystem.exists(path)) art = BitmapData.fromFile(path);
+        }
+        artCache.set(name, art);
+        return art;
+    }
+
+    /** Scales and centres `bmp` so it fills a w x h area, cropping the overflow (CSS "cover"). **/
+    public static function cover(bmp:Bitmap, w:Float, h:Float):Void {
+        var data = bmp.bitmapData;
+        if (data == null || data.width <= 0 || data.height <= 0) return;
+        var s = Math.max(w / data.width, h / data.height);
+        bmp.scaleX = s;
+        bmp.scaleY = s;
+        bmp.x = Math.round((w - data.width * s) * 0.5);
+        bmp.y = Math.round((h - data.height * s) * 0.5);
+    }
+
     public static function background(g:Graphics, w:Float, h:Float, torn:Bool = false):Void {
         var m = new Matrix();
         m.createGradientBox(w, h, Math.PI * 0.18, 0, 0);

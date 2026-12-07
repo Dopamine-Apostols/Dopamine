@@ -1,6 +1,7 @@
 package bh.platform;
 
 import bh.platform.GameReviewData;
+import flash.display.Bitmap;
 import flash.display.Sprite;
 import flash.display.Stage;
 import flash.events.MouseEvent;
@@ -43,6 +44,7 @@ class GameReviewPanel {
     var stage:Null<Stage> = null;
     var root:Null<Sprite> = null;
     var scrim:Null<Sprite> = null;
+    var backdrop:Null<Bitmap> = null;
     var modal:Null<Sprite> = null;
     var headerLayer:Null<Sprite> = null;
     var bodyLayer:Null<Sprite> = null;
@@ -236,6 +238,12 @@ class GameReviewPanel {
             root = new Sprite();
             // Full-screen background; it swallows clicks so the screen below stays untouched.
             scrim = new Sprite();
+            // Local arena art with the torn shards when ui-assets/ provides it.
+            var art = UiKit.backgroundArt(true);
+            if (art != null) {
+                backdrop = new Bitmap(art, null, true);
+                scrim.addChild(backdrop);
+            }
             root.addChild(scrim);
 
             modal = new Sprite();
@@ -259,7 +267,15 @@ class GameReviewPanel {
         lastH = Std.int(sh);
 
         scrim.graphics.clear();
-        UiKit.background(scrim.graphics, sw, sh, true);
+        if (backdrop != null) {
+            // The filled rect keeps the scrim hit area under the art.
+            scrim.graphics.beginFill(UiKit.ARENA, 1.0);
+            scrim.graphics.drawRect(0, 0, sw, sh);
+            scrim.graphics.endFill();
+            UiKit.cover(backdrop, sw, sh);
+        } else {
+            UiKit.background(scrim.graphics, sw, sh, true);
+        }
 
         var scale = Math.min(sw / PANEL_W, sh / PANEL_H);
         if (scale <= 0) scale = 1.0;
