@@ -4,10 +4,9 @@ import flash.display.DisplayObject;
 import flash.display.Sprite;
 
 /**
- * A legend's avatar fitted in a `size` x `size` box at the origin of `view`: the game's own portrait art
- * (RankedStats.portrait). The game loads that art lazily, so it may not be there yet when a panel is
- * drawn: `placeholder` then stands in, and the icon retries a few times a second until the art shows
- * up or a few seconds have passed.
+ * A legend's avatar fitted in a `size` x `size` box at the origin of `view`: the game's own roster
+ * portrait (`art`). The SWF holding it may not be loaded yet when a panel is drawn: `placeholder` then
+ * stands in, and the icon retries a few times a second until the art shows up or a few seconds have passed.
  */
 class LegendIcon {
     static inline var RETRY_MS:Int = 250;
@@ -37,7 +36,13 @@ class LegendIcon {
         if (tryShow()) return;
         this.placeholder = placeholder;
         if (placeholder != null) view.addChild(placeholder);
-        if (this.portraitName == "") return;
+        if (this.portraitName == "") {
+            if (!reported.exists("")) {
+                reported.set("", true);
+                Platform.log("legend portrait unavailable: the legend has no portrait name");
+            }
+            return;
+        }
         since = port.runtime.As3.getTimer();
         if (pending.length >= MAX_PENDING) pending.shift();
         pending.push(this);
@@ -49,19 +54,42 @@ class LegendIcon {
 
     function tryShow():Bool {
         if (portraitName == "") return false;
-        var art = RankedStats.portrait(portraitName, portraitFile);
-        if (art == null) return false;
-        var b = art.getBounds(art);
+        var clip = art(portraitName, portraitFile);
+        if (clip == null) return false;
+        var b = clip.getBounds(clip);
         if (b == null || b.width <= 0 || b.height <= 0) return false;
         var sc = Math.min(size / b.width, size / b.height);
-        art.scaleX = sc;
-        art.scaleY = sc;
-        art.x = Math.round((size - b.width * sc) * 0.5 - b.x * sc);
-        art.y = Math.round((size - b.height * sc) * 0.5 - b.y * sc);
+        clip.scaleX = sc;
+        clip.scaleY = sc;
+        clip.x = Math.round((size - b.width * sc) * 0.5 - b.x * sc);
+        clip.y = Math.round((size - b.height * sc) * 0.5 - b.y * sc);
         if (placeholder != null && placeholder.parent == view) view.removeChild(placeholder);
-        view.addChild(art);
+        view.addChild(clip);
         resolved = true;
         return true;
+    }
+
+    /**
+     * The legend's portrait art, or null while the game has not loaded it. `portraitName` is the hero type's
+     * `mPortrait` (`a_Roster_Pose_Cassidy`); the icon the game shows is the `M` variant of that symbol, which
+     * lives in UI_Icons.swf. It is taken from whichever loaded SWF exports it, because the SWF file name
+     * read off the hero type is not reliable; the full pose and RankedStats' image-table lookup come after.
+     */
+    public static function art(portraitName:String, portraitFile:String):Null<DisplayObject> {
+        if (portraitName == null || portraitName == "") return null;
+        for (name in symbolNames(portraitName)) {
+            var clip = SwfArt.create(name);
+            if (clip != null) return clip;
+        }
+        return RankedStats.portrait(portraitName, portraitFile);
+    }
+
+    static function symbolNames(portraitName:String):Array<String> {
+        var names = [portraitName + "M"];
+        // A bare legend name ("Cassidy") rather than the symbol: the roster poses follow that pattern.
+        if (!StringTools.startsWith(portraitName, "a_")) names.push("a_Roster_Pose_" + portraitName + "M");
+        names.push(portraitName);
+        return names;
     }
 
     static function poll():Void {
@@ -85,7 +113,8 @@ class LegendIcon {
     static function report(icon:LegendIcon):Void {
         if (reported.exists(icon.portraitName)) return;
         reported.set(icon.portraitName, true);
-        Platform.log("legend portrait unavailable: " + icon.portraitName + "M"
-            + (icon.portraitFile != "" ? " (" + icon.portraitFile + ")" : ""));
+        var name = icon.portraitName + "M";
+        Platform.log("legend portrait unavailable: " + name + ", " + SwfArt.describe(name)
+            + (icon.portraitFile != "" ? "; hero SWF field " + icon.portraitFile : "; no hero SWF field"));
     }
 }

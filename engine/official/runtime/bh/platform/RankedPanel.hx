@@ -204,7 +204,7 @@ class RankedPanel {
         legendPortraitKey = line.legendPortrait;
         legendIconHolder.removeChildren();
         hasLegendIcon = false;
-        var icon = RankedStats.portrait(line.legendPortrait, line.legendPortraitFile);
+        var icon = LegendIcon.art(line.legendPortrait, line.legendPortraitFile);
         if (icon == null) return;
         var b = icon.getBounds(icon);
         if (b == null || b.width <= 0 || b.height <= 0) return;
