@@ -401,9 +401,13 @@ class UiKit {
         return w;
     }
 
-    /** Player / team name plate: red (left) or blue (right) with a white diamond. */
+    /**
+     * Player / team name plate: red (left) or blue (right). Before the name, the avatar of the legend
+     * played when `portrait` is given (the white diamond stands in while the game loads the art),
+     * otherwise the white diamond.
+     */
     public static function namePlate(parent:Sprite, name:String, x:Float, y:Float, w:Float, h:Float, color:Int, size:Float,
-            centered:Bool = true):Sprite {
+            centered:Bool = true, portrait:String = "", portraitFile:String = ""):Sprite {
         var s = new Sprite();
         s.x = x;
         s.y = y;
@@ -412,13 +416,34 @@ class UiKit {
         plate(s.graphics, 0, 0, w, h, color, 1.0, cut, 3.5);
         var t = text(s, name, 0, 0, size, WHITE, HEAVY);
         var r = h * 0.17;
-        fit(t, w - cut * 2 - r * 2 - h * 0.9);
-        var total = r * 2 + h * 0.27 + t.width;
+        var withAvatar = portrait != null && portrait != "";
+        var markW = withAvatar ? avatarSize(h) : r * 2;
+        fit(t, w - cut * 2 - markW - h * 0.9);
+        var total = markW + h * 0.27 + t.width;
         var start = centered ? (w - total) / 2 : cut + h * 0.4;
-        diamond(s.graphics, start + r, h / 2, r, WHITE);
-        t.x = Math.round(start + r * 2 + h * 0.27);
+        if (withAvatar) {
+            var mark = new Sprite();
+            diamond(mark.graphics, markW / 2, markW / 2, r, WHITE);
+            var avatar = new LegendIcon(portrait, portraitFile, markW, mark);
+            avatar.view.x = Math.round(start);
+            avatar.view.y = Math.round((h - markW) / 2);
+            s.addChild(avatar.view);
+        } else {
+            diamond(s.graphics, start + r, h / 2, r, WHITE);
+        }
+        t.x = Math.round(start + markW + h * 0.27);
         t.y = Math.round((h - t.height) / 2);
         return s;
+    }
+
+    /** Side of the legend avatar in a name plate `h` tall. */
+    public static function avatarSize(h:Float):Float {
+        return Math.round(h * 0.86);
+    }
+
+    /** Extra plate width the avatar takes compared with the diamond, for plates sized to their name. */
+    public static function avatarExtra(h:Float):Float {
+        return avatarSize(h) - h * 0.34;
     }
 
     // ------------------------------------------------------------------ backgrounds
