@@ -1,0 +1,204 @@
+{
+  "schema_version": 1,
+  "run_id": "dopaminebh_input_controller_r1",
+  "timestamp": "2026-12-08T17:43:36Z",
+  "client": "dopaminebh",
+  "client_label": "DopamineBH Native (opengl)",
+  "launch_flags": [],
+  "scene": "input_controller",
+  "run_index": 1,
+  "host": {
+    "os": "Linux",
+    "kernel": "7.3.5-2-cachyos",
+    "arch": "x86_64",
+    "cpu_count": 16,
+    "compositor": "Hyprland",
+    "session_type": "wayland",
+    "os_pretty": "CachyOS",
+    "cpu_model": "AMD Ryzen 7 5700X 8-Core Processor",
+    "gpu": "Advanced Micro Devices, Inc. [AMD/ATI] Navi 21 [Radeon RX 6800/6800 XT / 6900 XT] (rev c1)",
+    "monitor": {
+      "name": "DP-1",
+      "width": 2560,
+      "height": 1440,
+      "refresh_hz": 180.0,
+      "scale": 1
+    }
+  },
+  "config": {
+    "fps_cap": 240,
+    "vsync": false,
+    "capture_monitor": "DP-1",
+    "capture_fps": 180,
+    "trials": 40
+  },
+  "metrics": {
+    "total_trials": 40,
+    "valid_trials": 40,
+    "dropped_trials": 0,
+    "mean_ms": 31.569,
+    "median_ms": 31.329,
+    "p95_ms": 39.251,
+    "p99_ms": 42.655,
+    "min_ms": 20.332,
+    "max_ms": 42.655,
+    "stddev_ms": 5.135,
+    "capture_fps": 180,
+    "captured_frames": 15003,
+    "device_type": "gamepad",
+    "roi": {
+      "mode": "auto_grid",
+      "grid": "16x9",
+      "scale": "640x360",
+      "selected_tile": [
+        11,
+        4
+      ]
+    },
+    "internal_input_timing": [
+      {
+        "vsync": false,
+        "key_presses": 0,
+        "pad_changes": 2,
+        "pad_name": "Xbox 360 Controller",
+        "pad_updates_ms": {
+          "p50": 70.8,
+          "p95": 70.8,
+          "max": 70.8
+        },
+        "pad_to_read_ms": {
+          "p50": 0.0,
+          "p95": 0.0,
+          "max": 0.0
+        },
+        "pad_read_count": 2,
+        "pad_to_present_ms": null,
+        "frames_ms": {
+          "p50": 4.1,
+          "p95": 4.1,
+          "max": 25.6
+        },
+        "present_ms": {
+          "p50": 0.1,
+          "p95": 0.1,
+          "max": 4.2
+        }
+      },
+      {
+        "vsync": false,
+        "key_presses": 0,
+        "pad_changes": 26,
+        "pad_name": "Xbox 360 Controller",
+        "pad_updates_ms": {
+          "p50": 70.9,
+          "p95": 80.1,
+          "max": 80.2
+        },
+        "pad_to_read_ms": {
+          "p50": 0.0,
+          "p95": 0.0,
+          "max": 0.0
+        },
+        "pad_read_count": 26,
+        "pad_to_present_ms": null,
+        "frames_ms": {
+          "p50": 4.1,
+          "p95": 4.1,
+          "max": 80.2
+        },
+        "present_ms": {
+          "p50": 0.1,
+          "p95": 0.1,
+          "max": 4.9
+        }
+      },
+      {
+        "vsync": false,
+        "key_presses": 0,
+        "pad_changes": 8,
+        "pad_name": "Xbox 360 Controller",
+        "pad_updates_ms": {
+          "p50": 70.4,
+          "p95": 70.8,
+          "max": 70.8
+        },
+        "pad_to_read_ms": {
+          "p50": 0.1,
+          "p95": 3.9,
+          "max": 3.9
+        },
+        "pad_read_count": 8,
+        "pad_to_present_ms": null,
+        "frames_ms": {
+          "p50": 4.1,
+          "p95": 4.1,
+          "max": 308.5
+        },
+        "present_ms": {
+          "p50": 0.1,
+          "p95": 0.1,
+          "max": 21.8
+        }
+      },
+      {
+        "vsync": false,
+        "key_presses": 0,
+        "pad_changes": 8,
+        "pad_name": "Xbox 360 Controller",
+        "pad_updates_ms": {
+          "p50": 70.9,
+          "p95": 74.6,
+          "max": 74.6
+        },
+        "pad_to_read_ms": {
+          "p50": 0.0,
+          "p95": 0.0,
+          "max": 0.0
+        },
+        "pad_read_count": 8,
+        "pad_to_present_ms": null,
+        "frames_ms": {
+          "p50": 4.1,
+          "p95": 4.1,
+          "max": 126.6
+        },
+        "present_ms": {
+          "p50": 0.1,
+          "p95": 0.1,
+          "max": 4.4
+        }
+      },
+      {
+        "vsync": false,
+        "key_presses": 0,
+        "pad_changes": 56,
+        "pad_name": "Xbox 360 Controller",
+        "pad_updates_ms": {
+          "p50": 79.1,
+          "p95": 83.3,
+          "max": 83.3
+        },
+        "pad_to_read_ms": {
+          "p50": 0.0,
+          "p95": 0.0,
+          "max": 0.0
+        },
+        "pad_read_count": 56,
+        "pad_to_present_ms": null,
+        "frames_ms": {
+          "p50": 4.1,
+          "p95": 4.1,
+          "max": 30.9
+        },
+        "present_ms": {
+          "p50": 0.1,
+          "p95": 0.1,
+          "max": 2.0
+        }
+      }
+    ]
+  },
+  "raw_files": {
+    "trials_csv": "dopaminebh_input_controller_r1.csv"
+  }
+}

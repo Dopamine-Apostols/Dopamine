@@ -1,0 +1,118 @@
+{
+  "schema_version": 1,
+  "run_id": "dopaminebh_input_keyboard_r1",
+  "timestamp": "2026-12-08T21:04:20Z",
+  "client": "dopaminebh",
+  "client_label": "DopamineBH Native (dx11)",
+  "launch_flags": [],
+  "scene": "input_keyboard",
+  "run_index": 1,
+  "host": {
+    "os": "Windows",
+    "kernel": "11",
+    "arch": "AMD64",
+    "cpu_count": 3,
+    "compositor": "DWM",
+    "session_type": "win32",
+    "os_pretty": "Windows 11 Pro 25H2 (Build 26200)",
+    "cpu_model": "AMD Ryzen 7 5700X 8-Core Processor",
+    "gpu": "VMware SVGA 3D",
+    "monitor": {
+      "name": "\\\\.\\DISPLAY1",
+      "width": 2224,
+      "height": 1273,
+      "refresh_hz": 60.0,
+      "scale": 1.0
+    }
+  },
+  "config": {
+    "fps_cap": 240,
+    "vsync": false,
+    "capture_monitor": "\\\\.\\DISPLAY1",
+    "capture_fps": 62.42,
+    "trials": 40
+  },
+  "metrics": {
+    "total_trials": 40,
+    "valid_trials": 39,
+    "dropped_trials": 1,
+    "mean_ms": 22.682,
+    "median_ms": 23.135,
+    "p95_ms": 31.493,
+    "p99_ms": 33.433,
+    "min_ms": 11.297,
+    "max_ms": 33.433,
+    "stddev_ms": 5.099,
+    "capture_fps": 62.42,
+    "monitor_hz": 60,
+    "capture_backend": "mss_bitblt_qpc",
+    "captured_frames": 5204,
+    "device_type": "sendinput",
+    "input_action": "KEY_J",
+    "roi": {
+      "mode": "auto_probe",
+      "probe_box": {
+        "left": 232,
+        "top": 534,
+        "width": 1760,
+        "height": 304
+      },
+      "selected_tile": [
+        6,
+        1
+      ],
+      "probe_score": 19.506,
+      "capture_box": {
+        "left": 510,
+        "top": 521,
+        "width": 160,
+        "height": 140
+      }
+    },
+    "internal_input_timing": [
+      {
+        "vsync": false,
+        "key_presses": 24,
+        "pad_changes": 0,
+        "key_to_present_ms": {
+          "p50": 6.9,
+          "p95": 102.6,
+          "max": 524.2
+        },
+        "frames_ms": {
+          "p50": 4.1,
+          "p95": 4.6,
+          "max": 1833.0
+        },
+        "present_ms": {
+          "p50": 0.1,
+          "p95": 0.4,
+          "max": 49.8
+        }
+      },
+      {
+        "vsync": false,
+        "key_presses": 29,
+        "pad_changes": 0,
+        "key_to_present_ms": {
+          "p50": 3.9,
+          "p95": 4.9,
+          "max": 5.5
+        },
+        "frames_ms": {
+          "p50": 4.1,
+          "p95": 4.1,
+          "max": 21.4
+        },
+        "present_ms": {
+          "p50": 0.1,
+          "p95": 0.4,
+          "max": 3.2
+        }
+      }
+    ]
+  },
+  "raw_files": {
+    "trials_csv": "dopaminebh_input_keyboard_r1.csv"
+  }
+}

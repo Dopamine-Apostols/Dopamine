@@ -83,6 +83,10 @@ class HeapsMain extends hxd.App {
 
 	override function init():Void {
 		makeStage();
+		port.runtime.DopaminePerf.onExitFlush = function() {
+			InputTiming.flush(hxd.Window.getInstance().vsync);
+			BootLog.flush();
+		};
 		port.runtime.input.Pads.source = HeapsPads.start;
 		if (Sys.getEnv("BH_PORT_GPU") != "0") {
 			gpu = new GpuStage3D(engine);
@@ -775,10 +779,9 @@ class HeapsMain extends hxd.App {
 			if (by != "") log("read-back draws' targets got CPU words from: " + by);
 		}
 		if (maxRunSeconds > 0.0 && frames > 1 && now - firstFrameAt >= maxRunSeconds) {
-			port.runtime.DopaminePerf.flushTelemetry(port.runtime.DopaminePerf.nowSeconds());
 			log(port.runtime.DopaminePerf.summaryLine());
 			log("boot: completed BH_PORT_SECONDS=" + maxRunSeconds + " at frame " + frames);
-			BootLog.flush();
+			port.runtime.DopaminePerf.flushAllForExit();
 			flash.desktop.NativeApplication.nativeApplication.exit(0);
 		}
 	}

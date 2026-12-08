@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "host": {
+    "os": "Windows",
+    "kernel": "11",
+    "arch": "AMD64",
+    "cpu_count": 3,
+    "compositor": "DWM",
+    "session_type": "win32",
+    "os_pretty": "Windows 11 Pro 25H2 (Build 26200)",
+    "cpu_model": "AMD Ryzen 7 5700X 8-Core Processor",
+    "gpu": "VMware SVGA 3D",
+    "monitor": {
+      "name": "\\\\.\\DISPLAY1",
+      "width": 2224,
+      "height": 1273,
+      "refresh_hz": 60.0,
+      "scale": 1.0
+    }
+  },
+  "micro": {
+    "arch_tag": 3,
+    "pacer_120hz": {
+      "samples": 120,
+      "p50_us": 0.32,
+      "p95_us": 57.174,
+      "p99_us": 396.987,
+      "max_us": 1098.709
+    },
+    "pacer_240hz": {
+      "samples": 240,
+      "p50_us": 0.124,
+      "p95_us": 12.398,
+      "p99_us": 266.193,
+      "max_us": 1035.104
+    },
+    "udp_ringbuffer": {
+      "skipped": false,
+      "packets_in": 128,
+      "dropped": 0,
+      "jitter_ms": 14.668,
+      "enqueue_to_pop_p50_us": 0.3,
+      "enqueue_to_pop_p95_us": 8.5,
+      "enqueue_to_pop_max_us": 19.9,
+      "send_to_pop_p50_us": 58.8,
+      "send_to_pop_p95_us": 546.9,
+      "send_to_pop_max_us": 1692.7
+    },
+    "memory_mb": 7.188
+  }
+}

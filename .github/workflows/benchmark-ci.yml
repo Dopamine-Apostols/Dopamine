@@ -1,0 +1,77 @@
+name: Micro-Benchmark CI
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  benchmark-micro:
+    name: Native Micro-Bench (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-24.04
+          - macos-15
+          - windows-latest
+    runs-on: ${{ matrix.os }}
+    # macOS runner is advisory: known failures in micro-bench and PresentMon sampler tests, do not block merges
+    continue-on-error: ${{ matrix.os == 'macos-15' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: CLANG64
+          update: false
+          install: mingw-w64-clang-x86_64-clang
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run Python pipeline unit tests
+        shell: bash
+        run: python -m unittest pipeline/tests/test_pipeline.py
+
+      - name: Run native C frame pacer & UDP ringbuffer micro-benchmark
+        shell: bash
+        run: python dopamine.py bench --micro --check --max-p50-us 250 --json build/bench/micro-${{ runner.os }}.json
+
+      - name: Summarize micro-benchmark results
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, os, pathlib
+          p = pathlib.Path(f"build/bench/micro-{os.environ['RUNNER_OS']}.json")
+          data = json.loads(p.read_text(encoding="utf-8"))
+          m = data["micro"]
+          p120, p240, udp = m["pacer_120hz"], m["pacer_240hz"], m["udp_ringbuffer"]
+          udp_row = "skipped (sandbox)" if udp["skipped"] else f"{udp['packets_in']} pkts, {udp['dropped']} dropped, s2p p50={udp['send_to_pop_p50_us']:.2f} us / p95={udp['send_to_pop_p95_us']:.2f} us"
+          lines = [
+              f"### Native C Micro-Benchmark ({os.environ['RUNNER_OS']})",
+              "",
+              "| Benchmark | Metric | Value |",
+              "| --- | --- | --- |",
+              f"| 120 Hz Frame Pacer | p50 / p95 / max wakeup error | {p120['p50_us']:.2f} / {p120['p95_us']:.2f} / {p120['max_us']:.2f} us |",
+              f"| 240 Hz Frame Pacer | p50 / p95 / max wakeup error | {p240['p50_us']:.2f} / {p240['p95_us']:.2f} / {p240['max_us']:.2f} us |",
+              f"| UDP Ringbuffer | Loopback burst (128 pkts) | {udp_row} |",
+              "",
+          ]
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as f:
+                  f.write("\n".join(lines) + "\n")
+          print("\n".join(lines))
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: micro-bench-${{ runner.os }}
+          path: build/bench/micro-${{ runner.os }}.json
+          if-no-files-found: error

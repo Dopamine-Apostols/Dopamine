@@ -47,7 +47,9 @@ class PeerTraining {
         if ((s & (1024 | 2048 | 8192)) != 0) return "close the replay first";
         if ((s & (262144 | 524288)) != 0) return "stop spectating first";
         if ((s & 16) != 0) return "leave the matchmaking queue first";
+        if ((s & 1) != 0) return "game is still loading";
         if (c.mCustomGameData == null || c.mGameSettings == null) return "lobby data not ready";
+        if (GameModeType.GAMEMODE_TRAINING == null) return "game data still loading";
         return null;
     }
 
@@ -209,7 +211,8 @@ class PeerTraining {
 
         // Ensure training game settings use Teams (2v2 combo default: humans on Team 1, dummy on Team 2)
         if (c.mGameSettings != null) {
-            var timed:Dynamic = GameModeType.GetGameModeByName("Training");
+            var timed:Dynamic = GameModeType.GAMEMODE_TRAINING;
+            if (timed == null) timed = GameModeType.GetGameModeByName("TrainingMode");
             if (timed != null) {
                 try c.mGameSettings.LoadGameModeType(timed) catch (_:Dynamic) {}
             }
@@ -226,6 +229,20 @@ class PeerTraining {
             var colorId = Std.int(r[3]);
             var weaponSkins = Std.int(r[4]);
             var rune = Std.int(r[5]);
+            var ht:Dynamic = try port.runtime.As3.index(HeroType.gHeroTypesByID, heroId & 0xFFFF) catch (_:Dynamic) null;
+            if (ht == null) ht = HeroType.DEFAULT_HERO;
+            var costume:Dynamic = costumeId > 0 ? (try port.runtime.As3.index(CostumeType.gCostumeById, costumeId) catch (_:Dynamic) null) : null;
+            if (costume == null && ht != null && ht.mCostumeName != null) {
+                costume = try CostumeType.GetCostumeByName(port.runtime.As3.coerceString(ht.mCostumeName)) catch (_:Dynamic) null;
+            }
+            if (costume == null && HeroType.DEFAULT_HERO != null && HeroType.DEFAULT_HERO.mCostumeName != null) {
+                costume = try CostumeType.GetCostumeByName(port.runtime.As3.coerceString(HeroType.DEFAULT_HERO.mCostumeName)) catch (_:Dynamic) null;
+            }
+            if (costume != null) costumeId = port.runtime.As3.toInt(costume.mCostumeID);
+            if (colorId <= 0 && costume != null) {
+                var cs:Dynamic = try cgd.GetAppropriateColorScheme(port.runtime.As3.toUInt(i), costume, null, 0) catch (_:Dynamic) null;
+                if (cs != null) colorId = port.runtime.As3.toInt(cs.mColorSchemeID);
+            }
             var name:String = r.length > 6 && r[6] != null ? Std.string(r[6]) : (kind == 3 ? "Dummy" : "Player" + (i + 1));
             var team:Int = r.length > 7 ? Std.int(r[7]) : (kind == 3 ? 2 : 1);
 

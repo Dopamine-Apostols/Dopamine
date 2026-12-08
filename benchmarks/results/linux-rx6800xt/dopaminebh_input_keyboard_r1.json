@@ -1,0 +1,144 @@
+{
+  "schema_version": 1,
+  "run_id": "dopaminebh_input_keyboard_r1",
+  "timestamp": "2026-12-08T17:52:01Z",
+  "client": "dopaminebh",
+  "client_label": "DopamineBH Native (opengl)",
+  "launch_flags": [],
+  "scene": "input_keyboard",
+  "run_index": 1,
+  "host": {
+    "os": "Linux",
+    "kernel": "7.3.5-2-cachyos",
+    "arch": "x86_64",
+    "cpu_count": 16,
+    "compositor": "Hyprland",
+    "session_type": "wayland",
+    "os_pretty": "CachyOS",
+    "cpu_model": "AMD Ryzen 7 5700X 8-Core Processor",
+    "gpu": "Advanced Micro Devices, Inc. [AMD/ATI] Navi 21 [Radeon RX 6800/6800 XT / 6900 XT] (rev c1)",
+    "monitor": {
+      "name": "DP-1",
+      "width": 2560,
+      "height": 1440,
+      "refresh_hz": 180.0,
+      "scale": 1
+    }
+  },
+  "config": {
+    "fps_cap": 240,
+    "vsync": false,
+    "capture_monitor": "DP-1",
+    "capture_fps": 180,
+    "trials": 40
+  },
+  "metrics": {
+    "total_trials": 40,
+    "valid_trials": 40,
+    "dropped_trials": 0,
+    "mean_ms": 30.848,
+    "median_ms": 29.969,
+    "p95_ms": 38.654,
+    "p99_ms": 44.854,
+    "min_ms": 22.848,
+    "max_ms": 44.854,
+    "stddev_ms": 5.642,
+    "capture_fps": 180,
+    "captured_frames": 15000,
+    "device_type": "keyboard",
+    "roi": {
+      "mode": "auto_grid",
+      "grid": "16x9",
+      "scale": "640x360",
+      "selected_tile": [
+        11,
+        4
+      ]
+    },
+    "internal_input_timing": [
+      {
+        "vsync": false,
+        "key_presses": 7,
+        "pad_changes": 0,
+        "key_to_present_ms": {
+          "p50": 7.1,
+          "p95": 54.5,
+          "max": 54.5
+        },
+        "frames_ms": {
+          "p50": 4.1,
+          "p95": 4.1,
+          "max": 50.7
+        },
+        "present_ms": {
+          "p50": 0.1,
+          "p95": 0.1,
+          "max": 3.3
+        }
+      },
+      {
+        "vsync": false,
+        "key_presses": 8,
+        "pad_changes": 0,
+        "key_to_present_ms": {
+          "p50": 8.6,
+          "p95": 249.9,
+          "max": 287.8
+        },
+        "frames_ms": {
+          "p50": 4.1,
+          "p95": 4.1,
+          "max": 284.0
+        },
+        "present_ms": {
+          "p50": 0.1,
+          "p95": 0.1,
+          "max": 2.7
+        }
+      },
+      {
+        "vsync": false,
+        "key_presses": 4,
+        "pad_changes": 0,
+        "key_to_present_ms": {
+          "p50": 4.1,
+          "p95": 4.3,
+          "max": 4.3
+        },
+        "frames_ms": {
+          "p50": 4.1,
+          "p95": 4.1,
+          "max": 75.2
+        },
+        "present_ms": {
+          "p50": 0.1,
+          "p95": 0.1,
+          "max": 2.9
+        }
+      },
+      {
+        "vsync": false,
+        "key_presses": 30,
+        "pad_changes": 0,
+        "key_to_present_ms": {
+          "p50": 4.1,
+          "p95": 4.4,
+          "max": 4.4
+        },
+        "frames_ms": {
+          "p50": 4.1,
+          "p95": 4.1,
+          "max": 29.8
+        },
+        "present_ms": {
+          "p50": 0.1,
+          "p95": 0.1,
+          "max": 1.5
+        }
+      }
+    ]
+  },
+  "raw_files": {
+    "trials_csv": "dopaminebh_input_keyboard_r1.csv"
+  }
+}
