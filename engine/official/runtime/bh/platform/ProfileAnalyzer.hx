@@ -50,6 +50,7 @@ class ProfileAnalyzer {
         var initial = new ProfileData(userId, currentName);
         if (core != null && port.runtime.As3.toInt(core.mUncappedVelocityX) == userId) {
             ProfileStats.seedLocalPlayer(initial, core);
+            LocalLegends.apply(initial, core);
         }
         panel.open(initial, stage, close, refresh);
 
@@ -57,6 +58,7 @@ class ProfileAnalyzer {
             if (ticket != generation || !panel.isOpen) return;
             if (core != null && port.runtime.As3.toInt(core.mUncappedVelocityX) == userId) {
                 ProfileStats.seedLocalPlayer(updated, core);
+                LocalLegends.apply(updated, core);
             }
             panel.update(updated);
         });

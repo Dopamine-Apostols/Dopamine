@@ -568,7 +568,7 @@ class ProfilePanel {
 
             placeLegendPortrait(box, leg, cellX, ry + 9, 40);
             label(box, leg.name.toUpperCase(), nameX, ry + 19, 18, UiKit.WHITE, UiKit.HEAVY, LEFT, 250);
-            label(box, "Lvl " + leg.level, nameX, ry + 40, 13, UiKit.CAPTION, UiKit.MEDIUM);
+            label(box, "Lvl " + levelText(leg), nameX, ry + 40, 13, UiKit.CAPTION, UiKit.MEDIUM);
 
             var wrPct = leg.games > 0 ? leg.wins / leg.games : 0.0;
             var wrCol = rateColor(wrPct);
@@ -774,8 +774,12 @@ class ProfilePanel {
                 + (leg.weapon2 != "" ? " / " + ProfileStats.weaponDisplayName(leg.weapon2) : "");
             if (wpair != "") label(box, wpair, cols[1] + 60, ry + 45, 14, UiKit.CAPTION, UiKit.STRONG, LEFT, nameW);
 
-            label(box, Std.string(leg.level), cols[2], ry + 26, 17, UiKit.YELLOW, UiKit.HEAVY);
-            UiKit.meter(g, cols[2], ry + 42, 90, 6, clamp01(leg.xpPercent), UiKit.YELLOW, UiKit.CELL_OFF);
+            if (leg.level > 0) {
+                label(box, Std.string(leg.level), cols[2], ry + 26, 17, UiKit.YELLOW, UiKit.HEAVY);
+                UiKit.meter(g, cols[2], ry + 42, 90, 6, clamp01(leg.xpPercent), UiKit.YELLOW, UiKit.CELL_OFF);
+            } else {
+                label(box, levelText(leg), cols[2], cy, 17, UiKit.CAPTION, UiKit.HEAVY);
+            }
 
             label(box, fmt(leg.games), cols[3], cy, 19, UiKit.WHITE, UiKit.HEAVY);
             label(box, leg.wins + "-" + leg.losses(), cols[4], cy, 17, TEXT, UiKit.STRONG, LEFT, colWidth(cols, 4));
@@ -1492,6 +1496,11 @@ class ProfilePanel {
 
     static inline function rateColor(rate:Float):Int {
         return rate >= 0.5 ? GOOD : BAD;
+    }
+
+    /** The API leaves some legends' level out; "-" says unknown rather than a wrong 0. */
+    static function levelText(leg:LegendStat):String {
+        return leg.level > 0 ? Std.string(leg.level) : "-";
     }
 
     static function starOf(star:Int, elo:Int):Int {
