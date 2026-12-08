@@ -22,4 +22,6 @@ class Hooks {
     public static final pauseMenuPausing = new Hook("pauseMenuPausing");
     public static final beforeSimulation = new Hook("beforeSimulation");
     public static final inputsFlushed = new Hook("inputsFlushed");
+    public static final dropdownBuilt = new Hook("dropdownBuilt");
+    public static final uiInput = new Hook("uiInput");
 }

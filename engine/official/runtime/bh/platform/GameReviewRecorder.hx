@@ -1,0 +1,710 @@
+package bh.platform;
+
+import bh.platform.GameReviewData;
+
+typedef PowerLabel = {
+    key:String,
+    name:String,
+    weaponKey:String
+};
+
+/**
+ * Live match recorder for Game Review.
+ * Relies exclusively on stable/aliased fields and structural reflection (no obfuscated FFDec IDs).
+ */
+class GameReviewRecorder {
+    static inline var INPUT_PRESS_MASK:Int = 0x3FDF;
+
+    public static var lastMatchReview:Null<GameReviewMatch> = null;
+
+    static var fold:GameReviewFold = new GameReviewFold();
+    static var roster:Array<GameReviewRosterEntry> = [];
+    static var rosterByEnt:Map<Int, GameReviewRosterEntry> = new Map();
+    static var attackSeqByEnt:Map<Int, Int> = new Map();
+    static var throwSeqByEnt:Map<Int, Int> = new Map();
+
+    static var recording:Bool = false;
+    static var startTick:Int = -1;
+    static var matchMode:String = "STOCK";
+    static var matchMap:String = "";
+    static var matchIsTeams:Bool = false;
+    static var finalized:Null<GameReviewMatch> = null;
+    static var savedReplayPath:Null<String> = null;
+
+    static var powerIndex:Null<Map<String, {weaponKey:String, slotName:String}>> = null;
+    static var costumeToHero:Null<Map<Int, Dynamic>> = null;
+    static var heroPortraitSwfField:Null<String> = null;
+    static var heroPortraitSwfChecked:Bool = false;
+
+    static final WEAPON_DISPLAY:Map<String, String> = [
+        "RocketLance" => "Rocket Lance",
+        "Pistol" => "Blasters",
+        "Fists" => "Gauntlets",
+        "Boots" => "Battle Boots",
+        "Hammer" => "Hammer",
+        "Sword" => "Sword",
+        "Spear" => "Spear",
+        "Katar" => "Katar",
+        "Axe" => "Axe",
+        "Bow" => "Bow",
+        "Scythe" => "Scythe",
+        "Cannon" => "Cannon",
+        "Orb" => "Orb",
+        "Greatsword" => "Greatsword",
+        "Chakram" => "Chakram",
+        "Unarmed" => "Unarmed"
+    ];
+
+    static final SLOT_NAMES:Map<Int, String> = [
+        1 => "Neutral Light",
+        2 => "Side Light",
+        3 => "Down Light",
+        4 => "Neutral Air",
+        5 => "Side Air",
+        6 => "Down Air",
+        7 => "Side Heavy",
+        8 => "Down Heavy",
+        9 => "Recovery",
+        10 => "Ground Pound",
+        11 => "Neutral Heavy"
+    ];
+
+    static final GADGET_NAMES:Map<String, String> = [
+        "BouncyBomb" => "Bomb",
+        "ProximityMine" => "Mine",
+        "SpikeBall" => "Spikeball",
+        "SidekickSummoner" => "Horn",
+        "BubbleBomb" => "Bubble Bomb"
+    ];
+
+    /** Pure power-name resolver (testable in Haxe `--interp` without game classes). */
+    public static function resolveLabel(
+        powerName:String,
+        parentItem:String,
+        slotIdx:Int,
+        isThrow:Bool,
+        isAir:Bool
+    ):PowerLabel {
+        var wk = normalizeWeaponKey(parentItem);
+        if (isThrow) {
+            if (wk != "" && WEAPON_DISPLAY.exists(wk)) {
+                var disp = WEAPON_DISPLAY.get(wk);
+                var name = wk == "Unarmed" ? "Item Throw" : (disp + " Throw");
+                return {key: wk + "_Throw", name: name, weaponKey: wk == "Unarmed" ? "" : wk};
+            }
+            if (parentItem != null && GADGET_NAMES.exists(parentItem)) {
+                var gName = GADGET_NAMES.get(parentItem) + " Throw";
+                return {key: parentItem + "_Throw", name: gName, weaponKey: ""};
+            }
+            return {key: "Throw", name: "Item Throw", weaponKey: ""};
+        }
+
+        if (slotIdx > 0 && SLOT_NAMES.exists(slotIdx)) {
+            var sName = SLOT_NAMES.get(slotIdx);
+            var disp = weaponDisplay(wk);
+            if (disp != "") {
+                return {key: wk + "_" + sName, name: disp + " " + sName, weaponKey: wk == "Unarmed" ? "" : wk};
+            }
+        }
+
+        if (parentItem != null && GADGET_NAMES.exists(parentItem)) {
+            var gLabel = GADGET_NAMES.get(parentItem);
+            return {key: "Gadget_" + parentItem, name: gLabel, weaponKey: ""};
+        }
+
+        var pn = powerName != null ? StringTools.trim(powerName) : "";
+        if (pn == "") {
+            var disp = weaponDisplay(wk);
+            if (disp != "") return {key: wk + "_Attack", name: disp + " Attack", weaponKey: wk == "Unarmed" ? "" : wk};
+            return {key: "Unknown", name: "Attack", weaponKey: ""};
+        }
+
+        if (pn.indexOf("Clash") == 0) {
+            var disp = weaponDisplay(wk);
+            if (disp != "") return {key: wk + "_Clash", name: disp + " Clash", weaponKey: wk == "Unarmed" ? "" : wk};
+            return {key: "Clash", name: "Clash", weaponKey: ""};
+        }
+
+        // Heuristic parsing of standard Brawlhalla power names (e.g. HammerNair, RocketLanceSsig, SwordDlight)
+        var lower = pn.toLowerCase();
+        var suffixes:Array<{suf:String, label:String}> = [
+            {suf: "nlight", label: "Neutral Light"},
+            {suf: "slight", label: "Side Light"},
+            {suf: "dlight", label: "Down Light"},
+            {suf: "nair", label: "Neutral Air"},
+            {suf: "sair", label: "Side Air"},
+            {suf: "dair", label: "Down Air"},
+            {suf: "nsig", label: "Neutral Heavy"},
+            {suf: "ssig", label: "Side Heavy"},
+            {suf: "dsig", label: "Down Heavy"},
+            {suf: "nheavy", label: "Neutral Heavy"},
+            {suf: "sheavy", label: "Side Heavy"},
+            {suf: "dheavy", label: "Down Heavy"},
+            {suf: "recovery", label: "Recovery"},
+            {suf: "groundpound", label: "Ground Pound"},
+            {suf: "gp", label: "Ground Pound"}
+        ];
+        for (item in suffixes) {
+            if (StringTools.endsWith(lower, item.suf) && lower.length > item.suf.length) {
+                var prefix = pn.substr(0, pn.length - item.suf.length);
+                var pwk = normalizeWeaponKey(prefix);
+                if (pwk == "" && wk != "") pwk = wk;
+                var disp = weaponDisplay(pwk);
+                if (disp != "") {
+                    return {key: pwk + "_" + item.label, name: disp + " " + item.label, weaponKey: pwk == "Unarmed" ? "" : pwk};
+                }
+            }
+        }
+
+        var fallbackDisp = weaponDisplay(wk);
+        if (fallbackDisp != "") {
+            var moveGuess = isAir ? "Air Attack" : "Attack";
+            return {key: wk + "_" + pn, name: fallbackDisp + " " + moveGuess, weaponKey: wk == "Unarmed" ? "" : wk};
+        }
+        return {key: pn, name: pn, weaponKey: ""};
+    }
+
+    public static function weaponDisplay(weaponKey:String):String {
+        if (weaponKey == null || weaponKey == "") return "";
+        if (WEAPON_DISPLAY.exists(weaponKey)) return WEAPON_DISPLAY.get(weaponKey);
+        return weaponKey;
+    }
+
+    static function normalizeWeaponKey(raw:String):String {
+        if (raw == null || raw == "") return "";
+        var s = StringTools.trim(raw);
+        if (WEAPON_DISPLAY.exists(s)) return s;
+        var low = s.toLowerCase();
+        for (k in WEAPON_DISPLAY.keys()) {
+            if (k.toLowerCase() == low) return k;
+        }
+        if (low == "lance") return "RocketLance";
+        if (low == "blasters") return "Pistol";
+        if (low == "gauntlets") return "Fists";
+        if (low == "boots" || low == "battleboots") return "Boots";
+        if (low == "katars") return "Katar";
+        return "";
+    }
+
+    #if !eval
+    static function ensurePowerIndex():Void {
+        if (powerIndex != null) return;
+        var idx = new Map<String, {weaponKey:String, slotName:String}>();
+        try {
+            var items:Dynamic = ItemType.gItemTypesByID;
+            if (items != null) {
+                var len = port.runtime.As3.toInt(items.length);
+                for (i in 0...len) {
+                    var it:Dynamic = port.runtime.As3.index(items, i);
+                    if (it == null) continue;
+                    var isWeapon = port.runtime.As3.toBool(it.mbWeapon);
+                    var isUnarmed = (it == ItemType.UNARMED_STANCE) || Std.string(it.mItemName) == "Unarmed";
+                    if (!isWeapon && !isUnarmed) continue;
+                    var baseW = isUnarmed ? "Unarmed" : Std.string(it.mBaseWeapon != null && it.mBaseWeapon != "" ? it.mBaseWeapon : it.mItemName);
+                    var wk = normalizeWeaponKey(baseW);
+                    if (wk == "") wk = baseW;
+                    var plist:Dynamic = it.mPowerList;
+                    if (plist == null) continue;
+                    var plen = port.runtime.As3.toInt(plist.length);
+                    for (slot in 1...12) {
+                        if (slot >= plen) break;
+                        var pName:Dynamic = port.runtime.As3.index(plist, slot);
+                        if (pName == null) continue;
+                        var ps = StringTools.trim(Std.string(pName));
+                        if (ps == "" || !SLOT_NAMES.exists(slot)) continue;
+                        idx.set(ps, {weaponKey: wk, slotName: SLOT_NAMES.get(slot)});
+                    }
+                }
+            }
+        } catch (_:Dynamic) {}
+
+        var cMap = new Map<Int, Dynamic>();
+        try {
+            var heroes:Dynamic = HeroType.gHeroTypesList;
+            if (heroes != null) {
+                var hlen = port.runtime.As3.toInt(heroes.length);
+                for (i in 0...hlen) {
+                    var h:Dynamic = port.runtime.As3.index(heroes, i);
+                    if (h == null) continue;
+                    var w1 = normalizeWeaponKey(Std.string(h.mBaseWeapon1));
+                    var w2 = normalizeWeaponKey(Std.string(h.mBaseWeapon2));
+                    registerSig(idx, h.mSpecialPower1, w1, "Neutral Heavy");
+                    registerSig(idx, h.mSpecialPower1_Forward, w1, "Side Heavy");
+                    registerSig(idx, h.mSpecialPower1_Down, w1, "Down Heavy");
+                    registerSig(idx, h.mSpecialPower2, w2, "Neutral Heavy");
+                    registerSig(idx, h.mSpecialPower2_Forward, w2, "Side Heavy");
+                    registerSig(idx, h.mSpecialPower2_Down, w2, "Down Heavy");
+
+                    var costumes:Dynamic = h.mCostumes;
+                    if (costumes != null) {
+                        var clen = port.runtime.As3.toInt(costumes.length);
+                        for (j in 0...clen) {
+                            var c:Dynamic = port.runtime.As3.index(costumes, j);
+                            if (c != null) {
+                                var cid = port.runtime.As3.toInt(c.mCostumeID);
+                                if (cid > 0) cMap.set(cid, h);
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (_:Dynamic) {}
+
+        if (idx.iterator().hasNext()) powerIndex = idx;
+        if (cMap.iterator().hasNext()) costumeToHero = cMap;
+    }
+
+    static function registerSig(
+        idx:Map<String, {weaponKey:String, slotName:String}>,
+        pName:Dynamic,
+        wk:String,
+        slotName:String
+    ):Void {
+        if (pName == null || wk == "") return;
+        var s = StringTools.trim(Std.string(pName));
+        if (s != "") idx.set(s, {weaponKey: wk, slotName: slotName});
+    }
+
+    static function rootOriginPower(power:Dynamic):Dynamic {
+        var cur = power;
+        for (_ in 0...4) {
+            if (cur == null) break;
+            var orig:Dynamic = cur.mOriginPower;
+            if (orig == null) break;
+            var os = StringTools.trim(Std.string(orig));
+            if (os == "" || os == "VARIABLE") break;
+            try {
+                var next:Dynamic = PowerType.GetPowerByName(os);
+                if (next == null || next == cur) break;
+                cur = next;
+            } catch (_:Dynamic) {
+                break;
+            }
+        }
+        return cur;
+    }
+
+    static function resolvePowerType(power:Dynamic, slotIdx:Int = 0):PowerLabel {
+        if (power == null) return {key: "Unknown", name: "Attack", weaponKey: ""};
+        ensurePowerIndex();
+        var root = rootOriginPower(power);
+        var pName = root.powerName != null ? Std.string(root.powerName) : "";
+        var parentItem = root.parentItem != null ? Std.string(root.parentItem) : "";
+        var isThrow = port.runtime.As3.toBool(power.mbOriginatesFromThrownItem)
+            || port.runtime.As3.toInt(power.targetMethod) == 11
+            || port.runtime.As3.toBool(root.mbOriginatesFromThrownItem)
+            || port.runtime.As3.toInt(root.targetMethod) == 11;
+        var isAir = port.runtime.As3.toBool(root.mbAirPower);
+
+        if (!isThrow && powerIndex != null && pName != "") {
+            var hit = powerIndex.get(pName);
+            if (hit == null && power.powerName != null) {
+                hit = powerIndex.get(Std.string(power.powerName));
+            }
+            if (hit != null) {
+                var disp = weaponDisplay(hit.weaponKey);
+                var wkOut = hit.weaponKey == "Unarmed" ? "" : hit.weaponKey;
+                return {
+                    key: hit.weaponKey + "_" + hit.slotName,
+                    name: disp + " " + hit.slotName,
+                    weaponKey: wkOut
+                };
+            }
+        }
+        return resolveLabel(pName, parentItem, slotIdx, isThrow, isAir);
+    }
+
+    public static function isRecordableCore(core:Dynamic):Bool {
+        if (core == null) return false;
+        if (OnlineTraining.active) return false;
+        var state = port.runtime.As3.toUInt(core.mGameState);
+        // 32768 = Training, 1024|2048|8192 = Replay playback
+        if ((state & (32768 | 1024 | 2048 | 8192)) != 0) return false;
+        return true;
+    }
+
+    public static function onMatchStart():Void {
+        fold.reset();
+        roster = [];
+        rosterByEnt = new Map();
+        attackSeqByEnt = new Map();
+        throwSeqByEnt = new Map();
+        recording = false;
+        startTick = -1;
+        matchMode = "STOCK";
+        matchMap = "";
+        matchIsTeams = false;
+        finalized = null;
+        savedReplayPath = null;
+    }
+
+    public static function onSimTick(core:Dynamic, tickTime:UInt):Void {
+        if (!isRecordableCore(core)) return;
+        var t = port.runtime.As3.toInt(tickTime);
+        if (!recording) {
+            recording = true;
+            startTick = t;
+            captureMatchMeta(core);
+        }
+
+        var ents:Dynamic = core.mEntities;
+        if (ents == null) return;
+        var len = port.runtime.As3.toInt(ents.length);
+        var activeMask = 0;
+        var airMask = 0;
+        var wallMask = 0;
+
+        for (i in 0...len) {
+            var ent:Dynamic = port.runtime.As3.index(ents, i);
+            if (ent == null || ent.mGameStats == null) continue;
+            var entId = port.runtime.As3.toInt(ent.mEntFlags);
+            if (entId <= 0) continue;
+
+            if (!rosterByEnt.exists(entId)) {
+                addRosterEntity(core, ent, entId);
+            }
+            var slot = fold.slotFor(entId);
+            if (slot < 0) continue;
+            var bit = 1 << slot;
+            var nf = port.runtime.As3.toUInt(ent.mNameFloater);
+            if (nf == 0 || nf == 5 || nf == 6) {
+                activeMask |= bit;
+                if (port.runtime.As3.toBool(ent.mbAirborne())) {
+                    airMask |= bit;
+                }
+                if (port.runtime.As3.toUInt(ent.mWallSliding) != 0) {
+                    wallMask |= bit;
+                }
+            }
+
+            try {
+                if (ent.mPlayerInput != null) {
+                    var prevMask = t >= 16
+                        ? (port.runtime.As3.toInt(ent.mPlayerInput.FindInputStateForTime(port.runtime.As3.toUInt(t - 16))) & INPUT_PRESS_MASK)
+                        : 0;
+                    var curMask = port.runtime.As3.toInt(ent.mPlayerInput.FindInputStateForTime(tickTime)) & INPUT_PRESS_MASK;
+                    var cnt = GameReviewData.popcount(curMask & (~prevMask));
+                    if (cnt > 0) fold.recordInputPresses(t, entId, cnt);
+                }
+            } catch (_:Dynamic) {}
+        }
+        fold.recordTick(t, activeMask, airMask, wallMask);
+    }
+
+    static function captureMatchMeta(core:Dynamic):Void {
+        try {
+            var gs:Dynamic = core.mGameSettings;
+            if (gs != null) {
+                if (gs.mScoringType != null && gs.mScoringType.mScoringName != null) {
+                    matchMode = StringTools.trim(Std.string(gs.mScoringType.mScoringName)).toUpperCase();
+                }
+                matchIsTeams = (port.runtime.As3.toUInt(gs.mFlags) & 1) != 0;
+            }
+        } catch (_:Dynamic) {}
+        try {
+            var lid = port.runtime.As3.toInt(core.mLevelID);
+            if (LevelType.gLevelById != null && lid > 0) {
+                var lvl:Dynamic = port.runtime.As3.index(LevelType.gLevelById, lid);
+                if (lvl != null) {
+                    var nm = lvl.mShortenedDisplayName != null ? Std.string(lvl.mShortenedDisplayName) : "";
+                    if (nm == "" && lvl.mDisplayName != null) nm = Std.string(lvl.mDisplayName);
+                    matchMap = nm;
+                }
+            }
+        } catch (_:Dynamic) {}
+    }
+
+    static function addRosterEntity(core:Dynamic, ent:Dynamic, entId:Int):Void {
+        ensurePowerIndex();
+        var userId = port.runtime.As3.toInt(ent.mUncappedVelocityX);
+        var team = port.runtime.As3.toInt(ent.mTeam);
+        var isLocal = (ent == core.mClientEnt) || ((port.runtime.As3.toUInt(ent.mEntFlags) > 0) && core.mClientEnt != null && ent == core.mClientEnt);
+        var name = extractCharName(ent);
+        if (name == "") {
+            try {
+                if (ent.mBotDisplayName != null && Std.string(ent.mBotDisplayName) != "") {
+                    name = Std.string(ent.mBotDisplayName);
+                }
+            } catch (_:Dynamic) {}
+        }
+        if (name == "") name = "Player " + entId;
+
+        var hero:Dynamic = resolveHeroForEntity(ent);
+        var legendId = 0;
+        var legendName = "";
+        var portrait = "";
+        var portraitFile = "";
+        if (hero != null) {
+            try legendName = hero.mDisplayName != null ? Std.string(hero.mDisplayName) : "" catch (_:Dynamic) {}
+            try portrait = hero.mPortrait != null ? Std.string(hero.mPortrait) : "" catch (_:Dynamic) {}
+            portraitFile = findSwfField(hero);
+            legendId = findHeroId(hero);
+        }
+
+        var entry:GameReviewRosterEntry = {
+            entId: entId,
+            userId: userId,
+            name: name,
+            team: team,
+            isLocal: isLocal,
+            legendId: legendId,
+            legendName: legendName,
+            portrait: portrait,
+            portraitFile: portraitFile
+        };
+        roster.push(entry);
+        rosterByEnt.set(entId, entry);
+        fold.slotFor(entId);
+    }
+
+    static function resolveHeroForEntity(ent:Dynamic):Dynamic {
+        try {
+            var costume:Dynamic = ent.mCosmetic_RotationOffsetY;
+            if (costume != null && costumeToHero != null) {
+                var cid = port.runtime.As3.toInt(costume.mCostumeID);
+                if (costumeToHero.exists(cid)) return costumeToHero.get(cid);
+            }
+        } catch (_:Dynamic) {}
+        // Structural reflection fallback: look for an instance field with mDisplayName and mPortrait
+        try {
+            var cls = Type.getClass(ent);
+            var fields = cls != null ? Type.getInstanceFields(cls) : Reflect.fields(ent);
+            for (f in fields) {
+                var v:Dynamic = Reflect.field(ent, f);
+                if (v == null || Reflect.isFunction(v)) continue;
+                if (Reflect.field(v, "mDisplayName") != null && Reflect.field(v, "mPortrait") != null) {
+                    return v;
+                }
+            }
+        } catch (_:Dynamic) {}
+        return null;
+    }
+
+    static function findHeroId(hero:Dynamic):Int {
+        try {
+            var arr:Dynamic = HeroType.gHeroTypesByID;
+            if (arr != null) {
+                var len = port.runtime.As3.toInt(arr.length);
+                for (i in 0...len) {
+                    if (port.runtime.As3.index(arr, i) == hero) return i;
+                }
+            }
+        } catch (_:Dynamic) {}
+        return 0;
+    }
+
+    static function findSwfField(hero:Dynamic):String {
+        if (hero == null) return "";
+        if (!heroPortraitSwfChecked) {
+            heroPortraitSwfChecked = true;
+            try {
+                var cls = Type.getClass(hero);
+                var fields = cls != null ? Type.getInstanceFields(cls) : Reflect.fields(hero);
+                for (f in fields) {
+                    var val:Dynamic = Reflect.field(hero, f);
+                    if (Std.isOfType(val, String) && StringTools.endsWith((val : String).toLowerCase(), ".swf")) {
+                        heroPortraitSwfField = f;
+                        break;
+                    }
+                }
+            } catch (_:Dynamic) {}
+        }
+        if (heroPortraitSwfField != null) {
+            var v:Dynamic = Reflect.field(hero, heroPortraitSwfField);
+            if (v != null) return Std.string(v);
+        }
+        return "";
+    }
+
+    static function extractCharName(obj:Dynamic):String {
+        if (obj == null) return "";
+        try {
+            var cls = Type.getClass(obj);
+            var names = cls != null ? Type.getInstanceFields(cls) : Reflect.fields(obj);
+            for (name in names) {
+                if (name == "clanName") continue;
+                var val:Dynamic = Reflect.field(obj, name);
+                if (val == null || Reflect.isFunction(val)) continue;
+                var raw:Dynamic = Reflect.field(val, "mCharName");
+                if (raw != null) {
+                    var s = StringTools.trim(Std.string(raw));
+                    if (s != "") return s;
+                }
+            }
+        } catch (_:Dynamic) {}
+        return "";
+    }
+
+    public static function onRollback(core:Dynamic, rollbackTick:UInt):Void {
+        if (!recording || !isRecordableCore(core)) return;
+        fold.rollback(port.runtime.As3.toInt(rollbackTick));
+    }
+
+    public static function onDodge(ent:Dynamic, tickTime:UInt, dirMask:UInt):Void {
+        if (!recording || ent == null || !isRecordableCore(ent.owner)) return;
+        var entId = port.runtime.As3.toInt(ent.mEntFlags);
+        if (!rosterByEnt.exists(entId)) return;
+        fold.recordDodge(
+            port.runtime.As3.toInt(tickTime),
+            entId,
+            port.runtime.As3.toInt(dirMask),
+            port.runtime.As3.toBool(ent.mbAirborne())
+        );
+    }
+
+    public static function onDash(ent:Dynamic, tickTime:UInt):Void {
+        if (!recording || ent == null || !isRecordableCore(ent.owner)) return;
+        var entId = port.runtime.As3.toInt(ent.mEntFlags);
+        if (!rosterByEnt.exists(entId)) return;
+        fold.recordDash(port.runtime.As3.toInt(tickTime), entId);
+    }
+
+    public static function onJump(ent:Dynamic, tickTime:UInt):Void {
+        if (!recording || ent == null || !isRecordableCore(ent.owner)) return;
+        var entId = port.runtime.As3.toInt(ent.mEntFlags);
+        if (!rosterByEnt.exists(entId)) return;
+        fold.recordJump(port.runtime.As3.toInt(tickTime), entId);
+    }
+
+    public static function onClash(core:Dynamic, tickTime:UInt, entA:Dynamic, entB:Dynamic):Void {
+        if (!recording || !isRecordableCore(core) || entA == null || entB == null) return;
+        var idA = port.runtime.As3.toInt(entA.mEntFlags);
+        var idB = port.runtime.As3.toInt(entB.mEntFlags);
+        if (!rosterByEnt.exists(idA) || !rosterByEnt.exists(idB) || idA == idB) return;
+        fold.recordClash(port.runtime.As3.toInt(tickTime), idA, idB);
+    }
+
+    public static function onPowerUsed(ent:Dynamic, tickTime:UInt, powerType:Dynamic, slotIdx:UInt = 0):Void {
+        if (!recording || ent == null || powerType == null || !isRecordableCore(ent.owner)) return;
+        if (port.runtime.As3.toBool(powerType.mbIsTaunt) || port.runtime.As3.toBool(powerType.mbIsThrow)) return;
+        var entId = port.runtime.As3.toInt(ent.mEntFlags);
+        if (!rosterByEnt.exists(entId)) return;
+
+        var seq = (attackSeqByEnt.exists(entId) ? attackSeqByEnt.get(entId) : 0) + 1;
+        attackSeqByEnt.set(entId, seq);
+
+        var info = resolvePowerType(powerType, port.runtime.As3.toInt(slotIdx));
+        fold.recordPowerUse(port.runtime.As3.toInt(tickTime), entId, info.key, info.name, info.weaponKey, seq);
+    }
+
+    public static function onThrowUsed(core:Dynamic, tickTime:UInt, entIdRaw:UInt, itemType:Dynamic):Void {
+        if (!recording || !isRecordableCore(core)) return;
+        var entId = port.runtime.As3.toInt(entIdRaw);
+        if (!rosterByEnt.exists(entId)) return;
+
+        var seq = (throwSeqByEnt.exists(entId) ? throwSeqByEnt.get(entId) : 0) + 1;
+        throwSeqByEnt.set(entId, seq);
+
+        var parentItem = "";
+        if (itemType != null) {
+            try {
+                if (itemType.mBaseWeapon != null && Std.string(itemType.mBaseWeapon) != "") {
+                    parentItem = Std.string(itemType.mBaseWeapon);
+                } else if (itemType.mItemName != null) {
+                    parentItem = Std.string(itemType.mItemName);
+                }
+            } catch (_:Dynamic) {}
+        }
+        var info = resolveLabel("", parentItem, 0, true, false);
+        fold.recordPowerUse(port.runtime.As3.toInt(tickTime), entId, info.key, info.name, info.weaponKey, seq);
+    }
+
+    public static function onDamage(
+        tickTime:UInt,
+        attacker:Dynamic,
+        victim:Dynamic,
+        damage:Float,
+        powerType:Dynamic,
+        originPower:Dynamic = null
+    ):Void {
+        if (!recording || attacker == null || victim == null || damage <= 0) return;
+        if (!isRecordableCore(attacker.owner)) return;
+
+        var atkId = port.runtime.As3.toInt(attacker.mEntFlags);
+        var vicId = port.runtime.As3.toInt(victim.mEntFlags);
+        if (!rosterByEnt.exists(atkId) || !rosterByEnt.exists(vicId)) return;
+
+        var wasStunned = false;
+        try wasStunned = port.runtime.As3.toBool(victim.mbStunned()) catch (_:Dynamic) {}
+
+        var effPower = powerType;
+        if (originPower != null && effPower != null) {
+            var pName = effPower.powerName != null ? Std.string(effPower.powerName) : "";
+            if (pName.indexOf("Clash") == 0) {
+                effPower = originPower;
+            }
+        }
+        var info = resolvePowerType(effPower, 0);
+        var isThrow = effPower != null && (port.runtime.As3.toBool(effPower.mbOriginatesFromThrownItem)
+            || port.runtime.As3.toInt(effPower.targetMethod) == 11);
+        var seq = isThrow
+            ? (throwSeqByEnt.exists(atkId) ? throwSeqByEnt.get(atkId) : 0)
+            : (attackSeqByEnt.exists(atkId) ? attackSeqByEnt.get(atkId) : 0);
+
+        fold.recordHit(
+            port.runtime.As3.toInt(tickTime),
+            atkId,
+            vicId,
+            damage,
+            wasStunned,
+            info.key,
+            info.name,
+            info.weaponKey,
+            seq,
+            isThrow
+        );
+    }
+
+    public static function onKill(victim:Dynamic, killer:Dynamic, tickTime:UInt):Void {
+        if (!recording || victim == null || !isRecordableCore(victim.owner)) return;
+        var vicId = port.runtime.As3.toInt(victim.mEntFlags);
+        if (!rosterByEnt.exists(vicId)) return;
+        var killerId = killer != null ? port.runtime.As3.toInt(killer.mEntFlags) : 0;
+        fold.recordKill(port.runtime.As3.toInt(tickTime), vicId, killerId);
+    }
+
+    public static function finalize(core:Dynamic = null, scorecards:Dynamic = null):Null<GameReviewMatch> {
+        if (finalized != null) return finalized;
+        if (!recording || roster.length < 2) return null;
+
+        if (scorecards != null) {
+            try {
+                var len = port.runtime.As3.toInt(scorecards.length);
+                for (i in 0...len) {
+                    var sc:Dynamic = port.runtime.As3.index(scorecards, i);
+                    if (sc == null) continue;
+                    var eid = port.runtime.As3.toInt(sc.mEntFlags);
+                    var entry = rosterByEnt.get(eid);
+                    if (entry == null) continue;
+                    var uid = port.runtime.As3.toInt(sc.mUncappedVelocityX);
+                    if (uid > 0 && entry.userId <= 0) entry.userId = uid;
+                    var nm = extractCharName(sc);
+                    if (nm != "") entry.name = nm;
+                    if (core != null && port.runtime.As3.toInt(core.mUncappedVelocityX) > 0
+                        && entry.userId == port.runtime.As3.toInt(core.mUncappedVelocityX)) {
+                        entry.isLocal = true;
+                    }
+                }
+            } catch (_:Dynamic) {}
+        }
+
+        finalized = fold.build(matchMode, matchMap, matchIsTeams, roster, startTick);
+        lastMatchReview = finalized;
+        if (savedReplayPath != null && savedReplayPath != "") {
+            finalized.replayFile = haxe.io.Path.withoutDirectory(savedReplayPath);
+            GameReviewStore.save(savedReplayPath, finalized);
+        }
+        return finalized;
+    }
+
+    public static function onReplaySaved(replayPath:String):Void {
+        if (replayPath == null || replayPath == "") return;
+        savedReplayPath = replayPath;
+        if (finalized == null) finalize();
+        if (finalized != null) {
+            finalized.replayFile = haxe.io.Path.withoutDirectory(replayPath);
+            GameReviewStore.save(replayPath, finalized);
+        }
+    }
+    #end
+}

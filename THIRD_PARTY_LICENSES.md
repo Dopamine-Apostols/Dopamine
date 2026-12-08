@@ -45,3 +45,13 @@ Downloaded locally by `pipeline/toolchain.py` at build time (not committed to th
 ## stb_image_write.h (Public Domain / MIT)
 
 `native/third_party/stb_image_write.h` by Sean Barrett — dual-licensed Public Domain (Unlicense) / MIT License.
+
+---
+
+## Bespoke Sans font (ITF Free Font License): not redistributed
+
+DopamineBH Studio uses Bespoke Sans Bold and Extrabold by the Indian Type Foundry. Bespoke is a trademark of the Indian Type Foundry; the font is Copyright 2017-2021 Indian Type Foundry. Its license does not allow redistribution through a repository, so the font is **not** included here. `dopamine.py setup` downloads each user's own copy from [Fontshare](https://www.fontshare.com/fonts/bespoke-sans) into the ignored `.tools/fonts/bespoke-sans/` folder, next to the license text (`FFL.txt`).
+
+## Nunito font (SIL Open Font License 1.1)
+
+DopamineBH Studio bundles the Bold and Black weights of [Nunito](https://github.com/googlefonts/nunito) (Copyright 2014 The Nunito Project Authors) in `launcher/core/assets/fonts/`. It is the fallback font when Bespoke Sans has not been downloaded. The full license text ships next to the fonts in `launcher/core/assets/fonts/OFL.txt`.

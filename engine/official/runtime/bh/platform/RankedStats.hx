@@ -143,7 +143,8 @@ class RankedStats {
                         try data = BitmapData.fromFile(haxe.io.Path.join([dir, file])) catch (_:Dynamic) {}
                     }
                 }
-                if (data != null) portraits.set(iconName, data);
+                // An empty bitmap means the game has not loaded the file yet: ask again next time.
+                if (data != null && data.width > 0 && data.height > 0) portraits.set(iconName, data);
             }
         }
         if (data != null && data.width > 0 && data.height > 0) {

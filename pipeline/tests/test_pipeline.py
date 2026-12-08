@@ -5,6 +5,7 @@ import argparse
 import contextlib
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -751,6 +752,212 @@ class TestRankedMain {
             self.assertEqual(res.returncode, 0, f"Haxe test failed:\n{res.stdout}\n{res.stderr}")
 
 
+class TestProfileAnalyzer(unittest.TestCase):
+    def test_profile_analyzer_hooks_and_ffdec_free_anchors(self) -> None:
+        sys.path.insert(0, str(ROOT / "engine" / "tools"))
+        import nc_layer  # type: ignore
+
+        expected = {
+            "HubScreenLobby.hx": ("bh.platform.Hooks.dropdownBuilt.fire1(this);", 2),
+            "HubScreenFriends.hx": ("bh.platform.Hooks.dropdownBuilt.fire1(this);", 2),
+            "HubScreenClan.hx": ("bh.platform.Hooks.dropdownBuilt.fire1(this);", 2),
+            "ScreenParty.hx": ("bh.platform.Hooks.dropdownBuilt.fire1(this);", 1),
+            "ScreenManager.hx": ("if(bh.platform.Hooks.uiInput.fireUntilHandled1(param1)) return true;", 1),
+        }
+        for screen_file, (needle, count) in expected.items():
+            patches = [(old, new) for rel, old, new in nc_layer.GAME_PATCHES if rel == screen_file and needle in new]
+            self.assertEqual(len(patches), count, f"{screen_file} missing expected patch count")
+            for old, new in patches:
+                self.assertNotIn("var_", old, f"FFDec var_ found in anchor for {screen_file}")
+                self.assertNotIn("method_", old, f"FFDec method_ found in anchor for {screen_file}")
+                self.assertNotIn("var_", new, f"FFDec var_ found in replacement for {screen_file}")
+                self.assertNotIn("method_", new, f"FFDec method_ found in replacement for {screen_file}")
+
+        runtime_dir = ROOT / "engine" / "official" / "runtime" / "bh" / "platform"
+        hooks = (runtime_dir / "Hooks.hx").read_text(encoding="utf-8")
+        self.assertIn("dropdownBuilt", hooks)
+        self.assertIn("uiInput", hooks)
+        platform = (runtime_dir / "Platform.hx").read_text(encoding="utf-8")
+        self.assertIn("ProfileAnalyzer.init", platform)
+
+        for fname in ("ProfileStats.hx", "ProfilePanel.hx", "ProfileAnalyzer.hx"):
+            text = (runtime_dir / fname).read_text(encoding="utf-8")
+            self.assertNotIn("var_", text, f"FFDec var_ leaked into {fname}")
+            self.assertNotIn("method_", text, f"FFDec method_ leaked into {fname}")
+
+        stats = (runtime_dir / "ProfileStats.hx").read_text(encoding="utf-8")
+        self.assertIn("/v1/player/stats?brawlhalla_id=", stats)
+        self.assertIn("/v1/player/teams?brawlhalla_id=", stats)
+        self.assertIn("/v1/player/guild?brawlhalla_id=", stats)
+        self.assertNotIn("BH_API_KEY", stats)
+        self.assertNotIn("api_key=", stats)
+
+    def test_profile_stats_parsing_aggregation_glory_and_cache_in_haxe(self) -> None:
+        haxe_bin = ROOT / ".tools" / "haxe" / ("haxe.exe" if sys.platform == "win32" else "haxe")
+        if not haxe_bin.exists():
+            self.skipTest("portable haxe not installed")
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            for rel, code in {
+                "flash/display/Bitmap.hx": "package flash.display; class Bitmap extends DisplayObject { public var bitmapData:BitmapData; public var smoothing:Bool; public function new(?b:BitmapData) { super(); bitmapData = b; } }",
+                "flash/display/BitmapData.hx": "package flash.display; class BitmapData { public var width:Int = 0; public var height:Int = 0; public static function fromFile(p:String):BitmapData return null; }",
+                "flash/display/DisplayObject.hx": "package flash.display; class DisplayObject { public var width:Float = 0; public var height:Float = 0; public function new() {} }",
+                "flash/net/URLRequestHeader.hx": "package flash.net; class URLRequestHeader { public function new(n:String, v:String) {} }",
+                "flash/net/URLRequest.hx": "package flash.net; class URLRequest { public var url:String; public var requestHeaders:Array<URLRequestHeader>; public function new(u:String) { url = u; } }",
+                "flash/net/URLLoader.hx": "package flash.net; class URLLoader { public static var handler:String->{status:Int, body:String}; public var data:Dynamic; var listeners:Map<String, Dynamic->Void> = new Map(); public function new() {} public function addEventListener(t:String, f:Dynamic->Void) { listeners.set(t, f); } public function load(r:URLRequest) { if (handler == null) return; var res = handler(r.url); if (res.status > 0 && listeners.exists('httpStatus')) listeners.get('httpStatus')({status: res.status}); if (res.status >= 200 && res.status < 300) { data = res.body; if (listeners.exists('complete')) listeners.get('complete')({}); } else { if (listeners.exists('ioError')) listeners.get('ioError')({}); } } }",
+                "port/runtime/As3.hx": "package port.runtime; class As3 { public static var timerNow:Int = 1000; public static function toInt(v:Dynamic):Int return Std.int(v); public static function toUInt(v:Dynamic):Int return Std.int(v); public static function index(a:Dynamic, i:Int):Dynamic return a[i]; public static function getTimer():Int return timerNow; }",
+                "PlaylistType.hx": "class PlaylistType { public static var PLAYLIST_RANKED1V1:Dynamic = {mPlacementGames: 10}; public static var PLAYLIST_RANKED2V2:Dynamic = {mPlacementGames: 0}; }",
+                "RatingInfo.hx": 'class RatingInfo { public static var TIER_NAMES = ["Unranked","Tin","Bronze","Silver","Gold","Platinum","Diamond"]; public static var STAR_RATING_DIAMOND = 31; public static var STAR_RANKING = [0,200,720]; public static function CalculateStarRating(e:Int):Int return e >= 2000 ? 31 : (e >= 1680 ? 25 : 19); public static function GetTierFromIndex(s:Int):String return s == 31 ? "Diamond" : (s >= 25 ? "Platinum" : (s >= 19 ? "Gold" : "Unranked")); public static function GetNotchFromIndex(s:Int):Int return (s - 1) % 6; }',
+                "UIRank.hx": "class UIRank { public static function ShouldHideNotches(s:Int):Bool return s >= 31; }",
+                "GameUtil.hx": "class GameUtil { public static function method_792(p:String, b:Bool):Dynamic return null; }",
+                "HeroType.hx": 'class HeroType { public static var gHeroTypesByID:Array<Dynamic> = [null, null, null, {mDisplayName:"Bödvar", mPortrait:"a_Portrait_Bodvar", mBaseWeapon1:"Hammer", mBaseWeapon2:"Sword"}, {mDisplayName:"Cassidy", mPortrait:"a_Portrait_Cassidy", mBaseWeapon1:"Pistol", mBaseWeapon2:"Hammer"}]; }',
+                "HeroData.hx": "class HeroData { public var var_12050:Int = 0; public function new(id:Int = 0) { var_12050 = id; } }",
+                "UIManager.hx": "class UIManager { public static var var_12390:haxe.ds.StringMap<Dynamic> = null; public static function LoadImage2D(f:String):Dynamic return null; public static function CreateUIObject(a:String, b:String):Dynamic return null; }",
+                "bh/platform/Platform.hx": "package bh.platform; class Platform { public static function log(s:String) {} }",
+                "TestProfileMain.hx": """
+import bh.platform.ProfileStats;
+import bh.platform.RankedStats;
+
+class TestProfileMain {
+    static function assertEq(a:Dynamic, b:Dynamic, msg:String) {
+        if (a != b) throw msg + ": expected " + Std.string(b) + ", got " + Std.string(a);
+    }
+
+    static function assertTrue(cond:Bool, msg:String) {
+        if (!cond) throw msg + ": expected true";
+    }
+
+    static function main() {
+        // 1. Legacy concatenated fields + stringified numbers + weapon aggregation across 2 legends sharing Hammer
+        var allLegacy = '{"brawlhalla_id":777,"name":"VikingPro","level":100,"xp":999999,"xp_percentage":0.75,"games":120,"wins":78,"matchtime":"36000","kos":310,"falls":155,"suicides":5,"teamkos":2,"damagedealt":"95000","damagetaken":"60000","damagebomb":"1200","kobomb":4,"damagemine":600,"komine":2,"legends":[{"legend_id":3,"legend_name_key":"bodvar","level":42,"xp":50000,"xp_percentage":0.5,"games":80,"wins":54,"matchtime":24000,"kos":210,"falls":100,"suicides":3,"teamkos":1,"damagedealt":"64000","damagetaken":"40000","damageweaponone":"28000","damageweapontwo":"30000","koweaponone":95,"koweapontwo":100,"timeheldweaponone":10000,"timeheldweapontwo":11000,"damageunarmed":"4000","kounarmed":10,"damagethrownitem":"1500","kothrownitem":3,"damagegadgets":500,"kogadgets":2},{"legend_id":4,"legend_name_key":"cassidy","level":20,"xp":12000,"xp_percentage":0.2,"games":40,"wins":24,"matchtime":12000,"kos":100,"falls":55,"suicides":2,"teamkos":1,"damagedealt":"31000","damagetaken":"20000","damageweaponone":"16000","damageweapontwo":"12000","koweaponone":50,"koweapontwo":40,"timeheldweaponone":5000,"timeheldweapontwo":4000,"damageunarmed":"2000","kounarmed":6,"damagethrownitem":"1000","kothrownitem":4,"damagegadgets":0,"kogadgets":0}]}';
+
+        // 2. Snake_case fields check as well
+        var allSnake = '{"brawlhalla_id":888,"name":"SnakeCase","level":50,"xp":40000,"xp_percent":0.4,"games":10,"wins":6,"match_time":1800,"kos":25,"falls":15,"suicides":1,"team_kos":0,"damage_dealt":5000,"damage_taken":3500,"damage_spikeball":400,"ko_spikeball":1,"legends":[{"legend_id":3,"legend_name_key":"bodvar","level":10,"games":10,"wins":6,"match_time":1800,"kos":25,"falls":15,"damage_dealt":5000,"damage_taken":3500,"damage_weapon_one":2500,"damage_weapon_two":2000,"ko_weapon_one":12,"ko_weapon_two":10,"time_held_weapon_one":800,"time_held_weapon_two":700,"damage_unarmed":300,"ko_unarmed":2,"damage_thrown_item":200,"ko_thrown_item":1}]}';
+        var pSnake = new ProfileData(888, "");
+        ProfileStats.applyAllStats(pSnake, haxe.Json.parse(allSnake));
+        assertEq(pSnake.name, "SnakeCase", "snake name");
+        assertEq(pSnake.matchTime, 1800.0, "snake match_time");
+        assertEq(pSnake.damageDealt, 5000.0, "snake damage_dealt");
+        assertEq(pSnake.dmgSpikeball, 400.0, "snake damage_spikeball");
+        assertEq(pSnake.legends.length, 1, "snake legend parsed");
+        assertEq(pSnake.legends[0].dmgW1, 2500.0, "snake damage_weapon_one");
+
+        // 3. Full fetchProfile pipeline with mock URLLoader (all + ranked_1v1 + teams + 404 r3v3 + guild)
+        var calls = 0;
+        var ranked1v1Json = '{"brawlhalla_id":777,"name":"VikingPro","rating":2050,"peak_rating":2120,"games":140,"wins":98,"tier":"Diamond","region":"EU","region_ranks":[{"region":"EU","rank":420}],"global_rank":1200,"legends":[{"legend_id":3,"rating":2040,"peak_rating":2090,"games":90,"wins":66,"tier":"Diamond"}]}';
+        var teamsJson = '{"brawlhalla_id":777,"teams":{"ranked_2v2":[{"teamname":"VikingPro + DuoMate","brawlhalla_id_one":777,"brawlhalla_id_two":999,"rating":2150,"peak_rating":2180,"tier":"Diamond","wins":45,"games":60,"region":"EU"}]}}';
+        var guildJson = '{"clan_id":1234,"clan_name":"Valhalla Elite","clan_xp":"900000","clan_create_date":1500000000,"clan":[{"brawlhalla_id":777,"name":"VikingPro","rank":"Officer","join_date":1600000000,"xp":250000},{"brawlhalla_id":999,"name":"DuoMate","rank":"Member","xp":100000}]}';
+
+        flash.net.URLLoader.handler = function(url:String) {
+            calls++;
+            if (url.indexOf("mode=all") >= 0) return {status: 200, body: allLegacy};
+            if (url.indexOf("mode=ranked_1v1") >= 0) return {status: 200, body: ranked1v1Json};
+            if (url.indexOf("/teams") >= 0) return {status: 200, body: teamsJson};
+            if (url.indexOf("mode=ranked_3v3") >= 0) return {status: 404, body: "Not found"};
+            if (url.indexOf("/guild") >= 0) return {status: 200, body: guildJson};
+            return {status: 404, body: ""};
+        };
+
+        var updates = 0;
+        var p = ProfileStats.fetchProfile(777, "", true, function(_:ProfileData) updates++);
+        assertTrue(!p.isLoading(), "profile finished loading in eval mode");
+        assertTrue(!p.anyError(), "404 on ranked_3v3 is not treated as error");
+        assertEq(p.name, "VikingPro", "merged name");
+        assertEq(p.region, "EU", "merged region");
+        assertEq(p.games, 120, "all games");
+        assertEq(p.ranked1v1.elo, 2050, "1v1 elo");
+        assertEq(p.ranked1v1.regionRank, 420, "1v1 region rank");
+        assertEq(p.legends.length, 2, "2 legends");
+        assertEq(p.legends[0].rankedElo, 2040, "legend ranked elo merged");
+        assertEq(p.teams.length, 1, "1 team");
+        assertEq(p.teams[0].partnerName, "DuoMate", "partner extracted");
+        assertTrue(p.clan != null, "clan parsed");
+        assertEq(p.clan.name, "Valhalla Elite", "clan name");
+        assertEq(p.clan.memberRank, "Officer", "clan member rank");
+        assertEq(p.clan.memberCount, 2, "clan member count");
+
+        // Weapon aggregation: Hammer shared by Bodvar (10000s, 28000dmg, 95ko) + Cassidy (4000s, 12000dmg, 40ko)
+        var hammer:WeaponStat = null;
+        var unarmed:WeaponStat = null;
+        for (w in p.weapons) {
+            if (w.weaponKey == "Hammer") hammer = w;
+            if (w.weaponKey == "Unarmed") unarmed = w;
+        }
+        assertTrue(hammer != null, "Hammer aggregated");
+        assertEq(hammer.legendCount, 2, "Hammer legend count");
+        assertEq(hammer.timeHeld, 14000.0, "Hammer timeHeld");
+        assertEq(hammer.damage, 40000.0, "Hammer damage");
+        assertEq(hammer.kos, 135, "Hammer KOs");
+        assertTrue(unarmed != null && unarmed.isSpecial, "Unarmed special row present");
+
+        // 4. Glory & Soft Reset formulas across brackets
+        assertEq(ProfileStats.gloryFromBestRating(1150), 250, "glory <1200");
+        assertTrue(ProfileStats.gloryFromBestRating(1250) > 250 && ProfileStats.gloryFromBestRating(1250) < 1000, "glory 1250");
+        assertTrue(ProfileStats.gloryFromBestRating(1350) > 1000 && ProfileStats.gloryFromBestRating(1350) < 1750, "glory 1350");
+        assertTrue(ProfileStats.gloryFromBestRating(1500) > 1870 && ProfileStats.gloryFromBestRating(1500) < 3000, "glory 1500");
+        assertTrue(ProfileStats.gloryFromBestRating(1800) > 3000 && ProfileStats.gloryFromBestRating(1800) < 4370, "glory 1800");
+        assertTrue(ProfileStats.gloryFromBestRating(2100) > 4370 && ProfileStats.gloryFromBestRating(2100) < 5800, "glory 2100");
+        assertTrue(ProfileStats.gloryFromBestRating(2400) >= 5800, "glory 2400+");
+
+        assertEq(ProfileStats.gloryFromWins(100), 2000, "glory wins <=150");
+        assertEq(ProfileStats.gloryFromWins(150), 3000, "glory wins 150");
+        assertTrue(ProfileStats.gloryFromWins(300) > 3000, "glory wins >150");
+
+        var glory = ProfileStats.estimateGlory(p);
+        assertTrue(glory.eligible, "glory eligible");
+        assertEq(glory.peak, 2180, "best season peak uses max(1v1, 2v2, legends)");
+        assertEq(glory.wins, 143, "total season wins = 98 + 45");
+        assertEq(glory.total, glory.fromRating + glory.fromWins, "glory total sum");
+
+        assertEq(ProfileStats.softResetElo(1320), 1320, "soft reset <1400 unchanged");
+        assertEq(ProfileStats.softResetElo(1400), 1400, "soft reset 1400");
+        assertTrue(ProfileStats.softResetElo(2000) > 1400 && ProfileStats.softResetElo(2000) < 2000, "soft reset 2000 compressed");
+        assertTrue(ProfileStats.softResetElo(2600) > 1800 && ProfileStats.softResetElo(2600) < 2600, "soft reset 2600 compressed");
+
+        // 5. Cache hit vs forceRefresh bypass
+        var callsBeforeCache = calls;
+        port.runtime.As3.timerNow = 30000;
+        ProfileStats.fetchProfile(777, "", false, function(_:ProfileData) {});
+        assertEq(calls, callsBeforeCache, "cache hit triggers zero HTTP requests");
+
+        ProfileStats.fetchProfile(777, "", true, function(_:ProfileData) {});
+        assertTrue(calls > callsBeforeCache, "forceRefresh bypasses cache");
+
+        // 6. Graceful 404 on optional endpoints (guild & teams 404)
+        ProfileStats.clearCache();
+        RankedStats.cachePut(901, null, 0);
+        flash.net.URLLoader.handler = function(url:String) {
+            if (url.indexOf("mode=all") >= 0) return {status: 200, body: '{"brawlhalla_id":901,"name":"SoloPlayer","games":5,"wins":2,"legends":[]}'};
+            return {status: 404, body: "Not found"};
+        };
+        var p404 = ProfileStats.fetchProfile(901, "SoloPlayer", true, function(_:ProfileData) {});
+        assertTrue(!p404.isLoading(), "404 optional profile settles");
+        assertTrue(!p404.anyError(), "404 on optional endpoints does not trigger anyError");
+        assertEq(p404.clan, null, "no clan on 404");
+        assertEq(p404.teams.length, 0, "no teams on 404");
+    }
+}
+""",
+            }.items():
+                p = d / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(code, encoding="utf-8")
+            res = subprocess.run(
+                [
+                    str(haxe_bin),
+                    "-cp", str(ROOT / "engine" / "official" / "runtime"),
+                    "-cp", str(d),
+                    "--macro", "allowPackage('flash')",
+                    "--main", "TestProfileMain",
+                    "--interp",
+                ],
+                capture_output=True,
+                text=True,
+                env={**__import__("os").environ, "HAXE_STD_PATH": str(haxe_bin.parent / "std")},
+            )
+            self.assertEqual(res.returncode, 0, f"Haxe profile test failed:\n{res.stdout}\n{res.stderr}")
+
+
 class TestLinuxWineAudioHelper(unittest.TestCase):
     def test_air_spec_exports_wwise_fre_imports(self) -> None:
         spec = (ROOT / "native" / "linux" / "dopamine_air.spec").read_text(encoding="utf-8")
@@ -1067,6 +1274,82 @@ class TestToolchainDoctor(unittest.TestCase):
             self.assertIn("window.c", names)
             self.assertIn("gamecontroller.c", names)
             self.assertEqual(plat.hxml_driver_haxelib(), "hldx")
+
+
+class TestStudioUiAssets(unittest.TestCase):
+    """Bespoke Sans comes from Fontshare at setup; press-kit art stays in the ignored ui-assets/."""
+
+    def _fake_fontshare_zip(self, path: Path) -> None:
+        import zipfile
+        with zipfile.ZipFile(path, "w") as zf:
+            for weight in ("Regular", "Bold", "Extrabold"):
+                zf.writestr(f"BespokeSans_Complete/Fonts/OTF/BespokeSans-{weight}.otf", f"otf-{weight}")
+            zf.writestr("BespokeSans_Complete/Fonts/WEB/fonts/BespokeSans-Bold.woff2", "woff2")
+            zf.writestr("BespokeSans_Complete/License/FFL.txt", "ITF Free Font License")
+
+    def test_ensure_ui_fonts_keeps_only_the_needed_weights_and_license(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            src = d / "src.zip"
+            self._fake_fontshare_zip(src)
+
+            def fake_download(url: str, dst: Path) -> Path:
+                self.assertEqual(url, toolchain.BESPOKE_URL)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(src.read_bytes())
+                return dst
+
+            fonts = d / "fonts" / "bespoke-sans"
+            with mock.patch.object(toolchain, "BESPOKE_DIR", fonts), \
+                    mock.patch.object(toolchain, "DOWNLOADS", d / "downloads"), \
+                    mock.patch.object(toolchain, "_download", side_effect=fake_download), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(toolchain.ensure_ui_fonts(), fonts)
+                # Second call is a no-op once both weights are on disk.
+                self.assertEqual(toolchain.ensure_ui_fonts(), fonts)
+            self.assertEqual(
+                sorted(p.name for p in fonts.iterdir()),
+                ["BespokeSans-Bold.otf", "BespokeSans-Extrabold.otf", "FFL.txt"],
+            )
+            self.assertEqual((fonts / "BespokeSans-Bold.otf").read_text(), "otf-Bold")
+
+    def test_ensure_ui_fonts_offline_is_not_fatal(self) -> None:
+        import urllib.error
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            with mock.patch.object(toolchain, "BESPOKE_DIR", d / "fonts"), \
+                    mock.patch.object(toolchain, "DOWNLOADS", d / "downloads"), \
+                    mock.patch.object(toolchain, "_download", side_effect=urllib.error.URLError("offline")), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertIsNone(toolchain.ensure_ui_fonts())
+            self.assertIn("fallback font", out.getvalue())
+            self.assertFalse((d / "fonts").exists())
+
+    def test_launch_env_exports_ui_dir_only_when_present(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            info = paths.InstallInfo(
+                root_dir=d, resources_dir=d, swf_path=d / "BrawlhallaAir.swf", swf_sha256="0" * 64,
+                swf_size=100, game_version="11.01.17529", platform_kind="macos-app",
+                has_steam_air=True, has_sound_engine=True,
+            )
+
+            def env_for_root() -> dict[str, str]:
+                return dopamine.build_launch_env(
+                    info, d / "storage", d / "client", dict(dopamine.DEFAULT_CONFIG),
+                    offline=True, seconds=None, shots=None, log_file=d / "boot.txt",
+                )
+
+            host_env = {k: v for k, v in os.environ.items() if k != "DOPAMINE_UI_DIR"}
+            with mock.patch.object(dopamine, "ROOT", d), mock.patch.dict(os.environ, host_env, clear=True):
+                self.assertNotIn("DOPAMINE_UI_DIR", env_for_root())
+                (d / "ui-assets").mkdir()
+                self.assertEqual(env_for_root()["DOPAMINE_UI_DIR"], str(d / "ui-assets"))
+
+    def test_ui_assets_and_mockups_stay_ignored(self) -> None:
+        ignore = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+        self.assertIn("/ui-assets/", ignore)
+        self.assertIn("/maquette/", ignore)
 
 
 class TestSpriteAndRenderFixes(unittest.TestCase):
@@ -3006,6 +3289,541 @@ class TestOnlineTrainingMain {
             src = (ROOT / rel).read_text(encoding="utf-8")
             self.assertIn("state.var_14079 =", src, f"{rel} must keep PlayerInput.var_14079 in sync")
             self.assertIn("Hooks.inputSampled.fire3", src, f"{rel} must emit Hooks.inputSampled so P2PSession syncs dummy inputs")
+
+
+class TestCrossoverToggle(unittest.TestCase):
+    def test_crossover_toggle_hooks_and_ffdec_free(self) -> None:
+        sys.path.insert(0, str(ROOT / "engine" / "tools"))
+        import nc_layer  # type: ignore
+
+        expected = {
+            "ActivePower.hx": 3,
+            "PowerType.hx": 1,
+            "CombatState.hx": 1,
+            "Entity.hx": 1,
+        }
+        for rel_file, count in expected.items():
+            patches = [
+                (old, new)
+                for rel, old, new in nc_layer.GAME_PATCHES
+                if rel == rel_file and "CrossoverToggle" in new
+            ]
+            self.assertEqual(len(patches), count, f"{rel_file} missing expected CrossoverToggle patch count")
+            for old, new in patches:
+                for token in ("var_", "method_", "Class_"):
+                    self.assertNotIn(token, old, f"FFDec {token} found in anchor for {rel_file}")
+                    self.assertNotIn(token, new, f"FFDec {token} found in replacement for {rel_file}")
+
+        runtime_dir = ROOT / "engine" / "official" / "runtime" / "bh" / "platform"
+        toggle_src = (runtime_dir / "CrossoverToggle.hx").read_text(encoding="utf-8")
+        for token in ("var_", "method_", "Class_"):
+            self.assertNotIn(token, toggle_src, f"FFDec {token} leaked into CrossoverToggle.hx")
+
+        platform_src = (runtime_dir / "Platform.hx").read_text(encoding="utf-8")
+        self.assertIn("CrossoverToggle.init", platform_src)
+
+        prefs_src = (ROOT / "engine" / "official" / "runtime" / "bh" / "mods" / "discordpresence" / "DiscordPresenceMod.hx").read_text(encoding="utf-8")
+        self.assertIn("UI_Dopamine_CrossoverAnims", prefs_src)
+        self.assertIn("CrossoverToggle.MODES", prefs_src)
+
+    def test_crossover_toggle_logic_in_haxe(self) -> None:
+        haxe_bin = ROOT / ".tools" / "haxe" / ("haxe.exe" if sys.platform == "win32" else "haxe")
+        if not haxe_bin.exists():
+            self.skipTest("portable haxe not installed")
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            stubs = {
+                "port/runtime/As3.hx": """package port.runtime;
+class As3 {
+    public static function toInt(v:Dynamic):Int return v == null ? 0 : Std.int(v);
+    public static function toUInt(v:Dynamic):UInt return cast toInt(v);
+    public static function toBool(v:Dynamic):Bool return v == true || v == 1;
+    public static function index(a:Dynamic, i:Int):Dynamic return a[i];
+}
+""",
+                "bh/platform/ModSettings.hx": """package bh.platform;
+class ModSettings {
+    public static var store:Map<String, Dynamic> = new Map();
+    public static function value(k:String):Dynamic return store.get(k);
+    public static function setValue(k:String, v:Dynamic):Void store.set(k, v);
+}
+""",
+                "bh/platform/Platform.hx": """package bh.platform;
+class Platform {
+    public static var logs:Array<String> = [];
+    public static function log(s:String):Void logs.push(s);
+}
+""",
+                "bh/platform/Hook.hx": """package bh.platform;
+class Hook {
+    var fns:Array<Dynamic> = [];
+    public function new(_name:String) {}
+    public function add(fn:Dynamic):Void fns.push(fn);
+    public function fire1(a:Dynamic):Void for (f in fns) f(a);
+}
+""",
+                "bh/platform/Hooks.hx": """package bh.platform;
+class Hooks {
+    public static final matchEnded = new Hook("matchEnded");
+}
+""",
+                "bh/platform/OnlineTraining.hx": """package bh.platform;
+class OnlineTraining {
+    public static var active:Bool = false;
+    public static var localEnt:Dynamic = null;
+    public static function findLocalHuman(_core:Dynamic):Dynamic return localEnt;
+}
+""",
+                "HeroType.hx": """class HeroType {
+    public static var gHeroTypesList:Array<Dynamic> = [];
+}
+""",
+                "CostumeType.hx": """class CostumeType {
+    public static var byName:Map<String, Dynamic> = new Map();
+    public static function GetCostumeByName(name:String):Dynamic return byName.get(name);
+}
+""",
+                "TestCrossoverMain.hx": """
+import bh.platform.CrossoverToggle;
+import bh.platform.Hooks;
+import bh.platform.ModSettings;
+import bh.platform.OnlineTraining;
+
+class TestCrossoverMain {
+    static function assertEq(a:Dynamic, b:Dynamic, msg:String) {
+        if (a != b) throw msg + ": expected " + Std.string(b) + ", got " + Std.string(a);
+    }
+
+    static function main() {
+        CrossoverToggle.init();
+        CrossoverToggle.resetCache();
+
+        // 1. Settings & parsing
+        assertEq(CrossoverToggle.mode, CrossoverToggle.MODE_ORIGINAL, "default mode is Original");
+        CrossoverToggle.mode = CrossoverToggle.MODE_OPPONENTS;
+        assertEq(CrossoverToggle.mode, CrossoverToggle.MODE_OPPONENTS, "Opponents Only persisted");
+        CrossoverToggle.mode = CrossoverToggle.MODE_ALL;
+        assertEq(CrossoverToggle.mode, CrossoverToggle.MODE_ALL, "All Players persisted");
+        CrossoverToggle.mode = 99;
+        assertEq(CrossoverToggle.mode, CrossoverToggle.MODE_ORIGINAL, "out-of-range clamps to Original");
+
+        ModSettings.setValue(CrossoverToggle.SETTING, true);
+        assertEq(CrossoverToggle.mode, CrossoverToggle.MODE_ALL, "legacy bool true -> All Players");
+        ModSettings.setValue(CrossoverToggle.SETTING, false);
+        assertEq(CrossoverToggle.mode, CrossoverToggle.MODE_ORIGINAL, "legacy bool false -> Original");
+        ModSettings.setValue(CrossoverToggle.SETTING, "opponents only");
+        assertEq(CrossoverToggle.mode, CrossoverToggle.MODE_OPPONENTS, "string opponents -> Opponents Only");
+        ModSettings.setValue(CrossoverToggle.SETTING, "all");
+        assertEq(CrossoverToggle.mode, CrossoverToggle.MODE_ALL, "string all -> All Players");
+        ModSettings.setValue(CrossoverToggle.SETTING, "bogus");
+        assertEq(CrossoverToggle.mode, CrossoverToggle.MODE_ORIGINAL, "unknown string -> Original");
+
+        // 2. Entity & team & mode matrix
+        var core1v1:Dynamic = {mClientEnt: null, mGameSettings: {mFlags: 0}};
+        var self1v1:Dynamic = {owner: core1v1, mTeam: 0, mCombatBroadcast: {mActivePower: null}};
+        var opp1v1:Dynamic = {owner: core1v1, mTeam: 0, mCombatBroadcast: {mActivePower: null}};
+        core1v1.mClientEnt = self1v1;
+
+        var core2v2:Dynamic = {mClientEnt: null, mGameSettings: {mFlags: 1}};
+        var self2v2:Dynamic = {owner: core2v2, mTeam: 1, mCombatBroadcast: {mActivePower: null}};
+        var mate2v2:Dynamic = {owner: core2v2, mTeam: 1, mCombatBroadcast: {mActivePower: null}};
+        var foe2v2:Dynamic = {owner: core2v2, mTeam: 2, mCombatBroadcast: {mActivePower: null}};
+        core2v2.mClientEnt = self2v2;
+
+        var coreReplay:Dynamic = {mClientEnt: null, mGameSettings: {mFlags: 0}};
+        var repEnt:Dynamic = {owner: coreReplay, mTeam: 0, mCombatBroadcast: {mActivePower: null}};
+
+        var sigPower:Dynamic = {mbIsTaunt: false};
+        var tauntPower:Dynamic = {mbIsTaunt: true};
+
+        // MODE_ORIGINAL: never revert
+        CrossoverToggle.mode = CrossoverToggle.MODE_ORIGINAL;
+        assertEq(CrossoverToggle.shouldRevertEntity(self1v1), false, "Original: self");
+        assertEq(CrossoverToggle.shouldRevertEntity(opp1v1), false, "Original: opp");
+        assertEq(CrossoverToggle.shouldRevertEntity(foe2v2), false, "Original: 2v2 foe");
+        assertEq(CrossoverToggle.shouldRevertEntity(repEnt), false, "Original: replay");
+
+        // MODE_OPPONENTS: only non-teammate enemies when local player exists
+        CrossoverToggle.mode = CrossoverToggle.MODE_OPPONENTS;
+        assertEq(CrossoverToggle.shouldRevertEntity(self1v1), false, "Opponents: self kept original");
+        assertEq(CrossoverToggle.shouldRevertEntity(opp1v1), true, "Opponents: 1v1 opp reverted");
+        assertEq(CrossoverToggle.shouldRevertEntity(self2v2), false, "Opponents: 2v2 self kept original");
+        assertEq(CrossoverToggle.shouldRevertEntity(mate2v2), false, "Opponents: 2v2 teammate kept original");
+        assertEq(CrossoverToggle.shouldRevertEntity(foe2v2), true, "Opponents: 2v2 enemy reverted");
+        assertEq(CrossoverToggle.shouldRevertEntity(repEnt), false, "Opponents: replay/spectate kept original");
+
+        // Online Training guest perspective uses OnlineTraining.findLocalHuman
+        OnlineTraining.active = true;
+        OnlineTraining.localEnt = opp1v1;
+        assertEq(CrossoverToggle.shouldRevertEntity(opp1v1), false, "OnlineTraining guest: local human kept original");
+        assertEq(CrossoverToggle.shouldRevertEntity(self1v1), true, "OnlineTraining guest: other player reverted");
+        OnlineTraining.active = false;
+        OnlineTraining.localEnt = null;
+
+        // MODE_ALL: everyone including self, teammate, replay
+        CrossoverToggle.mode = CrossoverToggle.MODE_ALL;
+        assertEq(CrossoverToggle.shouldRevertEntity(self1v1), true, "All: self reverted");
+        assertEq(CrossoverToggle.shouldRevertEntity(mate2v2), true, "All: teammate reverted");
+        assertEq(CrossoverToggle.shouldRevertEntity(foe2v2), true, "All: foe reverted");
+        assertEq(CrossoverToggle.shouldRevertEntity(repEnt), true, "All: replay reverted");
+
+        // 3. Taunts never revert even in All Players mode
+        assertEq(CrossoverToggle.shouldRevertPower(self1v1, tauntPower), false, "taunt power never reverted");
+        assertEq(CrossoverToggle.shouldRevertPower(opp1v1, sigPower), true, "sig power reverted");
+        self1v1.mCombatBroadcast.mActivePower = {mPowerType: tauntPower};
+        assertEq(CrossoverToggle.shouldRevertCostumeGfx(self1v1), false, "taunt active power skips CostumeGfx revert");
+        self1v1.mCombatBroadcast.mActivePower = {mPowerType: sigPower};
+        assertEq(CrossoverToggle.shouldRevertCostumeGfx(self1v1), true, "sig active power reverts CostumeGfx");
+
+        // 4. beginPower / consumeRevert handoff never leaks across different PowerTypes
+        CrossoverToggle.beginPower(opp1v1, sigPower);
+        assertEq(CrossoverToggle.consumeRevert(tauntPower), false, "mismatched power does not consume revert");
+        assertEq(CrossoverToggle.consumeRevert(sigPower), false, "failed match cleared pending state");
+
+        CrossoverToggle.beginPower(opp1v1, sigPower);
+        assertEq(CrossoverToggle.consumeRevert(sigPower), true, "matching power consumes revert once");
+        assertEq(CrossoverToggle.consumeRevert(sigPower), false, "second consume returns false");
+
+        CrossoverToggle.beginPower(opp1v1, sigPower);
+        Hooks.matchEnded.fire1(1);
+        assertEq(CrossoverToggle.consumeRevert(sigPower), false, "matchEnded clears pending power");
+
+        // 5. baseCostumeId mapping (including empty-before-init safety & AltSigModeCostume preservation)
+        assertEq(CrossoverToggle.baseCostumeId(null), 0, "null costume -> 0");
+        assertEq(CrossoverToggle.baseCostumeId({mCostumeID: 42}), 42, "before HeroType init returns original ID");
+
+        CostumeType.byName.set("BaseVal", {mCostumeID: 10});
+        CostumeType.byName.set("BaseSeven", {mCostumeID: 20});
+        HeroType.gHeroTypesList = [
+            {
+                mCostumeName: "BaseVal",
+                mCostumes: [{mCostumeID: 10}, {mCostumeID: 110}, {mCostumeID: 210}, {mCostumeID: 310}]
+            },
+            {
+                mCostumeName: "BaseSeven",
+                mCostumes: [{mCostumeID: 20}, {mCostumeID: 220}]
+            }
+        ];
+        assertEq(CrossoverToggle.baseCostumeId({mCostumeID: 10}), 10, "base costume maps to itself");
+        assertEq(CrossoverToggle.baseCostumeId({mCostumeID: 110}), 10, "epic skin maps to parent base");
+        assertEq(CrossoverToggle.baseCostumeId({mCostumeID: 210}), 10, "crossover maps to parent base");
+        assertEq(CrossoverToggle.baseCostumeId({mCostumeID: 310}), 10, "sub-crossover maps to parent base");
+        assertEq(CrossoverToggle.baseCostumeId({mCostumeID: 220}), 20, "second hero crossover maps to its parent");
+        assertEq(CrossoverToggle.baseCostumeId({mCostumeID: 999}), 999, "AltSigModeCostume not in mCostumes preserved");
+    }
+}
+""",
+            }
+            for rel, code in stubs.items():
+                p = d / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(code, encoding="utf-8")
+            res = subprocess.run(
+                [
+                    str(haxe_bin),
+                    "-cp", str(ROOT / "engine" / "official" / "runtime"),
+                    "-cp", str(d),
+                    "--main", "TestCrossoverMain",
+                    "--interp",
+                ],
+                capture_output=True,
+                text=True,
+                env={**__import__("os").environ, "HAXE_STD_PATH": str(haxe_bin.parent / "std")},
+            )
+            self.assertEqual(res.returncode, 0, f"CrossoverToggle Haxe test failed:\n{res.stdout}\n{res.stderr}")
+
+
+class TestGameReview(unittest.TestCase):
+    def test_no_ffdec_ids_and_platform_wired(self):
+        import nc_layer
+        for rel, old, new in nc_layer.GAME_PATCHES:
+            if "GameReview" in new:
+                self.assertNotIn("var_", old, f"FFDec var_ in GameReview anchor for {rel}")
+                self.assertNotIn("method_", old, f"FFDec method_ in GameReview anchor for {rel}")
+                self.assertNotIn("var_", new, f"FFDec var_ in GameReview replacement for {rel}")
+                self.assertNotIn("method_", new, f"FFDec method_ in GameReview replacement for {rel}")
+        platform = (ROOT / "engine" / "official" / "runtime" / "bh" / "platform" / "Platform.hx").read_text(encoding="utf-8")
+        self.assertIn("GameReview.init", platform)
+        for fname in ("GameReviewData.hx", "GameReviewRecorder.hx", "GameReviewPanel.hx", "GameReview.hx"):
+            text = (ROOT / "engine" / "official" / "runtime" / "bh" / "platform" / fname).read_text(encoding="utf-8")
+            self.assertNotIn("var_", text, f"FFDec var_ leaked into {fname}")
+            self.assertNotIn("method_", text, f"FFDec method_ leaked into {fname}")
+
+    def test_game_review_fold_store_and_naming_haxe_interp(self):
+        haxe_bin = next((p for p in (
+            ROOT / ".tools" / "haxe" / "haxe",
+            ROOT / ".tools" / "haxe" / "haxe.exe",
+        ) if p.exists()), None)
+        if haxe_bin is None:
+            self.skipTest("haxe binary not found in .tools/haxe")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            store_dir = d / "store"
+            stubs = {
+                "port/runtime/services/Launch.hx": "package port.runtime.services; class Launch { public static function storageDirectory():String return \"\"; }",
+                "TestGameReviewMain.hx": f"""
+import bh.platform.GameReviewData;
+import bh.platform.GameReviewRecorder;
+
+class TestGameReviewMain {{
+    static function assertEq(actual:Dynamic, expected:Dynamic, label:String):Void {{
+        if (actual != expected) throw label + ": expected " + expected + ", got " + actual;
+    }}
+
+    static function main():Void {{
+        // 1. Dodge direction 3x3 grid + opposing-bit cancellation
+        assertEq(GameReviewData.dodgeDirectionIndex(1 | 4), 0, "UL = 0");
+        assertEq(GameReviewData.dodgeDirectionIndex(1), 1, "U = 1");
+        assertEq(GameReviewData.dodgeDirectionIndex(1 | 8), 2, "UR = 2");
+        assertEq(GameReviewData.dodgeDirectionIndex(4), 3, "L = 3");
+        assertEq(GameReviewData.dodgeDirectionIndex(0), 4, "Spot = 4");
+        assertEq(GameReviewData.dodgeDirectionIndex(8), 5, "R = 5");
+        assertEq(GameReviewData.dodgeDirectionIndex(2 | 4), 6, "DL = 6");
+        assertEq(GameReviewData.dodgeDirectionIndex(2), 7, "D = 7");
+        assertEq(GameReviewData.dodgeDirectionIndex(2 | 8), 8, "DR = 8");
+        assertEq(GameReviewData.dodgeDirectionIndex(1 | 2 | 4 | 8), 4, "opposing bits cancel to Spot = 4");
+
+        // 2. Attack label resolution
+        var l1 = GameReviewRecorder.resolveLabel("HammerNair", "Hammer", 4, false, true);
+        assertEq(l1.name, "Hammer Neutral Air", "slot 4 Hammer -> Hammer Neutral Air");
+        assertEq(l1.weaponKey, "Hammer", "weaponKey Hammer");
+        var l2 = GameReviewRecorder.resolveLabel("", "RocketLance", 0, true, false);
+        assertEq(l2.name, "Rocket Lance Throw", "throw RocketLance -> Rocket Lance Throw");
+        assertEq(l2.weaponKey, "RocketLance", "weaponKey RocketLance");
+        var l3 = GameReviewRecorder.resolveLabel("KatarSlight", "", 0, false, false);
+        assertEq(l3.name, "Katar Side Light", "heuristic KatarSlight");
+        assertEq(l3.weaponKey, "Katar", "heuristic weaponKey Katar");
+        var l4 = GameReviewRecorder.resolveLabel("UnarmedNlight", "Unarmed", 1, false, false);
+        assertEq(l4.name, "Unarmed Neutral Light", "unarmed label");
+        assertEq(l4.weaponKey, "", "unarmed has empty weaponKey");
+
+        // 3. Full 1v1 timeline with multi-hit, true combo, string, counter-hit break, clash, KO, and rollback
+        var fold = new GameReviewFold();
+        var s1 = fold.slotFor(1);
+        var s2 = fold.slotFor(2);
+        assertEq(s1, 0, "slot 1");
+        assertEq(s2, 1, "slot 2");
+
+        var roster:Array<GameReviewRosterEntry> = [
+            {{entId: 1, userId: 101, name: "Scarlet", team: 0, isLocal: true, legendId: 9, legendName: "Scarlet", portrait: "Scarlet", portraitFile: ""}},
+            {{entId: 2, userId: 202, name: "Ember", team: 0, isLocal: false, legendId: 22, legendName: "Ember", portrait: "Ember", portraitFile: ""}}
+        ];
+
+        // 4 ticks: p1 airborne on 2, wall on 1; p2 airborne on 1, wall on 0
+        fold.recordTick(1000, 3, 1, 1);
+        fold.recordTick(1016, 3, 3, 0);
+        fold.recordTick(1032, 3, 0, 0);
+        fold.recordTick(1048, 3, 0, 0);
+
+        fold.recordDodge(1016, 1, 4, true); // p1 air left dodge
+        fold.recordDodge(1032, 2, 0, false); // p2 ground spot dodge
+        fold.recordDash(1032, 2);
+        fold.recordJump(1032, 1);
+        fold.recordClash(1048, 1, 2);
+        fold.recordClash(1048, 2, 1); // duplicate reverse-pair in same tick must be deduplicated
+
+        // Multi-hit move (seq 1) should count as 1 hit with summed damage
+        fold.recordPowerUse(1064, 1, "Hammer_Neutral Air", "Hammer Neutral Air", "Hammer", 1);
+        fold.recordHit(1080, 1, 2, 10.0, false, "Hammer_Neutral Air", "Hammer Neutral Air", "Hammer", 1, false);
+        fold.recordHit(1096, 1, 2, 12.0, true, "Hammer_Neutral Air", "Hammer Neutral Air", "Hammer", 1, false);
+
+        // Follow-up true combo (seq 2 while stunned) -> true combo 2 hits, 38 dmg (10+12+16)
+        fold.recordPowerUse(1150, 1, "Hammer_Side Air", "Hammer Side Air", "Hammer", 2);
+        fold.recordHit(1166, 1, 2, 16.0, true, "Hammer_Side Air", "Hammer Side Air", "Hammer", 2, false);
+
+        // Delayed follow-up within 1500ms while not stunned -> extends string to 3 hits, 58 dmg
+        fold.recordPowerUse(1600, 1, "Hammer_Down Heavy", "Hammer Down Heavy", "Hammer", 3);
+        fold.recordHit(1616, 1, 2, 20.0, false, "Hammer_Down Heavy", "Hammer Down Heavy", "Hammer", 3, false);
+
+        // Rollback test: record bogus event at tick 2000 then roll back to 1700
+        fold.recordDash(2000, 1);
+        fold.recordHit(2016, 2, 1, 99.0, false, "Katar_Side Light", "Katar Side Light", "Katar", 99, false);
+        fold.recordTick(2016, 3, 3, 3);
+        fold.rollback(1700);
+
+        // Victim KOs after Hammer Down Heavy
+        fold.recordKill(1800, 2, 1);
+        // Self-KO for p1
+        fold.recordKill(2200, 1, 0);
+
+        var m = fold.build("STOCK", "Brawlhaven", false, roster, 1000);
+        assertEq(m.durationMs, 1200, "duration 2200 - 1000 = 1200ms");
+        assertEq(m.players.length, 2, "2 players");
+
+        var p1 = m.players[0];
+        var p2 = m.players[1];
+        assertEq(p1.damageDealt, 58, "p1 damage dealt");
+        assertEq(p2.damageTaken, 58, "p2 damage taken");
+        assertEq(p1.damageTaken, 0, "rolled back hit removed from p1 damageTaken");
+        assertEq(p1.kos, 1, "p1 kos");
+        assertEq(p2.falls, 1, "p2 falls");
+        assertEq(p2.selfKos, 0, "p2 selfKos");
+        assertEq(p1.falls, 1, "p1 falls");
+        assertEq(p1.selfKos, 1, "p1 selfKos");
+        assertEq(p1.dodges, 1, "p1 dodges");
+        assertEq(p1.airDodges, 1, "p1 airDodges");
+        assertEq(p1.dodgeGrid[3], 1, "p1 left dodge cell");
+        assertEq(p2.dodgeGrid[4], 1, "p2 spot dodge cell");
+        assertEq(p2.dashes, 1, "p2 dashes (bogus p1 dash rolled back)");
+        assertEq(p1.dashes, 0, "p1 dashes rolled back");
+        assertEq(p1.jumps, 1, "p1 jumps");
+        assertEq(p1.airPct, 50, "p1 2/4 air = 50%");
+        assertEq(p1.wallPct, 25, "p1 1/4 wall = 25%");
+        assertEq(p1.clashes, 1, "p1 clash");
+        assertEq(p2.clashes, 1, "p2 clash");
+        assertEq(p1.trueCombos, 1, "p1 1 true combo");
+        assertEq(p1.bestComboHits, 2, "p1 best true combo 2 hits");
+        assertEq(p1.bestComboDamage, 38, "p1 best true combo 38 dmg");
+        assertEq(p1.strings, 1, "p1 1 string");
+        assertEq(p1.bestStringHits, 3, "p1 best string 3 hits");
+        assertEq(p1.bestStringDamage, 58, "p1 best string 58 dmg");
+
+        // KO attribution on p2's last killer attack (Hammer Down Heavy)
+        var foundDHeavy = false;
+        for (a in p1.attacks) {{
+            if (a.key == "Hammer_Down Heavy") {{
+                foundDHeavy = true;
+                assertEq(a.kos, 1, "Hammer Down Heavy credited with 1 KO");
+                assertEq(a.hits, 1, "Hammer Down Heavy 1 hit");
+                assertEq(a.damage, 20, "Hammer Down Heavy 20 dmg");
+            }}
+            if (a.key == "Hammer_Neutral Air") {{
+                assertEq(a.hits, 1, "multi-hit Nair deduplicated to 1 hit");
+                assertEq(a.damage, 22, "multi-hit Nair summed to 22 dmg");
+            }}
+        }}
+        assertEq(foundDHeavy, true, "found Hammer Down Heavy");
+
+        // Damage curve KO marker check on p2
+        var koMarker = false;
+        for (pt in p2.damageCurve) {{
+            if (pt.isKO && pt.damage == 58) koMarker = true;
+        }}
+        assertEq(koMarker, true, "p2 damage curve has KO marker at 58 dmg");
+
+        // KO points carry the killer and the attack (Game Review damage tab KO cards)
+        var koPt:GameReviewDamagePoint = null;
+        for (pt in p2.damageCurve) if (pt.isKO) koPt = pt;
+        assertEq(koPt.killerEnt, 1, "p2 KO point credits entId 1");
+        assertEq(koPt.attack, "Hammer Down Heavy", "p2 KO point attack name");
+        var selfPt:GameReviewDamagePoint = null;
+        for (pt in p1.damageCurve) if (pt.isKO) selfPt = pt;
+        assertEq(selfPt.killerEnt, 0, "p1 self-KO point has killerEnt 0");
+        assertEq(selfPt.attack, "", "p1 self-KO point has no attack");
+
+        // 4. 4-player teams friendly-fire exclusion
+        var f4 = new GameReviewFold();
+        f4.slotFor(1); f4.slotFor(2); f4.slotFor(3); f4.slotFor(4);
+        var r4:Array<GameReviewRosterEntry> = [
+            {{entId: 1, userId: 1, name: "A", team: 1, isLocal: true, legendId: 1, legendName: "Bodvar", portrait: "", portraitFile: ""}},
+            {{entId: 2, userId: 2, name: "B", team: 1, isLocal: false, legendId: 2, legendName: "Cassidy", portrait: "", portraitFile: ""}},
+            {{entId: 3, userId: 3, name: "C", team: 2, isLocal: false, legendId: 3, legendName: "Orion", portrait: "", portraitFile: ""}},
+            {{entId: 4, userId: 4, name: "D", team: 2, isLocal: false, legendId: 4, legendName: "Lord Vraxx", portrait: "", portraitFile: ""}}
+        ];
+        f4.recordTick(100, 15, 0, 0);
+        // Teammate hit should not count as damageDealt for attacker or combo, but victim still takes damage
+        f4.recordHit(116, 1, 2, 15.0, false, "Sword_Side Light", "Sword Side Light", "Sword", 1, false);
+        f4.recordHit(132, 1, 3, 20.0, false, "Sword_Side Light", "Sword Side Light", "Sword", 2, false);
+        var m4 = f4.build("STOCK", "Mammoth Fortress", true, r4, 100);
+        assertEq(m4.players.length, 4, "4 players");
+        assertEq(m4.players[0].damageDealt, 20, "team friendly-fire excluded from attacker damageDealt");
+        assertEq(m4.players[1].damageTaken, 15, "teammate still records damageTaken");
+
+        // 5. Actions per second (popcount, formatDecimal, even & odd medians, partial-second exclusion, rollback)
+        assertEq(GameReviewData.popcount(0), 0, "popcount(0)");
+        assertEq(GameReviewData.popcount(0x3FDF), 13, "popcount(0x3FDF)");
+        assertEq(GameReviewData.formatDecimal(5.0, false), "5", "formatDecimal 5.0 no force");
+        assertEq(GameReviewData.formatDecimal(5.0, true), "5.0", "formatDecimal 5.0 forced");
+        assertEq(GameReviewData.formatDecimal(4.67, false), "4.7", "formatDecimal rounding");
+
+        // 4 full seconds + 250ms trailing partial second: buckets [2, 8, 4, 6]
+        var fAps = new GameReviewFold();
+        fAps.slotFor(1); fAps.slotFor(2);
+        fAps.recordTick(1000, 3, 0, 0);
+        fAps.recordInputPresses(1100, 1, 2); // sec 0 -> 2
+        fAps.recordInputPresses(2100, 1, 5);
+        fAps.recordInputPresses(2500, 1, 3); // sec 1 -> 8
+        fAps.recordInputPresses(3200, 1, 4); // sec 2 -> 4
+        fAps.recordInputPresses(4400, 1, 6); // sec 3 -> 6
+        fAps.recordInputPresses(5100, 1, 99); // bogus rollback press
+        fAps.rollback(5050);
+        fAps.recordInputPresses(5150, 1, 1); // trailing partial second (4250ms total -> 4 full secs)
+        fAps.recordTick(5250, 3, 0, 0);
+        var mAps = fAps.build("STOCK", "Brawlhaven", false, roster, 1000);
+        var pAps = mAps.players[0];
+        assertEq(pAps.apsPeak, 8, "APS even peak");
+        assertEq(pAps.apsLowest, 2, "APS even lowest (partial second excluded)");
+        assertEq(pAps.apsAvg, 5.0, "APS even average");
+        assertEq(pAps.apsMedian, 5.0, "APS even median (4+6)/2");
+
+        // Odd-length match (3 full seconds): buckets [1, 9, 4]
+        var fOdd = new GameReviewFold();
+        fOdd.slotFor(1); fOdd.slotFor(2);
+        fOdd.recordTick(1000, 3, 0, 0);
+        fOdd.recordInputPresses(1100, 1, 1); // sec 0 -> 1
+        fOdd.recordInputPresses(2200, 1, 9); // sec 1 -> 9
+        fOdd.recordInputPresses(3300, 1, 4); // sec 2 -> 4
+        fOdd.recordTick(4000, 3, 0, 0);
+        var mOdd = fOdd.build("STOCK", "Brawlhaven", false, roster, 1000);
+        assertEq(mOdd.players[0].apsPeak, 9, "APS odd peak");
+        assertEq(mOdd.players[0].apsLowest, 1, "APS odd lowest");
+        assertEq(mOdd.players[0].apsAvg, 4.7, "APS odd avg 14/3 = 4.7");
+        assertEq(mOdd.players[0].apsMedian, 4.0, "APS odd median = 4");
+
+        // 6. JSON round-trip & GameReviewStore persistence
+        GameReviewStore.dirOverride = __JSON_DIR__;
+        GameReviewStore.clearCache();
+        var replayName = "[2026-12-06] Scarlet vs Ember (1).replay";
+        assertEq(GameReviewStore.has(replayName), false, "no sidecar yet");
+        var saved = GameReviewStore.save(replayName, mAps);
+        assertEq(saved, true, "sidecar saved");
+        GameReviewStore.clearCache();
+        assertEq(GameReviewStore.has(replayName), true, "sidecar exists after cache clear");
+        var loaded = GameReviewStore.load(replayName);
+        assertEq(loaded != null, true, "loaded non-null");
+        assertEq(loaded.players[0].apsPeak, 8, "loaded p1 apsPeak");
+        assertEq(loaded.players[0].apsAvg, 5.0, "loaded p1 apsAvg");
+        assertEq(loaded.players[0].apsMedian, 5.0, "loaded p1 apsMedian");
+        assertEq(loaded.players[0].apsLowest, 2, "loaded p1 apsLowest");
+        var saved1 = GameReviewStore.save(replayName, m);
+        assertEq(saved1, true, "sidecar overwritten");
+        GameReviewStore.clearCache();
+        loaded = GameReviewStore.load(replayName);
+        assertEq(loaded.players[0].damageDealt, 58, "loaded p1 damageDealt");
+        assertEq(loaded.players[0].bestStringHits, 3, "loaded p1 bestStringHits");
+        assertEq(loaded.players[0].dodgeGrid[3], 1, "loaded p1 dodgeGrid");
+        assertEq(loaded.players[1].damageCurve.length, m.players[1].damageCurve.length, "loaded curve length");
+        var loadedKo:GameReviewDamagePoint = null;
+        for (pt in loaded.players[1].damageCurve) if (pt.isKO) loadedKo = pt;
+        assertEq(loadedKo.killerEnt, 1, "loaded KO point killer");
+        assertEq(loadedKo.attack, "Hammer Down Heavy", "loaded KO point attack");
+        var plain = new GameReviewDamagePoint(5, 10, false);
+        assertEq(plain.killerEnt, -1, "non-KO point has unknown killer");
+    }}
+}}
+""",
+            }
+            stubs["TestGameReviewMain.hx"] = stubs["TestGameReviewMain.hx"].replace(
+                "__JSON_DIR__", __import__("json").dumps(str(store_dir))
+            )
+            for rel, code in stubs.items():
+                p = d / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(code, encoding="utf-8")
+            res = subprocess.run(
+                [
+                    str(haxe_bin),
+                    "-cp", str(ROOT / "engine" / "official" / "runtime"),
+                    "-cp", str(d),
+                    "--main", "TestGameReviewMain",
+                    "--interp",
+                ],
+                capture_output=True,
+                text=True,
+                env={**__import__("os").environ, "HAXE_STD_PATH": str(haxe_bin.parent / "std")},
+            )
+            self.assertEqual(res.returncode, 0, f"GameReview Haxe test failed:\n{res.stdout}\n{res.stderr}")
 
 
 if __name__ == "__main__":

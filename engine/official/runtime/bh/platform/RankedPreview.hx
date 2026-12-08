@@ -97,7 +97,7 @@ class RankedPreview {
         screenMode = mode;
         orderChecked = (mode == MODE_CASUAL_1V1);
         lines = [left, right];
-        panels = [new RankedPanel(left), new RankedPanel(right)];
+        panels = [new RankedPanel(left, 0), new RankedPanel(right, 1)];
         for (panel in panels) {
             panel.box.alpha = 0;
             holder.addChild(panel.box);

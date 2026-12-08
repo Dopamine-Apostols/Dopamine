@@ -1,5 +1,6 @@
 package bh.mods.discordpresence;
 
+import bh.platform.CrossoverToggle;
 import bh.platform.Hooks;
 import bh.platform.InputDisplay;
 import bh.platform.ModSettings;
@@ -113,6 +114,12 @@ class DiscordPresenceMod {
         strings.set("UI_Dopamine_RankedPreview", "Ranked Loading Stats");
         strings.set("UI_Dopamine_RankedPreview_Tooltip",
             "Shows tier, Elo, peak, wins, losses, win rate, rank (and Elo at stake in Ranked) on Ranked 1v1/2v2 and unranked/private 1v1 loading screens. Opponent stats come from the official Brawlhalla v1 API.");
+        strings.set("UI_Dopamine_CrossoverAnims", "Crossover Animations");
+        strings.set("UI_Dopamine_CrossoverAnims_Tooltip",
+            "Replaces crossover and epic/mythic skin signature animations, VFX, and sounds with their parent legend's while keeping the skin model.");
+        for (i in 0...CrossoverToggle.MODES.length) {
+            strings.set("UI_Dopamine_CrossoverAnims_" + i, CrossoverToggle.MODES[i]);
+        }
         for (i in 0...InputDisplay.POSITIONS.length) {
             strings.set("UI_Dopamine_IDPos_" + i, InputDisplay.POSITIONS[i]);
         }
@@ -201,6 +208,21 @@ class DiscordPresenceMod {
             },
             screen.OverButton,
             function(index:UInt):Void list.method_796(index, RankedPreview.enabled ? "UI_On" : "UI_Off", 0.0),
+            "a_SocialHubBtnArrows",
+            false
+        );
+
+        // Options -> PREFERENCES: Crossover & Epic/Mythic signature animations (Original by default)
+        list.method_8036(
+            "UI_Dopamine_CrossoverAnims",
+            function(e:MouseEvent, index:UInt, change:Int):Void {
+                var dir = change == 0 ? 1 : change;
+                var n = CrossoverToggle.MODES.length;
+                CrossoverToggle.mode = (CrossoverToggle.mode + dir + n) % n;
+                screen.UpdateTooltips(index);
+            },
+            screen.OverButton,
+            function(index:UInt):Void list.method_796(index, "UI_Dopamine_CrossoverAnims_" + CrossoverToggle.mode, 0.0),
             "a_SocialHubBtnArrows",
             false
         );
