@@ -232,9 +232,9 @@ class ProfileAnalyzer {
                 panel.prevPage();
             case 5: // D-Pad Down
                 panel.nextPage();
-            case 6, 11, 17, 23: // A / Cross / Confirm
+            case 20: // X / Square: the footer's "X SORT" hint
                 panel.cycleSort();
-            case 20: // X / Square
+            case 6, 11, 17, 23: // A / Cross / Confirm
                 panel.toggleSortDir();
             case 21: // Y / Triangle
                 refresh();
