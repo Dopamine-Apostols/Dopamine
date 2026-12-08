@@ -1,0 +1,109 @@
+{
+  "schema_version": 1,
+  "run_id": "dopaminebh_net_loopback_loss_2pct",
+  "timestamp": "2026-12-07T20:06:22Z",
+  "client": "dopaminebh",
+  "client_label": "DopamineBH P2P Loopback",
+  "launch_flags": [],
+  "scene": "net_loopback",
+  "run_index": 3,
+  "host": {
+    "os": "Linux",
+    "kernel": "7.3.5-2-cachyos",
+    "arch": "x86_64",
+    "cpu_count": 16,
+    "compositor": "Hyprland",
+    "session_type": "wayland",
+    "os_pretty": "CachyOS",
+    "cpu_model": "AMD Ryzen 7 5700X 8-Core Processor",
+    "gpu": "Advanced Micro Devices, Inc. [AMD/ATI] Navi 21 [Radeon RX 6800/6800 XT / 6900 XT] (rev c1)",
+    "monitor": {
+      "name": "DP-1",
+      "width": 2560,
+      "height": 1440,
+      "refresh_hz": 180.0,
+      "scale": 1
+    }
+  },
+  "config": {
+    "fps_cap": 240,
+    "vsync": false,
+    "profile": "loss_2pct",
+    "netem_args": "delay 30ms 3ms loss 2%",
+    "impairment_backend": "proxy",
+    "duration_s": 20.0
+  },
+  "metrics": {
+    "profile": "loss_2pct",
+    "netem_args": "delay 30ms 3ms loss 2%",
+    "impairment_backend": "proxy",
+    "host_p2p": {
+      "rollbacks": 0,
+      "deepest_rollback": 0,
+      "waits": 0,
+      "desyncs": 0,
+      "ping_ms": 62,
+      "input_delay_frames": 1
+    },
+    "guest_p2p": {
+      "rollbacks": 2,
+      "deepest_rollback": 2,
+      "waits": 82,
+      "desyncs": 0,
+      "ping_ms": 61,
+      "input_delay_frames": 2
+    },
+    "host_perf": {
+      "fps": 240.0,
+      "avg_ms": 4.17,
+      "p95_ms": 4.33,
+      "p99_ms": 4.48,
+      "max_ms": 4.69,
+      "hitches_gt_25ms": 53
+    },
+    "host_one_percent_low_fps": 220.19,
+    "host_frametime_stats": {
+      "frame_count": 4945,
+      "duration_s": 20.604,
+      "avg_fps": 240.0,
+      "one_percent_low_fps": 220.19,
+      "point_one_percent_low_fps": 202.92,
+      "frametime_avg_ms": 4.1666,
+      "frametime_min_ms": 3.247,
+      "frametime_p50_ms": 4.164,
+      "frametime_p95_ms": 4.31,
+      "frametime_p99_ms": 4.427,
+      "frametime_max_ms": 5.24,
+      "hitches_gt_25ms": 0,
+      "game_ms_avg": 0.3146,
+      "game_ms_p95": 0.427,
+      "render_ms_avg": 0.0444,
+      "render_ms_p95": 0.059
+    },
+    "capture": {
+      "packets": 3463,
+      "packets_forwarded": 3398,
+      "packets_dropped": 65,
+      "observed_loss_pct": 1.88,
+      "mean_gap_ms": 7.991,
+      "p95_gap_ms": 15.917,
+      "max_gap_ms": 609.36,
+      "inter_packet_jitter_ms": 5.231
+    },
+    "udp_ringbuffer_micro": {
+      "skipped": false,
+      "packets_in": 128,
+      "dropped": 0,
+      "jitter_ms": 14.663,
+      "enqueue_to_pop_p50_us": 0.21,
+      "enqueue_to_pop_p95_us": 0.28,
+      "enqueue_to_pop_max_us": 1.26,
+      "send_to_pop_p50_us": 11.48,
+      "send_to_pop_p95_us": 16.99,
+      "send_to_pop_max_us": 24.97
+    }
+  },
+  "raw_files": {
+    "host_csv": "dopaminebh_net_loopback_loss_2pct.csv"
+  }
+}

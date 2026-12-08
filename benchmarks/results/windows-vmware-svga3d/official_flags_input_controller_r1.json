@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "run_id": "official_flags_input_controller_r1",
+  "timestamp": "2026-12-08T21:14:35Z",
+  "client": "official_flags",
+  "client_label": "Official Windows (-setfps 240 -triplebuffer -noeac)",
+  "launch_flags": [],
+  "scene": "input_controller",
+  "run_index": 1,
+  "host": {
+    "os": "Windows",
+    "kernel": "11",
+    "arch": "AMD64",
+    "cpu_count": 3,
+    "compositor": "DWM",
+    "session_type": "win32",
+    "os_pretty": "Windows 11 Pro 25H2 (Build 26200)",
+    "cpu_model": "AMD Ryzen 7 5700X 8-Core Processor",
+    "gpu": "VMware SVGA 3D",
+    "monitor": {
+      "name": "\\\\.\\DISPLAY1",
+      "width": 2224,
+      "height": 1273,
+      "refresh_hz": 60.0,
+      "scale": 1.0
+    }
+  },
+  "config": {
+    "fps_cap": 240,
+    "vsync": false,
+    "capture_monitor": "\\\\.\\DISPLAY1",
+    "capture_fps": 62.22,
+    "trials": 40
+  },
+  "metrics": {
+    "total_trials": 40,
+    "valid_trials": 40,
+    "dropped_trials": 0,
+    "mean_ms": 45.404,
+    "median_ms": 40.711,
+    "p95_ms": 58.491,
+    "p99_ms": 122.117,
+    "min_ms": 32.222,
+    "max_ms": 122.117,
+    "stddev_ms": 17.63,
+    "capture_fps": 62.22,
+    "monitor_hz": 60,
+    "capture_backend": "mss_bitblt_qpc",
+    "captured_frames": 5190,
+    "device_type": "vgamepad",
+    "input_action": "BTN_WEST",
+    "roi": {
+      "mode": "auto_probe",
+      "probe_box": {
+        "left": 232,
+        "top": 534,
+        "width": 1760,
+        "height": 304
+      },
+      "selected_tile": [
+        29,
+        1
+      ],
+      "probe_score": 19.054,
+      "capture_box": {
+        "left": 1774,
+        "top": 521,
+        "width": 160,
+        "height": 140
+      }
+    }
+  },
+  "raw_files": {
+    "trials_csv": "official_flags_input_controller_r1.csv"
+  }
+}

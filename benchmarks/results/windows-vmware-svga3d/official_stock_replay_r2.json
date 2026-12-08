@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "run_id": "official_stock_replay_r2",
+  "timestamp": "2026-12-08T19:31:13Z",
+  "client": "official_stock",
+  "client_label": "Official Windows (Stock)",
+  "launch_flags": [],
+  "scene": "replay",
+  "run_index": 2,
+  "host": {
+    "os": "Windows",
+    "kernel": "11",
+    "arch": "AMD64",
+    "cpu_count": 3,
+    "compositor": "DWM",
+    "session_type": "win32",
+    "os_pretty": "Windows 11 Pro 25H2 (Build 26200)",
+    "cpu_model": "AMD Ryzen 7 5700X 8-Core Processor",
+    "gpu": "VMware SVGA 3D",
+    "monitor": {
+      "name": "\\\\.\\DISPLAY1",
+      "width": 2224,
+      "height": 1273,
+      "refresh_hz": 60.0,
+      "scale": 1.0
+    }
+  },
+  "config": {
+    "fps_cap": 60,
+    "vsync": false,
+    "warmup_s": 5.0,
+    "duration_s": 30.0,
+    "autostart_s": 15,
+    "game_version": "11.01.17529"
+  },
+  "metrics": {
+    "samples": 69,
+    "proc_rss_avg_mb": 2354.75,
+    "proc_rss_peak_mb": 2360.63,
+    "proc_cpu_avg_pct": 23.15,
+    "proc_cpu_peak_pct": 52.97,
+    "presentmon": {
+      "frame_count": 1731,
+      "duration_s": 29.689,
+      "avg_fps": 58.3,
+      "one_percent_low_fps": 21.85,
+      "point_one_percent_low_fps": 15.31,
+      "frametime_avg_ms": 17.1512,
+      "frametime_min_ms": 2.6,
+      "frametime_p50_ms": 16.1755,
+      "frametime_p95_ms": 30.4855,
+      "frametime_p99_ms": 36.8974,
+      "frametime_max_ms": 67.8051,
+      "hitches_gt_25ms": 164,
+      "warmup_trimmed_frames": 286
+    }
+  },
+  "raw_files": {
+    "presentmon_csv": "official_stock_replay_r2.csv"
+  }
+}

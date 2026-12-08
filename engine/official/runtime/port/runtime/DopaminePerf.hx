@@ -26,6 +26,7 @@ class DopaminePerf {
     public static var p95Ms(default, null):Float = 0.0;
     public static var p99Ms(default, null):Float = 0.0;
     public static var maxMs(default, null):Float = 0.0;
+    public static var onePercentLowFps(default, null):Float = 0.0;
     public static var gameMs(default, null):Float = 0.0;
     public static var renderMs(default, null):Float = 0.0;
     public static var cpuPercent(default, null):Float = -1.0;
@@ -41,7 +42,15 @@ class DopaminePerf {
     static var lastFlushAt:Float = 0.0;
     static var lastSysSampleAt:Float = -10.0;
     static var telemetryPath:Null<String> = null;
-    static var startedAt:Float = 0.0;
+    public static var startedAt(default, null):Float = 0.0;
+    public static var onPlatformExit:Null<Void->Void> = null;
+    public static var onExitFlush:Null<Void->Void> = null;
+
+    static var benchCsvPath:Null<String> = null;
+    static var benchRecording:Bool = false;
+    static var benchCsvFlushed:Bool = false;
+    static var benchWindowStart:Float = 0.0;
+    static var benchFrames:Array<Float> = [];
 
     public static function init(storageDir:String):Void {
         startedAt = nowSeconds();
@@ -55,6 +64,13 @@ class DopaminePerf {
         #end
         if (storageDir != null && storageDir != "") {
             telemetryPath = haxe.io.Path.join([storageDir, "dopamine-telemetry.json"]);
+        }
+        var csvEnv = Sys.getEnv("DOPAMINE_BENCH_CSV");
+        if (csvEnv != null && csvEnv != "") {
+            benchCsvPath = csvEnv;
+            benchRecording = true;
+            benchCsvFlushed = false;
+            benchWindowStart = startedAt;
         }
         port.engine.BootLog.log("dopamine: native perf init arch=" + archName() + " qos=" + ok + " rt=" + rt);
     }
@@ -157,6 +173,12 @@ class DopaminePerf {
                 sampleIndex = (sampleIndex + 1) % RING_SIZE;
                 if (sampleCount < RING_SIZE) sampleCount++;
                 if (dtMs > 25.0) hitches++;
+                if (benchCsvPath != null && benchRecording) {
+                    benchFrames.push((now - benchWindowStart) * 1000.0);
+                    benchFrames.push(dtMs);
+                    benchFrames.push(simMs >= 0.0 && simMs < 5000.0 ? simMs : 0.0);
+                    benchFrames.push(drawMs >= 0.0 && drawMs < 5000.0 ? drawMs : 0.0);
+                }
             }
         }
         lastFrameNs = now;
@@ -175,6 +197,7 @@ class DopaminePerf {
 
     static function recomputeStats():Void {
         var n = sampleCount;
+        if (n <= 0) return;
         var sum = 0.0;
         var mx = 0.0;
         for (i in 0...n) {
@@ -191,6 +214,63 @@ class DopaminePerf {
         p95Ms = slice[Std.int(Math.min(n - 1, n * 0.95))];
         p99Ms = slice[Std.int(Math.min(n - 1, n * 0.99))];
         maxMs = mx;
+        var lowCount = Std.int(Math.ceil(n * 0.01));
+        if (lowCount < 1) lowCount = 1;
+        if (lowCount > n) lowCount = n;
+        var lowSum = 0.0;
+        for (i in (n - lowCount)...n) lowSum += slice[i];
+        var lowAvg = lowSum / lowCount;
+        onePercentLowFps = lowAvg > 0.0 ? 1000.0 / lowAvg : 0.0;
+    }
+
+    public static function resetBenchWindow():Void {
+        sampleIndex = 0;
+        sampleCount = 0;
+        hitches = 0;
+        benchFrames = [];
+        benchWindowStart = nowSeconds();
+        if (benchCsvPath != null && benchCsvPath != "") {
+            benchRecording = true;
+            benchCsvFlushed = false;
+        }
+    }
+
+    public static function benchFrameCount():Int {
+        return Std.int(benchFrames.length / 4);
+    }
+
+    public static function flushBenchCsv():Void {
+        if (benchCsvPath == null || benchCsvPath == "" || benchCsvFlushed) return;
+        benchCsvFlushed = true;
+        benchRecording = false;
+        var buf = new StringBuf();
+        buf.add("elapsed_ms,frametime_ms,game_ms,render_ms\n");
+        var i = 0;
+        var len = benchFrames.length;
+        while (i + 3 < len) {
+            buf.add(Math.round(benchFrames[i] * 100.0) / 100.0);
+            buf.add(",");
+            buf.add(Math.round(benchFrames[i + 1] * 1000.0) / 1000.0);
+            buf.add(",");
+            buf.add(Math.round(benchFrames[i + 2] * 1000.0) / 1000.0);
+            buf.add(",");
+            buf.add(Math.round(benchFrames[i + 3] * 1000.0) / 1000.0);
+            buf.add("\n");
+            i += 4;
+        }
+        try {
+            var dir = haxe.io.Path.directory(benchCsvPath);
+            if (dir != "" && !sys.FileSystem.exists(dir)) sys.FileSystem.createDirectory(dir);
+            sys.io.File.saveContent(benchCsvPath, buf.toString());
+        } catch (_:Dynamic) {}
+    }
+
+    public static function flushAllForExit():Void {
+        if (onPlatformExit != null) onPlatformExit();
+        recomputeStats();
+        flushTelemetry(nowSeconds());
+        flushBenchCsv();
+        if (onExitFlush != null) onExitFlush();
     }
 
     public static function flushTelemetry(now:Float):Void {
@@ -210,6 +290,7 @@ class DopaminePerf {
             uptimeSec: Math.round((now - startedAt) * 10.0) / 10.0,
             totalFrames: totalFrames,
             fps: Math.round(fps * 10.0) / 10.0,
+            onePercentLowFps: Math.round(onePercentLowFps * 10.0) / 10.0,
             avgMs: Math.round(avgMs * 100.0) / 100.0,
             p50Ms: Math.round(p50Ms * 100.0) / 100.0,
             p95Ms: Math.round(p95Ms * 100.0) / 100.0,

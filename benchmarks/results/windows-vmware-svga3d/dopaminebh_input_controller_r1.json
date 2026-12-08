@@ -1,0 +1,142 @@
+{
+  "schema_version": 1,
+  "run_id": "dopaminebh_input_controller_r1",
+  "timestamp": "2026-12-08T21:11:55Z",
+  "client": "dopaminebh",
+  "client_label": "DopamineBH Native (dx11)",
+  "launch_flags": [],
+  "scene": "input_controller",
+  "run_index": 1,
+  "host": {
+    "os": "Windows",
+    "kernel": "11",
+    "arch": "AMD64",
+    "cpu_count": 3,
+    "compositor": "DWM",
+    "session_type": "win32",
+    "os_pretty": "Windows 11 Pro 25H2 (Build 26200)",
+    "cpu_model": "AMD Ryzen 7 5700X 8-Core Processor",
+    "gpu": "VMware SVGA 3D",
+    "monitor": {
+      "name": "\\\\.\\DISPLAY1",
+      "width": 2224,
+      "height": 1273,
+      "refresh_hz": 60.0,
+      "scale": 1.0
+    }
+  },
+  "config": {
+    "fps_cap": 240,
+    "vsync": false,
+    "capture_monitor": "\\\\.\\DISPLAY1",
+    "capture_fps": 62.26,
+    "trials": 40
+  },
+  "metrics": {
+    "total_trials": 40,
+    "valid_trials": 40,
+    "dropped_trials": 0,
+    "mean_ms": 23.73,
+    "median_ms": 21.265,
+    "p95_ms": 35.96,
+    "p99_ms": 108.155,
+    "min_ms": 12.299,
+    "max_ms": 108.155,
+    "stddev_ms": 14.955,
+    "capture_fps": 62.26,
+    "monitor_hz": 60,
+    "capture_backend": "mss_bitblt_qpc",
+    "captured_frames": 5191,
+    "device_type": "vgamepad",
+    "input_action": "BTN_WEST",
+    "roi": {
+      "mode": "auto_probe",
+      "probe_box": {
+        "left": 232,
+        "top": 534,
+        "width": 1760,
+        "height": 304
+      },
+      "selected_tile": [
+        7,
+        1
+      ],
+      "probe_score": 18.891,
+      "capture_box": {
+        "left": 564,
+        "top": 521,
+        "width": 160,
+        "height": 140
+      }
+    },
+    "internal_input_timing": [
+      {
+        "vsync": false,
+        "key_presses": 0,
+        "pad_changes": 49,
+        "pad_name": "XInput controller",
+        "pad_updates_ms": {
+          "p50": 80.1,
+          "p95": 86.9,
+          "max": 97.5
+        },
+        "pad_to_read_ms": {
+          "p50": 0.1,
+          "p95": 0.1,
+          "max": 7.0
+        },
+        "pad_read_count": 48,
+        "pad_to_present_ms": {
+          "p50": 1.4,
+          "p95": 97.4,
+          "max": 515.0
+        },
+        "frames_ms": {
+          "p50": 4.1,
+          "p95": 4.9,
+          "max": 1828.5
+        },
+        "present_ms": {
+          "p50": 0.1,
+          "p95": 0.4,
+          "max": 51.7
+        }
+      },
+      {
+        "vsync": false,
+        "key_presses": 0,
+        "pad_changes": 58,
+        "pad_name": "XInput controller",
+        "pad_updates_ms": {
+          "p50": 79.1,
+          "p95": 83.3,
+          "max": 83.3
+        },
+        "pad_to_read_ms": {
+          "p50": 0.1,
+          "p95": 0.1,
+          "max": 0.1
+        },
+        "pad_read_count": 58,
+        "pad_to_present_ms": {
+          "p50": 0.9,
+          "p95": 1.4,
+          "max": 3.3
+        },
+        "frames_ms": {
+          "p50": 4.1,
+          "p95": 4.1,
+          "max": 19.4
+        },
+        "present_ms": {
+          "p50": 0.1,
+          "p95": 0.4,
+          "max": 6.6
+        }
+      }
+    ]
+  },
+  "raw_files": {
+    "trials_csv": "dopaminebh_input_controller_r1.csv"
+  }
+}
