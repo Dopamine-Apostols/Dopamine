@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "run_id": "official_stock_input_keyboard_r1",
+  "timestamp": "2026-12-08T17:33:18Z",
+  "client": "official_stock",
+  "client_label": "Official Proton (Stock)",
+  "launch_flags": [],
+  "scene": "input_keyboard",
+  "run_index": 1,
+  "host": {
+    "os": "Linux",
+    "kernel": "7.3.5-2-cachyos",
+    "arch": "x86_64",
+    "cpu_count": 16,
+    "compositor": "Hyprland",
+    "session_type": "wayland",
+    "os_pretty": "CachyOS",
+    "cpu_model": "AMD Ryzen 7 5700X 8-Core Processor",
+    "gpu": "Advanced Micro Devices, Inc. [AMD/ATI] Navi 21 [Radeon RX 6800/6800 XT / 6900 XT] (rev c1)",
+    "monitor": {
+      "name": "DP-1",
+      "width": 2560,
+      "height": 1440,
+      "refresh_hz": 180.0,
+      "scale": 1
+    }
+  },
+  "config": {
+    "fps_cap": 60,
+    "vsync": false,
+    "capture_monitor": "DP-1",
+    "capture_fps": 180,
+    "trials": 40
+  },
+  "metrics": {
+    "total_trials": 40,
+    "valid_trials": 40,
+    "dropped_trials": 0,
+    "mean_ms": 65.478,
+    "median_ms": 65.592,
+    "p95_ms": 73.355,
+    "p99_ms": 76.578,
+    "min_ms": 55.742,
+    "max_ms": 76.578,
+    "stddev_ms": 5.07,
+    "capture_fps": 180,
+    "captured_frames": 15002,
+    "device_type": "keyboard",
+    "roi": {
+      "mode": "auto_grid",
+      "grid": "16x9",
+      "scale": "640x360",
+      "selected_tile": [
+        3,
+        4
+      ]
+    }
+  },
+  "raw_files": {
+    "trials_csv": "official_stock_input_keyboard_r1.csv"
+  }
+}
