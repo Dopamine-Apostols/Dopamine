@@ -429,6 +429,15 @@ pub fn console_frame(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)
 
 // ---------------------------------------------------------------------- chips and headers
 
+/// Paints `galley` at `pos` over a hard drop shadow of the same text in `shadow`, moved by
+/// `offset`. The galley keeps the colour it was laid out with; the shadow pass has to override
+/// it, since [`egui::Painter::galley`] only uses its colour argument for placeholder text, and a
+/// shadow painted that way comes out in the text colour, as a second copy of the title.
+fn shadowed_galley(p: &egui::Painter, pos: Pos2, galley: Arc<egui::Galley>, offset: Vec2, shadow: Color32) {
+    p.galley_with_override_text_color(pos + offset, galley.clone(), shadow);
+    p.galley(pos, galley, Color32::WHITE);
+}
+
 fn chip(ui: &mut egui::Ui, text: &str, fill: Color32, dot: bool, size: f32) -> egui::Response {
     let fg = text_on(fill);
     let galley = ui
@@ -488,13 +497,15 @@ pub fn brand(ui: &mut egui::Ui, edition: &str) {
         let size = Vec2::new(word.size().x + 8.0 + bh.size().x + 24.0, h + 3.0);
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
         let p = ui.painter();
-        p.galley(
-            Pos2::new(rect.left() + 2.0, rect.top() + 3.0 + (h - word.size().y) * 0.5),
-            word.clone(),
+        let word_w = word.size().x;
+        shadowed_galley(
+            p,
+            Pos2::new(rect.left(), rect.top() + (h - word.size().y) * 0.5),
+            word,
+            Vec2::new(2.0, 3.0),
             SHADOW,
         );
-        p.galley(Pos2::new(rect.left(), rect.top() + (h - word.size().y) * 0.5), word.clone(), Color32::WHITE);
-        let bx = rect.left() + word.size().x + 8.0;
+        let bx = rect.left() + word_w + 8.0;
         let br = Rect::from_min_size(Pos2::new(bx, rect.top() + 2.0), Vec2::new(bh.size().x + 22.0, h - 4.0));
         p.add(plate(YELLOW, br, 7.0, 3.0));
         p.galley(Pos2::new(br.left() + 11.0, br.center().y - bh.size().y * 0.5), bh, INK);
@@ -509,9 +520,7 @@ pub fn page_header(ui: &mut egui::Ui, title: &str, subtitle: &str) {
         .painter()
         .layout_no_wrap(title.to_uppercase(), heavy_font(40.0), Color32::WHITE);
     let (rect, _) = ui.allocate_exact_size(galley.size() + Vec2::new(0.0, 4.0), Sense::hover());
-    let p = ui.painter();
-    p.galley(rect.min + Vec2::new(0.0, 4.0), galley.clone(), with_alpha(SHADOW, 115));
-    p.galley(rect.min, galley, Color32::WHITE);
+    shadowed_galley(ui.painter(), rect.min, galley, Vec2::new(0.0, 4.0), with_alpha(SHADOW, 115));
     if !subtitle.is_empty() {
         ui.label(RichText::new(subtitle).size(13.5).color(SOFT));
     }
@@ -988,6 +997,51 @@ mod tests {
         let rgba = decode_png(&tiny_png(png::ColorType::Rgba, &[1, 2, 3, 255], 1, 1)).expect("rgba png");
         assert_eq!(rgba.pixels[0], Color32::from_rgb(1, 2, 3));
         assert!(decode_png(b"not a png").is_none());
+    }
+
+    /// Glyph colour a text shape is rendered with, as epaint resolves it.
+    fn glyph_color(text: &egui::epaint::TextShape) -> Color32 {
+        text.override_text_color.unwrap_or_else(|| {
+            let c = text.galley.job.sections[0].format.color;
+            if c == Color32::PLACEHOLDER {
+                text.fallback_color
+            } else {
+                c
+            }
+        })
+    }
+
+    fn collect_text(shape: &Shape, out: &mut Vec<egui::epaint::TextShape>) {
+        match shape {
+            Shape::Text(t) => out.push(t.clone()),
+            Shape::Vec(v) => v.iter().for_each(|s| collect_text(s, out)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn title_shadow_is_dark_not_a_second_white_title() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx, CYAN);
+        let out = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                page_header(ui, "Dashboard", "");
+                brand(ui, "linux");
+            });
+        });
+        let mut texts = Vec::new();
+        for clipped in &out.shapes {
+            collect_text(&clipped.shape, &mut texts);
+        }
+        for title in ["DASHBOARD", "DOPAMINE"] {
+            let passes: Vec<_> = texts.iter().filter(|t| t.galley.text() == title).collect();
+            assert_eq!(passes.len(), 2, "{title}: shadow + text");
+            let (shadow, face) = (passes[0], passes[1]);
+            assert!(shadow.pos.y > face.pos.y, "{title}: shadow sits below the text");
+            assert_eq!(glyph_color(face), Color32::WHITE, "{title}: text colour");
+            assert_ne!(glyph_color(shadow), Color32::WHITE, "{title}: shadow must not be white");
+            assert!(glyph_color(shadow).r() < 0x20, "{title}: shadow must be dark");
+        }
     }
 
     #[test]
