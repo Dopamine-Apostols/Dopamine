@@ -5,6 +5,7 @@ import argparse
 import contextlib
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -1273,6 +1274,82 @@ class TestToolchainDoctor(unittest.TestCase):
             self.assertIn("window.c", names)
             self.assertIn("gamecontroller.c", names)
             self.assertEqual(plat.hxml_driver_haxelib(), "hldx")
+
+
+class TestStudioUiAssets(unittest.TestCase):
+    """Bespoke Sans comes from Fontshare at setup; press-kit art stays in the ignored ui-assets/."""
+
+    def _fake_fontshare_zip(self, path: Path) -> None:
+        import zipfile
+        with zipfile.ZipFile(path, "w") as zf:
+            for weight in ("Regular", "Bold", "Extrabold"):
+                zf.writestr(f"BespokeSans_Complete/Fonts/OTF/BespokeSans-{weight}.otf", f"otf-{weight}")
+            zf.writestr("BespokeSans_Complete/Fonts/WEB/fonts/BespokeSans-Bold.woff2", "woff2")
+            zf.writestr("BespokeSans_Complete/License/FFL.txt", "ITF Free Font License")
+
+    def test_ensure_ui_fonts_keeps_only_the_needed_weights_and_license(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            src = d / "src.zip"
+            self._fake_fontshare_zip(src)
+
+            def fake_download(url: str, dst: Path) -> Path:
+                self.assertEqual(url, toolchain.BESPOKE_URL)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(src.read_bytes())
+                return dst
+
+            fonts = d / "fonts" / "bespoke-sans"
+            with mock.patch.object(toolchain, "BESPOKE_DIR", fonts), \
+                    mock.patch.object(toolchain, "DOWNLOADS", d / "downloads"), \
+                    mock.patch.object(toolchain, "_download", side_effect=fake_download), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(toolchain.ensure_ui_fonts(), fonts)
+                # Second call is a no-op once both weights are on disk.
+                self.assertEqual(toolchain.ensure_ui_fonts(), fonts)
+            self.assertEqual(
+                sorted(p.name for p in fonts.iterdir()),
+                ["BespokeSans-Bold.otf", "BespokeSans-Extrabold.otf", "FFL.txt"],
+            )
+            self.assertEqual((fonts / "BespokeSans-Bold.otf").read_text(), "otf-Bold")
+
+    def test_ensure_ui_fonts_offline_is_not_fatal(self) -> None:
+        import urllib.error
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            with mock.patch.object(toolchain, "BESPOKE_DIR", d / "fonts"), \
+                    mock.patch.object(toolchain, "DOWNLOADS", d / "downloads"), \
+                    mock.patch.object(toolchain, "_download", side_effect=urllib.error.URLError("offline")), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertIsNone(toolchain.ensure_ui_fonts())
+            self.assertIn("fallback font", out.getvalue())
+            self.assertFalse((d / "fonts").exists())
+
+    def test_launch_env_exports_ui_dir_only_when_present(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            info = paths.InstallInfo(
+                root_dir=d, resources_dir=d, swf_path=d / "BrawlhallaAir.swf", swf_sha256="0" * 64,
+                swf_size=100, game_version="11.01.17529", platform_kind="macos-app",
+                has_steam_air=True, has_sound_engine=True,
+            )
+
+            def env_for_root() -> dict[str, str]:
+                return dopamine.build_launch_env(
+                    info, d / "storage", d / "client", dict(dopamine.DEFAULT_CONFIG),
+                    offline=True, seconds=None, shots=None, log_file=d / "boot.txt",
+                )
+
+            host_env = {k: v for k, v in os.environ.items() if k != "DOPAMINE_UI_DIR"}
+            with mock.patch.object(dopamine, "ROOT", d), mock.patch.dict(os.environ, host_env, clear=True):
+                self.assertNotIn("DOPAMINE_UI_DIR", env_for_root())
+                (d / "ui-assets").mkdir()
+                self.assertEqual(env_for_root()["DOPAMINE_UI_DIR"], str(d / "ui-assets"))
+
+    def test_ui_assets_and_mockups_stay_ignored(self) -> None:
+        ignore = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+        self.assertIn("/ui-assets/", ignore)
+        self.assertIn("/maquette/", ignore)
 
 
 class TestSpriteAndRenderFixes(unittest.TestCase):

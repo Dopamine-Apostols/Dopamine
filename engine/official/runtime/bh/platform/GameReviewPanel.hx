@@ -1,6 +1,7 @@
 package bh.platform;
 
 import bh.platform.GameReviewData;
+import flash.display.Bitmap;
 import flash.display.Sprite;
 import flash.display.Stage;
 import flash.events.MouseEvent;
@@ -43,6 +44,7 @@ class GameReviewPanel {
     var stage:Null<Stage> = null;
     var root:Null<Sprite> = null;
     var scrim:Null<Sprite> = null;
+    var backdrop:Null<Bitmap> = null;
     var modal:Null<Sprite> = null;
     var headerLayer:Null<Sprite> = null;
     var bodyLayer:Null<Sprite> = null;
@@ -236,6 +238,12 @@ class GameReviewPanel {
             root = new Sprite();
             // Full-screen background; it swallows clicks so the screen below stays untouched.
             scrim = new Sprite();
+            // Local arena art with the torn shards when ui-assets/ provides it.
+            var art = UiKit.backgroundArt(true);
+            if (art != null) {
+                backdrop = new Bitmap(art, null, true);
+                scrim.addChild(backdrop);
+            }
             root.addChild(scrim);
 
             modal = new Sprite();
@@ -259,7 +267,15 @@ class GameReviewPanel {
         lastH = Std.int(sh);
 
         scrim.graphics.clear();
-        UiKit.background(scrim.graphics, sw, sh, true);
+        if (backdrop != null) {
+            // The filled rect keeps the scrim hit area under the art.
+            scrim.graphics.beginFill(UiKit.ARENA, 1.0);
+            scrim.graphics.drawRect(0, 0, sw, sh);
+            scrim.graphics.endFill();
+            UiKit.cover(backdrop, sw, sh);
+        } else {
+            UiKit.background(scrim.graphics, sw, sh, true);
+        }
 
         var scale = Math.min(sw / PANEL_W, sh / PANEL_H);
         if (scale <= 0) scale = 1.0;
@@ -602,7 +618,8 @@ class GameReviewPanel {
     function drawPlayerPlate(parent:Sprite, p:GameReviewPlayer, centerX:Float, y:Float, isLeft:Bool):Void {
         var multi = hasMultiPlayers();
         var w = multi ? 290.0 : 347.0;
-        UiKit.namePlate(parent, p.name.toUpperCase(), centerX - w / 2, y, w, 35, isLeft ? UiKit.TEAM_RED : UiKit.TEAM_BLUE_PLATE, 17);
+        UiKit.namePlate(parent, p.name.toUpperCase(), centerX - w / 2, y, w, 35, isLeft ? UiKit.TEAM_RED : UiKit.TEAM_BLUE_PLATE, 17,
+            true, p.portrait, p.portraitFile);
         if (!multi) return;
         UiKit.button(parent, "<", centerX - w / 2 - 34, y + 6, 26, 24, UiKit.WHITE, 13, function():Void {
             if (isLeft) cycleLeftPlayer(-1) else cycleRightPlayer(-1);
@@ -641,9 +658,9 @@ class GameReviewPanel {
         var px:Float = 28.0;
         for (p in match.players) {
             var name = p.name.toUpperCase();
-            var w = Math.min(260.0, UiKit.buttonWidth(name, 15, 20) + 30);
+            var w = Math.min(260.0, UiKit.buttonWidth(name, 15, 20) + 30 + UiKit.avatarExtra(35));
             if (px + w > BOX_W - 270) break;
-            UiKit.namePlate(box, name, px, 19, w, 35, playerColor(p), 15);
+            UiKit.namePlate(box, name, px, 19, w, 35, playerColor(p), 15, true, p.portrait, p.portraitFile);
             px += w + 15;
         }
 
@@ -794,8 +811,9 @@ class GameReviewPanel {
 
         // Header: name plate, cycling arrows, attack count.
         var name = p.name.toUpperCase();
-        var plateW = Math.min(300.0, UiKit.buttonWidth(name, 17, 20) + 34);
-        UiKit.namePlate(col, name, 20, 19, plateW, 35, isLeft ? UiKit.TEAM_RED : UiKit.TEAM_BLUE_PLATE, 17);
+        var plateW = Math.min(300.0, UiKit.buttonWidth(name, 17, 20) + 34 + UiKit.avatarExtra(35));
+        UiKit.namePlate(col, name, 20, 19, plateW, 35, isLeft ? UiKit.TEAM_RED : UiKit.TEAM_BLUE_PLATE, 17, true,
+            p.portrait, p.portraitFile);
         if (hasMultiPlayers()) {
             UiKit.button(col, "<", 20 + plateW + 10, 25, 26, 24, UiKit.WHITE, 13, function():Void {
                 if (isLeft) cycleLeftPlayer(-1) else cycleRightPlayer(-1);

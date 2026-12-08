@@ -48,6 +48,10 @@ Downloaded locally by `pipeline/toolchain.py` at build time (not committed to th
 
 ---
 
+## Bespoke Sans font (ITF Free Font License): not redistributed
+
+DopamineBH Studio uses Bespoke Sans Bold and Extrabold by the Indian Type Foundry. Bespoke is a trademark of the Indian Type Foundry; the font is Copyright 2017-2021 Indian Type Foundry. Its license does not allow redistribution through a repository, so the font is **not** included here. `dopamine.py setup` downloads each user's own copy from [Fontshare](https://www.fontshare.com/fonts/bespoke-sans) into the ignored `.tools/fonts/bespoke-sans/` folder, next to the license text (`FFL.txt`).
+
 ## Nunito font (SIL Open Font License 1.1)
 
-DopamineBH Studio bundles the Bold and Black weights of [Nunito](https://github.com/googlefonts/nunito) (Copyright 2014 The Nunito Project Authors) in `launcher/core/assets/fonts/`, as an open stand-in for the game's own typeface, which is not redistributed. The full license text ships next to the fonts in `launcher/core/assets/fonts/OFL.txt`.
+DopamineBH Studio bundles the Bold and Black weights of [Nunito](https://github.com/googlefonts/nunito) (Copyright 2014 The Nunito Project Authors) in `launcher/core/assets/fonts/`. It is the fallback font when Bespoke Sans has not been downloaded. The full license text ships next to the fonts in `launcher/core/assets/fonts/OFL.txt`.

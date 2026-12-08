@@ -1,5 +1,7 @@
 package bh.platform;
 
+import flash.display.Bitmap;
+import flash.display.BitmapData;
 import flash.display.GradientType;
 import flash.display.Graphics;
 import flash.display.Sprite;
@@ -399,9 +401,13 @@ class UiKit {
         return w;
     }
 
-    /** Player / team name plate: red (left) or blue (right) with a white diamond. */
+    /**
+     * Player / team name plate: red (left) or blue (right). Before the name, the avatar of the legend
+     * played when `portrait` is given (the white diamond stands in while the game loads the art),
+     * otherwise the white diamond.
+     */
     public static function namePlate(parent:Sprite, name:String, x:Float, y:Float, w:Float, h:Float, color:Int, size:Float,
-            centered:Bool = true):Sprite {
+            centered:Bool = true, portrait:String = "", portraitFile:String = ""):Sprite {
         var s = new Sprite();
         s.x = x;
         s.y = y;
@@ -410,13 +416,34 @@ class UiKit {
         plate(s.graphics, 0, 0, w, h, color, 1.0, cut, 3.5);
         var t = text(s, name, 0, 0, size, WHITE, HEAVY);
         var r = h * 0.17;
-        fit(t, w - cut * 2 - r * 2 - h * 0.9);
-        var total = r * 2 + h * 0.27 + t.width;
+        var withAvatar = portrait != null && portrait != "";
+        var markW = withAvatar ? avatarSize(h) : r * 2;
+        fit(t, w - cut * 2 - markW - h * 0.9);
+        var total = markW + h * 0.27 + t.width;
         var start = centered ? (w - total) / 2 : cut + h * 0.4;
-        diamond(s.graphics, start + r, h / 2, r, WHITE);
-        t.x = Math.round(start + r * 2 + h * 0.27);
+        if (withAvatar) {
+            var mark = new Sprite();
+            diamond(mark.graphics, markW / 2, markW / 2, r, WHITE);
+            var avatar = new LegendIcon(portrait, portraitFile, markW, mark);
+            avatar.view.x = Math.round(start);
+            avatar.view.y = Math.round((h - markW) / 2);
+            s.addChild(avatar.view);
+        } else {
+            diamond(s.graphics, start + r, h / 2, r, WHITE);
+        }
+        t.x = Math.round(start + markW + h * 0.27);
         t.y = Math.round((h - t.height) / 2);
         return s;
+    }
+
+    /** Side of the legend avatar in a name plate `h` tall. */
+    public static function avatarSize(h:Float):Float {
+        return Math.round(h * 0.86);
+    }
+
+    /** Extra plate width the avatar takes compared with the diamond, for plates sized to their name. */
+    public static function avatarExtra(h:Float):Float {
+        return avatarSize(h) - h * 0.34;
     }
 
     // ------------------------------------------------------------------ backgrounds
@@ -425,6 +452,38 @@ class UiKit {
      * Menu background drawn in code (the press-kit art cannot ship): arena blue to teal, darker
      * edges, and with `torn` the white and cyan shards of the vanilla menu screens.
      */
+    static var artCache:Map<String, Null<BitmapData>> = new Map();
+
+    /**
+        Local arena art from `ui-assets/` (press-kit material, never committed), which
+        `dopamine.py run` exposes through DOPAMINE_UI_DIR: `background-shapes.png` with the torn
+        shards, `background.png` without. Null when absent, so callers draw `background()`.
+        Each file is decoded once.
+    **/
+    public static function backgroundArt(shapes:Bool):Null<BitmapData> {
+        var name = shapes ? "background-shapes.png" : "background.png";
+        if (artCache.exists(name)) return artCache.get(name);
+        var art:Null<BitmapData> = null;
+        var dir = Sys.getEnv("DOPAMINE_UI_DIR");
+        if (dir != null && dir != "") {
+            var path = haxe.io.Path.join([dir, name]);
+            if (sys.FileSystem.exists(path)) art = BitmapData.fromFile(path);
+        }
+        artCache.set(name, art);
+        return art;
+    }
+
+    /** Scales and centres `bmp` so it fills a w x h area, cropping the overflow (CSS "cover"). **/
+    public static function cover(bmp:Bitmap, w:Float, h:Float):Void {
+        var data = bmp.bitmapData;
+        if (data == null || data.width <= 0 || data.height <= 0) return;
+        var s = Math.max(w / data.width, h / data.height);
+        bmp.scaleX = s;
+        bmp.scaleY = s;
+        bmp.x = Math.round((w - data.width * s) * 0.5);
+        bmp.y = Math.round((h - data.height * s) * 0.5);
+    }
+
     public static function background(g:Graphics, w:Float, h:Float, torn:Bool = false):Void {
         var m = new Matrix();
         m.createGradientBox(w, h, Math.PI * 0.18, 0, 0);

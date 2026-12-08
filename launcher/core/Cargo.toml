@@ -7,9 +7,10 @@ description = "Shared UI shell, visual theme, config, and task runner for Dopami
 
 [features]
 default = ["gui"]
-gui = ["dep:eframe"]
+gui = ["dep:eframe", "dep:png"]
 
 [dependencies]
 eframe = { workspace = true, optional = true }
+png = { version = "0.18", optional = true }
 serde.workspace = true
 serde_json.workspace = true

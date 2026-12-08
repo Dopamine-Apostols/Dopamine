@@ -1,13 +1,20 @@
 //! DopamineBH Studio look, aligned on Brawlhalla's menus (issue #22): arena-blue background,
 //! slanted white / yellow / cyan plates, hard drop shadows, cut-corner panels and heavy
-//! uppercase titles. Titles use Nunito (SIL OFL, bundled under `assets/fonts`), the open
-//! fallback of the game's BMG Bespoke Sans, which cannot ship with Studio.
+//! uppercase titles.
+//!
+//! Text uses Bespoke Sans Bold and Extrabold. Its license (ITF Free Font License) forbids
+//! shipping the files in this repository, so `dopamine.py setup` fetches them from Fontshare
+//! into `.tools/fonts/bespoke-sans` and [`load_local_assets`] reads them at startup. Nunito
+//! (SIL OFL, bundled under `assets/fonts`) stands in until then. The arena background art is
+//! press-kit material: it is read from the ignored `ui-assets/` folder when present, and a
+//! drawn gradient replaces it otherwise.
 
 use eframe::egui::{
     self, epaint::Mesh, Color32, CornerRadius, FontFamily, FontId, Margin, Pos2, Rect, RichText,
     Sense, Shape, Stroke, StrokeKind, TextStyle, Vec2,
 };
 use std::collections::VecDeque;
+use std::path::Path;
 use std::sync::Arc;
 
 // Palette (issue #22 style guide).
@@ -80,7 +87,16 @@ fn text_on(fill: Color32) -> Color32 {
     }
 }
 
-fn install_fonts(ctx: &egui::Context) {
+/// Bespoke Sans files fetched by `dopamine.py setup`, relative to the workspace root.
+pub const BRAND_FONT_DIR: &str = ".tools/fonts/bespoke-sans";
+/// Local, never committed UI art (`background.png`), relative to the workspace root.
+pub const UI_ASSETS_DIR: &str = "ui-assets";
+
+const BG_TEXTURE_ID: &str = "studio-background-art";
+
+/// Body text in Bespoke Sans Bold, titles in Bespoke Sans Extrabold when `brand` holds them
+/// (bold, extrabold); the bundled Nunito weights come next as the fallback.
+fn install_fonts(ctx: &egui::Context, brand: Option<(Vec<u8>, Vec<u8>)>) {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
         "nunito-bold".into(),
@@ -94,22 +110,88 @@ fn install_fonts(ctx: &egui::Context) {
             "../assets/fonts/Nunito-Black.ttf"
         ))),
     );
+    let mut body = Vec::new();
+    let mut titles = Vec::new();
+    if let Some((bold, extrabold)) = brand {
+        fonts
+            .font_data
+            .insert("bespoke-bold".into(), Arc::new(egui::FontData::from_owned(bold)));
+        fonts.font_data.insert(
+            "bespoke-extrabold".into(),
+            Arc::new(egui::FontData::from_owned(extrabold)),
+        );
+        body.push("bespoke-bold".to_string());
+        titles.push("bespoke-extrabold".to_string());
+    }
     let fallback = fonts
         .families
         .get(&FontFamily::Proportional)
         .cloned()
         .unwrap_or_default();
-    let mut body = vec!["nunito-bold".to_string()];
+    body.push("nunito-bold".to_string());
     body.extend(fallback.iter().cloned());
-    let mut titles = vec!["nunito-black".to_string(), "nunito-bold".to_string()];
+    titles.extend(["nunito-black".to_string(), "nunito-bold".to_string()]);
     titles.extend(fallback.iter().cloned());
     fonts.families.insert(FontFamily::Proportional, body);
     fonts.families.insert(FontFamily::Name(HEAVY.into()), titles);
     ctx.set_fonts(fonts);
 }
 
+/// Decodes a PNG into an egui image (8-bit RGB / RGBA / grey; palettes are expanded).
+pub fn decode_png(bytes: &[u8]) -> Option<egui::ColorImage> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let (w, h) = (info.width as usize, info.height as usize);
+    let data = &buf[..info.buffer_size()];
+    let rgba: Vec<u8> = match info.color_type {
+        png::ColorType::Rgba => data.to_vec(),
+        png::ColorType::Rgb => data
+            .chunks_exact(3)
+            .flat_map(|c| [c[0], c[1], c[2], 255])
+            .collect(),
+        png::ColorType::GrayscaleAlpha => data
+            .chunks_exact(2)
+            .flat_map(|c| [c[0], c[0], c[0], c[1]])
+            .collect(),
+        png::ColorType::Grayscale => data.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        png::ColorType::Indexed => return None,
+    };
+    (rgba.len() == w * h * 4).then(|| egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba))
+}
+
+/// What [`load_local_assets`] found under the workspace root.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct LocalAssets {
+    pub brand_font: bool,
+    pub background: bool,
+}
+
+/// Loads the optional local assets: Bespoke Sans from [`BRAND_FONT_DIR`] and the background
+/// art from [`UI_ASSETS_DIR`]. Call after [`apply_theme`]; anything missing keeps the fallback.
+pub fn load_local_assets(ctx: &egui::Context, root: &Path) -> LocalAssets {
+    let mut found = LocalAssets::default();
+    let fonts = root.join(BRAND_FONT_DIR);
+    if let (Ok(bold), Ok(extrabold)) = (
+        std::fs::read(fonts.join("BespokeSans-Bold.otf")),
+        std::fs::read(fonts.join("BespokeSans-Extrabold.otf")),
+    ) {
+        install_fonts(ctx, Some((bold, extrabold)));
+        found.brand_font = true;
+    }
+    let art = root.join(UI_ASSETS_DIR).join("background.png");
+    if let Some(image) = std::fs::read(art).ok().and_then(|b| decode_png(&b)) {
+        let texture = ctx.load_texture(BG_TEXTURE_ID, image, egui::TextureOptions::LINEAR);
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new(BG_TEXTURE_ID), texture));
+        found.background = true;
+    }
+    found
+}
+
 pub fn apply_theme(ctx: &egui::Context, accent: Color32) {
-    install_fonts(ctx);
+    install_fonts(ctx, None);
 
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = Vec2::new(10.0, 8.0);
@@ -268,10 +350,26 @@ pub fn panel_shape(rect: Rect, cut: f32, shadow: f32) -> Shape {
     Shape::Vec(shapes)
 }
 
-/// Full-window background: arena blue to teal, with darker top and bottom edges.
+/// Full-window background: the local arena art scaled to cover the window when it was loaded,
+/// otherwise a drawn arena-blue to teal gradient with darker top and bottom edges.
 pub fn paint_background(ctx: &egui::Context) {
     let r = ctx.screen_rect();
     let painter = ctx.layer_painter(egui::LayerId::background());
+    let art: Option<egui::TextureHandle> = ctx.data(|d| d.get_temp(egui::Id::new(BG_TEXTURE_ID)));
+    if let Some(texture) = art {
+        let [tw, th] = texture.size();
+        let (image_aspect, screen_aspect) = (tw as f32 / th.max(1) as f32, r.aspect_ratio());
+        // Cover: crop the image's sides or top and bottom, keep it centred.
+        let uv = if screen_aspect > image_aspect {
+            let v = image_aspect / screen_aspect;
+            Rect::from_min_max(Pos2::new(0.0, 0.5 - v * 0.5), Pos2::new(1.0, 0.5 + v * 0.5))
+        } else {
+            let u = screen_aspect / image_aspect;
+            Rect::from_min_max(Pos2::new(0.5 - u * 0.5, 0.0), Pos2::new(0.5 + u * 0.5, 1.0))
+        };
+        painter.image(texture.id(), r, uv, Color32::WHITE);
+        return;
+    }
     let mut mesh = Mesh::default();
     mesh.colored_vertex(r.left_top(), Color32::from_rgb(0x0A, 0x4F, 0xA8));
     mesh.colored_vertex(r.right_top(), Color32::from_rgb(0x0F, 0x8F, 0xC4));
@@ -330,6 +428,15 @@ pub fn console_frame(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)
 }
 
 // ---------------------------------------------------------------------- chips and headers
+
+/// Paints `galley` at `pos` over a hard drop shadow of the same text in `shadow`, moved by
+/// `offset`. The galley keeps the colour it was laid out with; the shadow pass has to override
+/// it, since [`egui::Painter::galley`] only uses its colour argument for placeholder text, and a
+/// shadow painted that way comes out in the text colour, as a second copy of the title.
+fn shadowed_galley(p: &egui::Painter, pos: Pos2, galley: Arc<egui::Galley>, offset: Vec2, shadow: Color32) {
+    p.galley_with_override_text_color(pos + offset, galley.clone(), shadow);
+    p.galley(pos, galley, Color32::WHITE);
+}
 
 fn chip(ui: &mut egui::Ui, text: &str, fill: Color32, dot: bool, size: f32) -> egui::Response {
     let fg = text_on(fill);
@@ -390,13 +497,15 @@ pub fn brand(ui: &mut egui::Ui, edition: &str) {
         let size = Vec2::new(word.size().x + 8.0 + bh.size().x + 24.0, h + 3.0);
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
         let p = ui.painter();
-        p.galley(
-            Pos2::new(rect.left() + 2.0, rect.top() + 3.0 + (h - word.size().y) * 0.5),
-            word.clone(),
+        let word_w = word.size().x;
+        shadowed_galley(
+            p,
+            Pos2::new(rect.left(), rect.top() + (h - word.size().y) * 0.5),
+            word,
+            Vec2::new(2.0, 3.0),
             SHADOW,
         );
-        p.galley(Pos2::new(rect.left(), rect.top() + (h - word.size().y) * 0.5), word.clone(), Color32::WHITE);
-        let bx = rect.left() + word.size().x + 8.0;
+        let bx = rect.left() + word_w + 8.0;
         let br = Rect::from_min_size(Pos2::new(bx, rect.top() + 2.0), Vec2::new(bh.size().x + 22.0, h - 4.0));
         p.add(plate(YELLOW, br, 7.0, 3.0));
         p.galley(Pos2::new(br.left() + 11.0, br.center().y - bh.size().y * 0.5), bh, INK);
@@ -411,9 +520,7 @@ pub fn page_header(ui: &mut egui::Ui, title: &str, subtitle: &str) {
         .painter()
         .layout_no_wrap(title.to_uppercase(), heavy_font(40.0), Color32::WHITE);
     let (rect, _) = ui.allocate_exact_size(galley.size() + Vec2::new(0.0, 4.0), Sense::hover());
-    let p = ui.painter();
-    p.galley(rect.min + Vec2::new(0.0, 4.0), galley.clone(), with_alpha(SHADOW, 115));
-    p.galley(rect.min, galley, Color32::WHITE);
+    shadowed_galley(ui.painter(), rect.min, galley, Vec2::new(0.0, 4.0), with_alpha(SHADOW, 115));
     if !subtitle.is_empty() {
         ui.label(RichText::new(subtitle).size(13.5).color(SOFT));
     }
@@ -864,4 +971,95 @@ pub fn progress_strip(ui: &mut egui::Ui, frac: f32, width: f32, text: &str) {
     let fill = Rect::from_min_size(rect.min, Vec2::new(fill_w, h));
     p.add(Shape::convex_polygon(slant_points(fill, cut), CYAN, Stroke::NONE));
     ui.label(heavy(text, 12.0).color(Color32::WHITE));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tiny_png(color_type: png::ColorType, pixels: &[u8], w: u32, h: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, w, h);
+        enc.set_color(color_type);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().expect("png header");
+        writer.write_image_data(pixels).expect("png data");
+        drop(writer);
+        out
+    }
+
+    #[test]
+    fn decodes_rgb_and_rgba_pngs() {
+        let rgb = decode_png(&tiny_png(png::ColorType::Rgb, &[10, 20, 30, 40, 50, 60], 2, 1))
+            .expect("rgb png");
+        assert_eq!(rgb.size, [2, 1]);
+        assert_eq!(rgb.pixels[1], Color32::from_rgb(40, 50, 60));
+        let rgba = decode_png(&tiny_png(png::ColorType::Rgba, &[1, 2, 3, 255], 1, 1)).expect("rgba png");
+        assert_eq!(rgba.pixels[0], Color32::from_rgb(1, 2, 3));
+        assert!(decode_png(b"not a png").is_none());
+    }
+
+    /// Glyph colour a text shape is rendered with, as epaint resolves it.
+    fn glyph_color(text: &egui::epaint::TextShape) -> Color32 {
+        text.override_text_color.unwrap_or_else(|| {
+            let c = text.galley.job.sections[0].format.color;
+            if c == Color32::PLACEHOLDER {
+                text.fallback_color
+            } else {
+                c
+            }
+        })
+    }
+
+    fn collect_text(shape: &Shape, out: &mut Vec<egui::epaint::TextShape>) {
+        match shape {
+            Shape::Text(t) => out.push(t.clone()),
+            Shape::Vec(v) => v.iter().for_each(|s| collect_text(s, out)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn title_shadow_is_dark_not_a_second_white_title() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx, CYAN);
+        let out = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                page_header(ui, "Dashboard", "");
+                brand(ui, "linux");
+            });
+        });
+        let mut texts = Vec::new();
+        for clipped in &out.shapes {
+            collect_text(&clipped.shape, &mut texts);
+        }
+        for title in ["DASHBOARD", "DOPAMINE"] {
+            let passes: Vec<_> = texts.iter().filter(|t| t.galley.text() == title).collect();
+            assert_eq!(passes.len(), 2, "{title}: shadow + text");
+            let (shadow, face) = (passes[0], passes[1]);
+            assert!(shadow.pos.y > face.pos.y, "{title}: shadow sits below the text");
+            assert_eq!(glyph_color(face), Color32::WHITE, "{title}: text colour");
+            assert_ne!(glyph_color(shadow), Color32::WHITE, "{title}: shadow must not be white");
+            assert!(glyph_color(shadow).r() < 0x20, "{title}: shadow must be dark");
+        }
+    }
+
+    #[test]
+    fn local_assets_are_optional() {
+        let dir = std::env::temp_dir().join(format!("dopamine_studio_assets_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ctx = egui::Context::default();
+        apply_theme(&ctx, CYAN);
+        assert_eq!(load_local_assets(&ctx, &dir), LocalAssets::default());
+
+        std::fs::create_dir_all(dir.join(UI_ASSETS_DIR)).unwrap();
+        let art = tiny_png(png::ColorType::Rgb, &[20, 104, 194, 62, 240, 207], 2, 1);
+        std::fs::write(dir.join(UI_ASSETS_DIR).join("background.png"), art).unwrap();
+        let found = load_local_assets(&ctx, &dir);
+        assert!(found.background && !found.brand_font);
+        let stored: Option<egui::TextureHandle> =
+            ctx.data(|d| d.get_temp(egui::Id::new(BG_TEXTURE_ID)));
+        assert_eq!(stored.map(|t| t.size()), Some([2, 1]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

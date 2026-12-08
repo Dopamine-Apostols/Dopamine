@@ -49,3 +49,5 @@ CLAUDE.md
 ranked-loading.png
 # Design mockups (contain press-kit art and fonts: keep local)
 /maquette/
+# Local UI art that cannot be redistributed (press-kit backgrounds), read by Studio and the game
+/ui-assets/
