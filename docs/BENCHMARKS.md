@@ -57,7 +57,64 @@ Measured on **CachyOS (`Linux 7.3.5-2-cachyos`)**, **AMD Ryzen 7 5700X**, **AMD 
 - **Trial cadence**: input latency trials use `2.0 s +/- 0.3 s` (`1.7-2.3 s`) uniform jitter so a full Brawlhalla jump + landing + dust cloud clears before each `[t_press - 150 ms, t_press]` baseline window.
 - **P2P network test**: runs DopamineBH's local two-process training loopback through an unprivileged userspace UDP proxy (`_UdpImpairmentProxy`) that keeps `CONTROL=0` handshake packets reliable while impairing `INPUT`/`PING` packets; Official servers are not probed due to ToS/ban risk.
 - **Official startup / load timing**: reported as `--` because the closed-source Official client emits no internal boot/match-load telemetry markers.
-- **Platform scope**: Windows and macOS side-by-side comparisons against Official are deferred to follow-up commits; the tables below record DopamineBH-only native baselines across all three OSes.
+- **Platform scope**: Both **Linux** and **Windows** side-by-side comparisons against Official are published above and below; **macOS** side-by-side comparison against Official remains deferred to a follow-up commit (the bottom tables record earlier DopamineBH-only native baselines across all three OSes).
+
+## Windows `x86_64` Side-by-Side Comparison (DopamineBH vs Official Client)
+
+Measured on **Windows 11 Pro 25H2 (Build 26200)** inside a **VMware VM** on **AMD Ryzen 7 5700X** (**3 vCPUs**, **6.5 GB RAM**), **VMware SVGA 3D**, **DWM**, **`\\.\DISPLAY1` (`2224x1273 @ 60 Hz`, `scale=1.0`)**, **V-Sync OFF**, mods disabled, `perfOverlay=off`, target cap **240 FPS** (Official Stock uses its default 60 FPS cap). See [BENCHMARK_PROTOCOL.md](BENCHMARK_PROTOCOL.md) and raw JSON/CSV artifacts in [benchmarks/results/windows-vmware-svga3d/](../benchmarks/results/windows-vmware-svga3d/).
+
+### Main Menu Idle (`3 x 30 s`)
+
+| Client | Runs | Avg FPS | 1% Low FPS | 0.1% Low FPS | Avg / p95 / p99 Frame Time (ms) | Startup (ms) | Match Load (ms) | Process RSS (MiB) | CPU (%) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **DopamineBH Native (dx11)** | 3 | 238.9 | 73.0 | 46.3 | 4.19 / 6.87 / 11.87 | 24013 | -- | 988.9 | 19.8 |
+| **Official Windows (`-setfps 240 -triplebuffer -noeac`)** | 3 | 184.8 | 18.3 | 10.1 | 5.41 / 15.62 / 36.82 | -- | -- | 1707.8 | 28.5 |
+| **Official Windows (Stock)** | 3 | 57.4 | 18.1 | 11.1 | 17.44 / 29.38 / 43.21 | -- | -- | 1763.7 | 26.4 |
+
+### 1v1 Replay Playback (`[11.01] SmallFortressof (1)`, `3 x 30 s`)
+
+| Client | Runs | Avg FPS | 1% Low FPS | 0.1% Low FPS | Avg / p95 / p99 Frame Time (ms) | Startup (ms) | Match Load (ms) | Process RSS (MiB) | CPU (%) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **DopamineBH Native (dx11)** | 3 | 233.5 | 56.3 | 30.1 | 4.29 / 9.15 / 13.91 | 25628 | 543 | 1071.0 | 20.7 |
+| **Official Windows (`-setfps 240 -triplebuffer -noeac`)** | 3 | 226.2 | 55.8 | 40.1 | 4.42 / 11.10 / 15.47 | -- | -- | 2340.2 | 33.7 |
+| **Official Windows (Stock)** | 3 | 58.8 | 23.3 | 18.6 | 17.01 / 29.25 / 37.19 | -- | -- | 2333.1 | 23.9 |
+
+### End-to-End Input Latency (`40` Trials per Run, `\\.\DISPLAY1 @ 60 Hz`)
+
+| Input Type | Client | Trials (Valid/Total) | Median (ms) | Mean (ms) | p95 (ms) | Max (ms) | Stddev (ms) | Internal `InputTiming` p50/p95 (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Keyboard (`SendInput`) | **DopamineBH Native (dx11)** | 39/40 | 23.14 | 22.68 | 31.49 | 33.43 | 5.10 | 3.9 / 4.9 |
+| Keyboard (`SendInput`) | **Official Windows (`-setfps 240 -triplebuffer -noeac`)** | 40/40 | 41.31 | 44.51 | 53.97 | 136.41 | 15.80 | -- |
+| Keyboard (`SendInput`) | **Official Windows (Stock)** | 39/40 | 25.12 | 27.06 | 44.12 | 47.50 | 8.52 | -- |
+| Controller (`ViGEmBus` virtual Xbox 360) | **DopamineBH Native (dx11)** | 40/40 | 21.27 | 23.73 | 35.96 | 108.16 | 14.96 | 0.9 / 1.4 |
+| Controller (`ViGEmBus` virtual Xbox 360) | **Official Windows (`-setfps 240 -triplebuffer -noeac`)** | 40/40 | 40.71 | 45.40 | 58.49 | 122.12 | 17.63 | -- |
+| Controller (`ViGEmBus` virtual Xbox 360) | **Official Windows (Stock)** | 40/40 | 29.69 | 35.78 | 103.85 | 114.83 | 23.96 | -- |
+
+### P2P Rollback Network Under Injected Impairment
+
+| Profile | Backend | Netem Rule | Host/Guest Ping (ms) | Delay (f) | Guest Rollbacks / Deepest / Waits | Desyncs | Avg FPS | 1% Low FPS | Captured Pkts (Loss %) | Jitter (ms) |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `baseline` | proxy | `none` | 29 / 37 | 1 / 2 | 2 / 6 / 124 | 0 | 114.5 | 9.8 | 3250 (0.00%) | 10.01 |
+| `wan_30ms` | proxy | `delay 30ms 3ms distribution normal` | 88 / 78 | 1 / 2 | 2 / 7 / 120 | 0 | 118.5 | 11.3 | 3091 (0.00%) | 10.08 |
+| `loss_2pct` | proxy | `delay 30ms 3ms loss 2%` | 81 / 80 | 2 / 1 | 0 / 0 / 225 | 0 | 146.4 | 20.8 | 3504 (1.94%) | 9.73 |
+| `loss_5pct` | proxy | `delay 30ms 5ms loss 5% 25%` | 76 / 88 | 2 / 1 | 2 / 5 / 240 | 0 | 138.3 | 19.1 | 3472 (4.75%) | 9.71 |
+
+### Native C Frame Pacer & UDP Ringbuffer Micro-Benchmarks (`micro_windows.json`)
+
+| Metric | Measured Result |
+| --- | --- |
+| 120 Hz Frame Pacer (`120` samples) | `p50 = 0.320 us`, `p95 = 57.174 us`, `p99 = 396.987 us`, `max = 1098.709 us` |
+| 240 Hz Frame Pacer (`240` samples) | `p50 = 0.124 us`, `p95 = 12.398 us`, `p99 = 266.193 us`, `max = 1035.104 us` |
+| UDP Ringbuffer (`128` pkts, `0` dropped) | `enqueue_to_pop p50/p95 = 0.30 / 8.50 us`, `send_to_pop p50/p95 = 58.80 / 546.90 us`, `jitter = 14.668 ms` |
+
+### Protocol & Methodology Caveats
+
+- **Virtual machine hardware**: Measured inside a Windows 11 Pro 25H2 VMware VM allocated 3 vCPUs, 6.5 GB RAM, and a virtualized `VMware SVGA 3D` display adapter (`2224x1273 @ 60 Hz`). Single-process menu/replay runs hit ~234–239 FPS on DopamineBH, whereas running two simultaneous Direct3D 11 processes during local P2P loopback saturated the 3 vCPUs (`~115–146 FPS` vs `240.0 FPS` on 16-thread Linux bare metal).
+- **External frame pacing (`PresentMonAPI2`)**: Captured out-of-process via unprivileged `PresentMonAPI2Loader.dll` connected to `PresentMonSharedService` (`MsBetweenPresents`) rather than Elevated PresentMon CLI; verified exact frame-for-frame agreement with `DopaminePerf`.
+- **Replay scene**: Uses a local current-patch 1v1 replay (`[11.01] SmallFortressof (1).replay`); `.replay` assets remain local and uncommitted.
+- **Input latency capture (`mss` BitBlt + `--roi auto_probe`)**: Captures a tight `160x140` ROI locked automatically onto P1 Bödvar via a single calibration press (`--roi auto_probe`, avoiding random left/right Training Mode spawns, HUD bars, and Valkyrie sidekicks) using `mss` BitBlt at `~62.3 Hz` (`~16 ms` frame quantization) with `QueryPerformanceCounter` (`time.perf_counter_ns()`) timestamps. Keyboard runs inject `KEY_J` via Win32 `SendInput` and controller runs inject `BTN_WEST` (`X`) onto a pre-launched `ViGEmBus` (`vgamepad`) virtual Xbox 360 controller — both triggering the identical unarmed Neutral Light Attack (because the host's Official `bhKeybinds.sol` maps `Space` to Dodge). Note that Official's `-triplebuffer` competitive flag adds ~1 display refresh (`41.3 / 40.7 ms` vs Stock `25.1 / 29.7 ms`) on a 60 Hz display while DopamineBH delivers the lowest median latency (`23.1 / 21.3 ms`) without triple-buffer queueing.
+- **P2P network test**: Runs DopamineBH's local two-process training loopback through `_UdpImpairmentProxy` (preserving `CONTROL=0` handshake packets while impairing `INPUT`/`PING` packets); Official servers are not probed due to ToS/ban risk.
+- **Official startup / load timing**: Reported as `--` because the closed-source Official client emits no internal boot/match-load telemetry markers.
 
 ---
 
