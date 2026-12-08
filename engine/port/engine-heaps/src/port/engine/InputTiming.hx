@@ -130,6 +130,14 @@ class InputTiming {
 			+ presents.text() + ", vsync " + (vsync ? "on" : "off");
 	}
 
+	public static function flush(vsync:Bool):Void {
+		var line = report(vsync);
+		if (line != null) {
+			BootLog.log(line);
+			clear();
+		}
+	}
+
 	public static function clear():Void {
 		padChanges = 0;
 		keyPresses = 0;

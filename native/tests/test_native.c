@@ -143,27 +143,126 @@ static void test_ipc_codec(void) {
     printf("[PASS] Audio IPC wire codec\n");
 }
 
-static void test_frame_pacer_120hz(void) {
-    assert(dopamine_boost_thread(1) == 1);
-    const int N = 60;
-    const uint64_t interval_ns = 8333333ULL; /* 120 Hz */
-    double errs_us[60];
+static int bench_pacer_hz(uint64_t interval_ns, int samples, double *p50, double *p95, double *p99, double *max_v) {
+    if (dopamine_boost_thread(1) != 1) return -1;
+    double *errs_us = (double *)malloc((size_t)samples * sizeof(double));
+    if (!errs_us) return -1;
 
     uint64_t next = dopamine_now_ns() + interval_ns;
-    for (int i = 0; i < N; i++) {
+    for (int i = 0; i < samples; i++) {
         dopamine_sleep_until_ns(next, 0);
         uint64_t woke = dopamine_now_ns();
         double err_us = (double)((int64_t)woke - (int64_t)next) / 1000.0;
         errs_us[i] = fabs(err_us);
         next = (woke > next + interval_ns) ? (woke + interval_ns) : (next + interval_ns);
     }
-    qsort(errs_us, N, sizeof(double), cmp_double);
-    double p50 = errs_us[N / 2];
-    double p95 = errs_us[(int)(N * 0.95)];
-    double p99 = errs_us[N - 1];
+    qsort(errs_us, (size_t)samples, sizeof(double), cmp_double);
+    if (p50) *p50 = errs_us[samples / 2];
+    if (p95) *p95 = errs_us[(int)((samples - 1) * 0.95)];
+    if (p99) *p99 = errs_us[(int)((samples - 1) * 0.99)];
+    if (max_v) *max_v = errs_us[samples - 1];
+    free(errs_us);
+    return 0;
+}
+
+static void test_frame_pacer_120hz(void) {
+    double p50 = 0.0, p95 = 0.0, p99 = 0.0, max_v = 0.0;
+    assert(bench_pacer_hz(8333333ULL, 60, &p50, &p95, &p99, &max_v) == 0);
     /* Non-RT desktop schedulers can preempt a few frames under load; p50 verifies pacer accuracy. */
     assert(p50 < 100.0);
-    printf("[PASS] 120Hz frame pacer precision: p50=%.1f us, p95=%.1f us, max=%.1f us\n", p50, p95, p99);
+    printf("[PASS] 120Hz frame pacer precision: p50=%.1f us, p95=%.1f us, max=%.1f us\n", p50, p95, max_v);
+}
+
+static void bench_udp_ringbuffer(int *skipped_out, uint64_t *pkts_out, uint64_t *drop_out, double *jit_out,
+                                 double *enq_p50_out, double *enq_p95_out, double *enq_max_out,
+                                 double *s2p_p50_out, double *s2p_p95_out, double *s2p_max_out) {
+    enum { N = 128 };
+    int port_a = 0, port_b = 0;
+    int a = dopamine_udp_open("127.0.0.1", 0, &port_a);
+    int b = dopamine_udp_open("127.0.0.1", 0, &port_b);
+    if (a < 0 || b < 0 || port_a <= 0 || port_b <= 0) {
+        if (a >= 0) dopamine_udp_close(a);
+        if (b >= 0) dopamine_udp_close(b);
+        *skipped_out = 1;
+        return;
+    }
+
+    double enq_us[N], s2p_us[N];
+    int got = 0;
+    const uint32_t loopback = 0x7F000001u;
+    const uint64_t spacing_ns = 2000000ULL; /* 2 ms */
+    uint64_t next_send = dopamine_now_ns();
+
+    for (int i = 0; i < N; i++) {
+        if (i > 0) {
+            next_send += spacing_ns;
+            dopamine_sleep_until_ns(next_send, 0);
+        }
+        uint8_t pkt[64];
+        memset(pkt, 0, sizeof(pkt));
+        uint64_t send_ts = dopamine_now_ns();
+        memcpy(pkt, &send_ts, sizeof(send_ts));
+        pkt[8] = (uint8_t)(i & 0xFF);
+        int sent = dopamine_udp_send(a, loopback, port_b, pkt, (int)sizeof(pkt));
+#ifndef _WIN32
+        if (sent < 0 && (errno == EPERM || errno == EACCES)) {
+            *skipped_out = 1;
+            dopamine_udp_close(a);
+            dopamine_udp_close(b);
+            return;
+        }
+#endif
+        if (sent != (int)sizeof(pkt)) {
+            *skipped_out = 1;
+            dopamine_udp_close(a);
+            dopamine_udp_close(b);
+            return;
+        }
+
+        uint64_t spin_until = dopamine_now_ns() + 2000000ULL;
+        uint64_t hard_deadline = dopamine_now_ns() + 500000000ULL;
+        int popped = 0;
+        while (dopamine_now_ns() < hard_deadline) {
+            uint8_t buf[128];
+            uint32_t ip = 0;
+            int port = 0;
+            uint64_t recv_ts = 0;
+            int n = dopamine_udp_pop(b, buf, sizeof(buf), &ip, &port, &recv_ts);
+            if (n == (int)sizeof(pkt) && ip == loopback && port == port_a) {
+                uint64_t pop_ts = dopamine_now_ns();
+                uint64_t pkt_send_ts = 0;
+                memcpy(&pkt_send_ts, buf, sizeof(pkt_send_ts));
+                enq_us[got] = pop_ts >= recv_ts ? (double)(pop_ts - recv_ts) / 1000.0 : 0.0;
+                s2p_us[got] = pop_ts >= pkt_send_ts ? (double)(pop_ts - pkt_send_ts) / 1000.0 : 0.0;
+                got++;
+                popped = 1;
+                break;
+            }
+            if (dopamine_now_ns() > spin_until) test_sleep_ms(1);
+        }
+        if (!popped) break;
+    }
+
+    double jit = 0.0, gap = 0.0;
+    uint64_t pkts = 0, drop = 0;
+    dopamine_udp_stats(b, &jit, &gap, &pkts, &drop);
+    dopamine_udp_close(a);
+    dopamine_udp_close(b);
+
+    *skipped_out = (got == 0) ? 1 : 0;
+    *pkts_out = pkts;
+    *drop_out = drop;
+    *jit_out = jit;
+    if (got > 0) {
+        qsort(enq_us, (size_t)got, sizeof(double), cmp_double);
+        qsort(s2p_us, (size_t)got, sizeof(double), cmp_double);
+        *enq_p50_out = enq_us[got / 2];
+        *enq_p95_out = enq_us[(int)((got - 1) * 0.95)];
+        *enq_max_out = enq_us[got - 1];
+        *s2p_p50_out = s2p_us[got / 2];
+        *s2p_p95_out = s2p_us[(int)((got - 1) * 0.95)];
+        *s2p_max_out = s2p_us[got - 1];
+    }
 }
 
 static void test_udp_ringbuffer(void) {
@@ -457,7 +556,52 @@ static void test_discord_ipc(void) {
 }
 #endif
 
+static int run_bench_json(void) {
+    double p50_120 = 0.0, p95_120 = 0.0, p99_120 = 0.0, max_120 = 0.0;
+    double p50_240 = 0.0, p95_240 = 0.0, p99_240 = 0.0, max_240 = 0.0;
+    if (bench_pacer_hz(8333333ULL, 120, &p50_120, &p95_120, &p99_120, &max_120) != 0) return 1;
+    if (bench_pacer_hz(4166667ULL, 240, &p50_240, &p95_240, &p99_240, &max_240) != 0) return 1;
+
+    int udp_skip = 0;
+    uint64_t pkts = 0, drop = 0;
+    double jit = 0.0;
+    double enq_p50 = 0.0, enq_p95 = 0.0, enq_max = 0.0;
+    double s2p_p50 = 0.0, s2p_p95 = 0.0, s2p_max = 0.0;
+    bench_udp_ringbuffer(&udp_skip, &pkts, &drop, &jit,
+                         &enq_p50, &enq_p95, &enq_max,
+                         &s2p_p50, &s2p_p95, &s2p_max);
+
+    double mem_mb = dopamine_memory_mb();
+    if (!isfinite(mem_mb) || mem_mb < 0.0) mem_mb = 0.0;
+
+    printf(
+        "{\n"
+        "  \"arch_tag\": %d,\n"
+        "  \"pacer_120hz\": {\"samples\": 120, \"p50_us\": %.3f, \"p95_us\": %.3f, \"p99_us\": %.3f, \"max_us\": %.3f},\n"
+        "  \"pacer_240hz\": {\"samples\": 240, \"p50_us\": %.3f, \"p95_us\": %.3f, \"p99_us\": %.3f, \"max_us\": %.3f},\n"
+        "  \"udp_ringbuffer\": {\"skipped\": %s, \"packets_in\": %llu, \"dropped\": %llu, \"jitter_ms\": %.3f, "
+        "\"enqueue_to_pop_p50_us\": %.3f, \"enqueue_to_pop_p95_us\": %.3f, \"enqueue_to_pop_max_us\": %.3f, "
+        "\"send_to_pop_p50_us\": %.3f, \"send_to_pop_p95_us\": %.3f, \"send_to_pop_max_us\": %.3f},\n"
+        "  \"memory_mb\": %.3f\n"
+        "}\n",
+        dopamine_platform_arch_tag(),
+        p50_120, p95_120, p99_120, max_120,
+        p50_240, p95_240, p99_240, max_240,
+        udp_skip ? "true" : "false",
+        (unsigned long long)pkts,
+        (unsigned long long)drop,
+        jit,
+        enq_p50, enq_p95, enq_max,
+        s2p_p50, s2p_p95, s2p_max,
+        mem_mb
+    );
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "--bench-json") == 0) {
+        return run_bench_json();
+    }
     test_fre_shim();
     test_ipc_codec();
     test_system_metrics();

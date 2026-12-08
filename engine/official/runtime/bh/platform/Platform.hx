@@ -23,6 +23,10 @@ class Platform {
         safeInit("GameReview", GameReview.init);
         safeInit("OnlineTrainingPanel", OnlineTrainingPanel.init);
         safeInit("TrainingSync", bh.platform.net.TrainingSync.init);
+        safeInit("BenchDriver", BenchDriver.init);
+        port.runtime.DopaminePerf.onPlatformExit = function() {
+            if (bh.platform.net.P2PSession.isActive()) bh.platform.net.P2PSession.stop();
+        };
         safeInit("DiscordPresenceMod", bh.mods.discordpresence.DiscordPresenceMod.register);
         Hooks.frameStarting.add(port.runtime.NcTrainLink.tick);
         Hooks.beforeSimulation.add(bh.platform.net.P2PSession.beforeSimulation);

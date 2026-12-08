@@ -137,7 +137,7 @@ class NcTrainLink {
                 invites = invites.filter(i -> i.id != from);
                 invites.push({id: from, name: Std.string(m.name), at: now()});
                 say(Std.string(m.name) + " invites you to 2v2 Online Training (press F8)");
-                if (auto && udp != null) accept(from);
+                if (autoMenuReady()) accept(from);
             case "cancel":
                 invites = invites.filter(i -> i.id != from);
             case "decline":
@@ -273,6 +273,14 @@ class NcTrainLink {
         try step() catch (e:Dynamic) NcLog.say("online training: " + e + haxe.CallStack.toString(haxe.CallStack.exceptionStack()));
     }
 
+    static function autoMenuReady():Bool {
+        if (!auto || udp == null) return false;
+        if (PeerTraining.notReady() != null) return false;
+        if (PeerTraining.inMatch()) return true;
+        var menu:Dynamic = ScreenManager.screenMainMenu;
+        return menu != null && port.runtime.As3.toBool(menu.isActive);
+    }
+
     static function step():Void {
         open();
         if (state == "idle") PeerTraining.stopIfIdle();
@@ -299,12 +307,12 @@ class NcTrainLink {
             reset();
         }
         if (udp != null && PeerTraining.notReady() == null) PeerTraining.offlineId(udpRole == "host" ? 1 : 2);
-        if (auto && udp != null && !autoDone && udpRole == "host" && state == "idle" && PeerTraining.notReady() == null) {
+        if (!autoDone && udpRole == "host" && state == "idle" && autoMenuReady()) {
             autoDone = true;
             partner = "udp";
             invite("udp", "Local test");
         }
-        if (auto && udp != null && state == "idle" && invites.length > 0 && PeerTraining.notReady() == null) {
+        if (state == "idle" && invites.length > 0 && autoMenuReady()) {
             accept(invites[0].id);
         }
         OnlineTrainingPanel.refreshIfOpen();
