@@ -47,6 +47,43 @@ PROXY_PROFILE_PARAMS: dict[str, tuple[float, float, float, float]] = {
 }
 
 
+def _win32_is_default_desktop() -> bool:
+    if sys.platform != "win32":
+        return True
+    try:
+        import ctypes
+
+        u32 = ctypes.windll.user32
+        k32 = ctypes.windll.kernel32
+        tdesk = u32.GetThreadDesktop(k32.GetCurrentThreadId())
+        name = ctypes.create_unicode_buffer(256)
+        needed = ctypes.c_ulong()
+        if u32.GetUserObjectInformationW(tdesk, 2, name, 512, ctypes.byref(needed)):
+            return name.value.lower() == "default"
+    except Exception:
+        pass
+    return True
+
+
+def _win32_startupinfo() -> Any:
+    if sys.platform != "win32" or _win32_is_default_desktop():
+        return None
+    si = subprocess.STARTUPINFO()
+    si.lpDesktop = r"WinSta0\Default"
+    return si
+
+
+def _win32_attach_input_desktop() -> None:
+    if sys.platform != "win32" or _win32_is_default_desktop():
+        return
+    import ctypes
+
+    u32 = ctypes.windll.user32
+    hdesk = u32.OpenInputDesktop(0, False, 0x01FF)
+    if hdesk:
+        u32.SetThreadDesktop(hdesk)
+
+
 def collect_host_info() -> dict[str, Any]:
     info: dict[str, Any] = {
         "os": platform.system(),
@@ -56,6 +93,70 @@ def collect_host_info() -> dict[str, Any]:
         "compositor": os.environ.get("XDG_CURRENT_DESKTOP") or os.environ.get("DESKTOP_SESSION") or "",
         "session_type": os.environ.get("XDG_SESSION_TYPE") or "",
     }
+    if sys.platform == "win32":
+        import ctypes
+        import struct
+        import winreg
+
+        info["compositor"] = "DWM"
+        info["session_type"] = "win32"
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion") as k:
+                prod = str(winreg.QueryValueEx(k, "ProductName")[0])
+                build_str = str(winreg.QueryValueEx(k, "CurrentBuild")[0])
+                disp_ver = ""
+                try:
+                    disp_ver = str(winreg.QueryValueEx(k, "DisplayVersion")[0])
+                except OSError:
+                    pass
+                build_num = int(build_str) if build_str.isdigit() else 0
+                if build_num >= 22000 and "Windows 10" in prod:
+                    prod = prod.replace("Windows 10", "Windows 11")
+                info["os_pretty"] = f"{prod} {disp_ver} (Build {build_str})".strip()
+        except OSError:
+            info["os_pretty"] = f"Windows {platform.release()}"
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as k:
+                info["cpu_model"] = str(winreg.QueryValueEx(k, "ProcessorNameString")[0]).strip()
+        except OSError:
+            pass
+        try:
+            class _DISPLAY_DEVICEW(ctypes.Structure):
+                _fields_ = [
+                    ("cb", ctypes.c_ulong),
+                    ("DeviceName", ctypes.c_wchar * 32),
+                    ("DeviceString", ctypes.c_wchar * 128),
+                    ("StateFlags", ctypes.c_ulong),
+                    ("DeviceID", ctypes.c_wchar * 128),
+                    ("DeviceKey", ctypes.c_wchar * 128),
+                ]
+
+            dd = _DISPLAY_DEVICEW()
+            dd.cb = ctypes.sizeof(dd)
+            if ctypes.windll.user32.EnumDisplayDevicesW(None, 0, ctypes.byref(dd), 0):
+                info["gpu"] = dd.DeviceString.strip()
+                dm_buf = ctypes.create_string_buffer(220)
+                struct.pack_into("H", dm_buf, 68, 220)
+                if ctypes.windll.user32.EnumDisplaySettingsW(None, -1, dm_buf):
+                    w, h, _flags, hz = struct.unpack_from("IIII", dm_buf, 172)
+                    scale = 1.0
+                    try:
+                        dpi = ctypes.windll.user32.GetDpiForSystem()
+                        if dpi > 0:
+                            scale = round(dpi / 96.0, 2)
+                    except Exception:
+                        pass
+                    info["monitor"] = {
+                        "name": dd.DeviceName.strip(),
+                        "width": int(w),
+                        "height": int(h),
+                        "refresh_hz": round(float(hz), 2),
+                        "scale": scale,
+                    }
+        except Exception:
+            pass
+        return info
+
     os_rel = Path("/etc/os-release")
     if os_rel.is_file():
         for line in os_rel.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -95,7 +196,7 @@ def collect_host_info() -> dict[str, Any]:
 
 
 class ProcessTreeSampler:
-    """Sample process-tree RSS (MiB) and normalized CPU% from Linux /proc."""
+    """Sample process-tree RSS (MiB) and normalized CPU% from Linux /proc or Windows APIs."""
 
     def __init__(
         self,
@@ -112,12 +213,13 @@ class ProcessTreeSampler:
         self._clk_tck = float(os.sysconf("SC_CLK_TCK")) if hasattr(os, "sysconf") else 100.0
         self._cpu_count = float(os.cpu_count() or 1)
         self._prev_ticks: dict[int, int] = {}
+        self._prev_cpu_s: dict[int, float] = {}
         self._prev_wall: float | None = None
         self.rss_samples_mb: list[float] = []
         self.cpu_samples_pct: list[float] = []
 
     def start(self) -> None:
-        if not Path("/proc").is_dir():
+        if sys.platform != "win32" and not Path("/proc").is_dir():
             return
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
@@ -193,9 +295,156 @@ class ProcessTreeSampler:
         self._prev_ticks = cur_ticks
         self._prev_wall = now
 
+    def _sample_once_win32(self) -> None:
+        now = time.monotonic()
+        total_rss_bytes = 0
+        cur_cpu_s: dict[int, float] = {}
+        own_pid = os.getpid()
+
+        try:
+            import psutil  # type: ignore
+
+            pids: dict[int, psutil.Process] = {}
+            if self.root_pid is not None:
+                try:
+                    root = psutil.Process(self.root_pid)
+                    if root.is_running() and root.pid != own_pid:
+                        pids[root.pid] = root
+                        for ch in root.children(recursive=True):
+                            if ch.pid != own_pid:
+                                pids[ch.pid] = ch
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    pass
+            if self.match_names:
+                for p in psutil.process_iter(["pid", "name"]):
+                    try:
+                        pid = p.info["pid"]
+                        if pid == own_pid or pid in pids:
+                            continue
+                        pname = (p.info.get("name") or "").lower()
+                        if any(m in pname for m in self.match_names):
+                            pids[pid] = p
+                    except (psutil.NoSuchProcess, psutil.AccessDenied):
+                        continue
+            if not pids:
+                return
+            for pid, p in pids.items():
+                try:
+                    with p.oneshot():
+                        total_rss_bytes += int(p.memory_info().rss)
+                        ct = p.cpu_times()
+                        cur_cpu_s[pid] = float(ct.user + ct.system)
+                except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                    continue
+        except ImportError:
+            import ctypes
+            from ctypes import wintypes
+
+            class _PROCESSENTRY32W(ctypes.Structure):
+                _fields_ = [
+                    ("dwSize", wintypes.DWORD),
+                    ("cntUsage", wintypes.DWORD),
+                    ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.c_size_t),
+                    ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD),
+                    ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", ctypes.c_long),
+                    ("dwFlags", wintypes.DWORD),
+                    ("szExeFile", ctypes.c_wchar * 260),
+                ]
+
+            class _PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+                _fields_ = [
+                    ("cb", wintypes.DWORD),
+                    ("PageFaultCount", wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t),
+                    ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t),
+                    ("PeakPagefileUsage", ctypes.c_size_t),
+                ]
+
+            k32 = ctypes.windll.kernel32
+            psapi = ctypes.windll.psapi
+            snap = k32.CreateToolhelp32Snapshot(0x00000002, 0)
+            if snap == wintypes.HANDLE(-1).value:
+                return
+            children: dict[int, list[int]] = {}
+            matched: set[int] = set()
+            all_pids: set[int] = set()
+            try:
+                pe = _PROCESSENTRY32W()
+                pe.dwSize = ctypes.sizeof(pe)
+                if k32.Process32FirstW(snap, ctypes.byref(pe)):
+                    while True:
+                        pid = int(pe.th32ProcessID)
+                        ppid = int(pe.th32ParentProcessID)
+                        if pid != own_pid:
+                            all_pids.add(pid)
+                            children.setdefault(ppid, []).append(pid)
+                            if self.match_names and any(m in pe.szExeFile.lower() for m in self.match_names):
+                                matched.add(pid)
+                        if not k32.Process32NextW(snap, ctypes.byref(pe)):
+                            break
+            finally:
+                k32.CloseHandle(snap)
+
+            target_pids: set[int] = set(matched)
+            if self.root_pid is not None and self.root_pid in all_pids:
+                stack = [self.root_pid]
+                while stack:
+                    cur = stack.pop()
+                    if cur in target_pids:
+                        continue
+                    target_pids.add(cur)
+                    stack.extend(children.get(cur, ()))
+            if not target_pids:
+                return
+
+            for pid in target_pids:
+                h = k32.OpenProcess(0x1000 | 0x0400, False, pid)
+                if not h:
+                    h = k32.OpenProcess(0x1000, False, pid)
+                if not h:
+                    continue
+                try:
+                    pmc = _PROCESS_MEMORY_COUNTERS()
+                    pmc.cb = ctypes.sizeof(pmc)
+                    if psapi.GetProcessMemoryInfo(h, ctypes.byref(pmc), pmc.cb):
+                        total_rss_bytes += int(pmc.WorkingSetSize)
+                    ft_c, ft_e, ft_k, ft_u = wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME()
+                    if k32.GetProcessTimes(h, ctypes.byref(ft_c), ctypes.byref(ft_e), ctypes.byref(ft_k), ctypes.byref(ft_u)):
+                        kt = (ft_k.dwHighDateTime << 32) | ft_k.dwLowDateTime
+                        ut = (ft_u.dwHighDateTime << 32) | ft_u.dwLowDateTime
+                        cur_cpu_s[pid] = (kt + ut) * 1e-7
+                finally:
+                    k32.CloseHandle(h)
+
+        if total_rss_bytes > 0:
+            self.rss_samples_mb.append(total_rss_bytes / (1024.0 * 1024.0))
+        if self._prev_wall is not None:
+            dt = now - self._prev_wall
+            if dt > 0.05:
+                d_cpu = 0.0
+                for pid, cpu_s in cur_cpu_s.items():
+                    prev = self._prev_cpu_s.get(pid)
+                    if prev is not None and cpu_s >= prev:
+                        d_cpu += cpu_s - prev
+                pct = 100.0 * d_cpu / (dt * self._cpu_count)
+                self.cpu_samples_pct.append(min(100.0, max(0.0, pct)))
+        self._prev_cpu_s = cur_cpu_s
+        self._prev_wall = now
+
     def _run(self) -> None:
         while not self._stop_ev.is_set():
-            self._sample_once()
+            if sys.platform == "win32":
+                self._sample_once_win32()
+            else:
+                self._sample_once()
             self._stop_ev.wait(self.interval_s)
 
     def stop(self) -> dict[str, Any]:
@@ -245,6 +494,256 @@ def _write_mangohud_config(mh_dir: Path, *, autostart_s: int, duration_s: int) -
 def _write_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def _find_presentmon_dll() -> Path | None:
+    for cand in (
+        Path(r"C:\Program Files\Intel\PresentMon\SDK\PresentMonAPI2Loader.dll"),
+        Path(r"C:\Program Files\Intel\PresentMon\PresentMonApplication\PresentMonAPI2Loader.dll"),
+        Path(r"C:\Program Files (x86)\Intel\PresentMon\SDK\PresentMonAPI2Loader.dll"),
+        Path(r"C:\Program Files (x86)\Intel\PresentMon\PresentMonApplication\PresentMonAPI2Loader.dll"),
+    ):
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _find_presentmon_cli() -> Path | None:
+    for name in ("PresentMon", "PresentMonConsole", "PresentMon-2.6.1-x64"):
+        found = shutil.which(name)
+        if found:
+            return Path(found)
+    for base in (
+        Path(r"C:\Program Files\Intel\PresentMon\PresentMonConsoleApplication"),
+        Path(r"C:\Program Files (x86)\Intel\PresentMon\PresentMonConsoleApplication"),
+    ):
+        if base.is_dir():
+            exes = sorted(base.glob("PresentMon*.exe"), reverse=True)
+            if exes:
+                return exes[0]
+    return None
+
+
+def _wait_for_win32_pid(
+    root_pid: int | None,
+    exe_names: tuple[str, ...],
+    *,
+    timeout_s: float = 30.0,
+) -> int | None:
+    """Wait for a live target PID (preferring child matching exe_names, e.g. Brawlhalla.exe under BrawlhallaEAC.exe)."""
+    import psutil  # type: ignore
+
+    names_lower = tuple(n.lower() for n in exe_names)
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        # Prefer explicit exe_name match (child of root_pid first, then any match).
+        if root_pid is not None:
+            try:
+                root = psutil.Process(root_pid)
+                if root.is_running():
+                    for ch in root.children(recursive=True):
+                        if ch.name().lower() in names_lower:
+                            return ch.pid
+                    if root.name().lower() in names_lower:
+                        return root.pid
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
+        for p in psutil.process_iter(["pid", "name"]):
+            try:
+                pname = (p.info.get("name") or "").lower()
+                if pname in names_lower:
+                    return int(p.info["pid"])
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+        time.sleep(0.25)
+    return root_pid
+
+
+def _kill_win32_processes(proc: subprocess.Popen[Any] | None = None, exe_names: tuple[str, ...] = ()) -> None:
+    """Cleanly terminate a Windows process tree and any lingering named executables."""
+    if sys.platform != "win32":
+        return
+    try:
+        import psutil  # type: ignore
+
+        targets: list[psutil.Process] = []
+        if proc is not None and proc.poll() is None:
+            try:
+                root = psutil.Process(proc.pid)
+                targets.extend(root.children(recursive=True))
+                targets.append(root)
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
+        names_lower = {n.lower() for n in exe_names}
+        if names_lower:
+            for p in psutil.process_iter(["pid", "name"]):
+                try:
+                    if (p.info.get("name") or "").lower() in names_lower:
+                        targets.append(p)
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue
+        seen: set[int] = set()
+        for p in targets:
+            if p.pid in seen or p.pid == os.getpid():
+                continue
+            seen.add(p.pid)
+            try:
+                p.terminate()
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
+        _, alive = psutil.wait_procs([t for t in targets if t.pid != os.getpid()], timeout=3.0)
+        for p in alive:
+            try:
+                p.kill()
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
+    except ImportError:
+        if proc is not None and proc.poll() is None:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        for name in exe_names:
+            subprocess.run(["taskkill", "/F", "/IM", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
+
+class _PresentMonServiceCapture:
+    """Unprivileged PresentMon capture using Intel PresentMonAPI2Loader.dll + PresentMonSharedService."""
+
+    _METRIC_CPU_START_TIME = 6
+    _METRIC_CPU_FRAME_TIME = 8
+    _METRIC_DROPPED_FRAMES = 16
+    _METRIC_PRESENT_MODE = 20
+    _METRIC_BETWEEN_PRESENTS = 78
+
+    def __init__(self, pid: int, app_name: str, csv_path: Path) -> None:
+        import ctypes
+        import struct
+
+        dll_path = _find_presentmon_dll()
+        if dll_path is None:
+            raise FileNotFoundError("PresentMonAPI2Loader.dll not found under Program Files\\Intel\\PresentMon")
+
+        class _PM_QUERY_ELEMENT(ctypes.Structure):
+            _fields_ = [
+                ("metric", ctypes.c_int32),
+                ("stat", ctypes.c_int32),
+                ("deviceId", ctypes.c_uint32),
+                ("arrayIndex", ctypes.c_uint32),
+                ("dataOffset", ctypes.c_uint64),
+                ("dataSize", ctypes.c_uint64),
+            ]
+
+        self._ctypes = ctypes
+        self._struct = struct
+        self._dll = ctypes.CDLL(str(dll_path))
+        self.pid = int(pid)
+        self.app_name = app_name
+        self.csv_path = csv_path
+        self._session = ctypes.c_void_p()
+        self._query = ctypes.c_void_p()
+        self._blob_size = ctypes.c_uint32(0)
+        self._elems = (_PM_QUERY_ELEMENT * 5)(
+            _PM_QUERY_ELEMENT(self._METRIC_CPU_START_TIME, 0, 0, 0, 0, 0),
+            _PM_QUERY_ELEMENT(self._METRIC_BETWEEN_PRESENTS, 0, 0, 0, 0, 0),
+            _PM_QUERY_ELEMENT(self._METRIC_CPU_FRAME_TIME, 0, 0, 0, 0, 0),
+            _PM_QUERY_ELEMENT(self._METRIC_DROPPED_FRAMES, 0, 0, 0, 0, 0),
+            _PM_QUERY_ELEMENT(self._METRIC_PRESENT_MODE, 0, 0, 0, 0, 0),
+        )
+        self._stop_ev = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.rows_written = 0
+
+    def start(self) -> None:
+        ct = self._ctypes
+        st = self._dll.pmOpenSession(ct.byref(self._session))
+        if st != 0:
+            raise RuntimeError(f"pmOpenSession failed (status={st}); ensure PresentMonSharedService is running")
+        st = self._dll.pmRegisterFrameQuery(
+            self._session, ct.byref(self._query), self._elems, 5, ct.byref(self._blob_size)
+        )
+        if st != 0:
+            self._dll.pmCloseSession(self._session)
+            self._session = ct.c_void_p()
+            raise RuntimeError(f"pmRegisterFrameQuery failed (status={st})")
+        st = self._dll.pmStartTrackingProcess(self._session, ct.c_uint32(self.pid))
+        if st != 0:
+            self._dll.pmFreeFrameQuery(self._query)
+            self._dll.pmCloseSession(self._session)
+            self._query = ct.c_void_p()
+            self._session = ct.c_void_p()
+            raise RuntimeError(f"pmStartTrackingProcess({self.pid}) failed (status={st})")
+
+        self.csv_path.parent.mkdir(parents=True, exist_ok=True)
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _drain(self, writer: Any, buf: Any, batch_size: int) -> None:
+        ct = self._ctypes
+        st_unp = self._struct.unpack_from
+        off_t, off_bp, off_ft, off_dr, off_pm = (int(e.dataOffset) for e in self._elems)
+        bsz = int(self._blob_size.value)
+        while True:
+            n = ct.c_uint32(batch_size)
+            rc = self._dll.pmConsumeFrames(self._query, ct.c_uint32(self.pid), buf, ct.byref(n))
+            if rc != 0 or n.value == 0:
+                break
+            raw = bytes(buf[: n.value * bsz])
+            for i in range(n.value):
+                base = i * bsz
+                t_s = st_unp("d", raw, base + off_t)[0]
+                ms_bp = st_unp("d", raw, base + off_bp)[0]
+                ft_ms = st_unp("d", raw, base + off_ft)[0]
+                dropped = int(raw[base + off_dr] != 0)
+                pmode = st_unp("i", raw, base + off_pm)[0]
+                writer.writerow([
+                    self.app_name,
+                    self.pid,
+                    f"{t_s:.6f}",
+                    f"{ms_bp:.4f}",
+                    f"{ft_ms:.4f}",
+                    dropped,
+                    pmode,
+                ])
+                self.rows_written += 1
+            if n.value < batch_size:
+                break
+
+    def _run(self) -> None:
+        batch_size = 256
+        buf = (self._ctypes.c_uint8 * (int(self._blob_size.value) * batch_size))()
+        with self.csv_path.open("w", encoding="utf-8", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["Application", "ProcessID", "TimeInSeconds", "MsBetweenPresents", "FrameTime", "Dropped", "PresentMode"])
+            while not self._stop_ev.is_set():
+                self._drain(writer, buf, batch_size)
+                self._stop_ev.wait(0.02)
+            try:
+                self._dll.pmFlushFrames(self._session, self._ctypes.c_uint32(self.pid))
+            except Exception:
+                pass
+            self._drain(writer, buf, batch_size)
+
+    def stop(self) -> int:
+        self._stop_ev.set()
+        if self._thread is not None:
+            self._thread.join(timeout=3.0)
+        ct = self._ctypes
+        if self._session:
+            try:
+                self._dll.pmStopTrackingProcess(self._session, ct.c_uint32(self.pid))
+            except Exception:
+                pass
+        if self._query:
+            try:
+                self._dll.pmFreeFrameQuery(self._query)
+            except Exception:
+                pass
+            self._query = ct.c_void_p()
+        if self._session:
+            try:
+                self._dll.pmCloseSession(self._session)
+            except Exception:
+                pass
+            self._session = ct.c_void_p()
+        return self.rows_written
 
 
 # ------------------------------------------------------------------ Subcommand: micro
@@ -396,11 +895,18 @@ def run_dopamine_bench(args: argparse.Namespace) -> list[dict[str, Any]]:
             cmd = ["mangohud", "--dlsym", *cmd]
         cmd = plat.wrap_launch_cmd(cmd, cfg)
 
+        pm_capture: _PresentMonServiceCapture | None = None
+        pm_csv = raw_dir / f"{run_id}_presentmon.csv"
+        use_presentmon = bool(getattr(args, "presentmon", False)) and sys.platform == "win32"
+
         print(f"[{run_idx}/{args.runs}] Launching DopamineBH ({args.scene}, fps={args.fps}, mods={'on' if args.with_mods else 'off'})...", flush=True)
         t0 = time.monotonic()
-        proc = subprocess.Popen(cmd, cwd=client_dir, env=env)
+        proc = subprocess.Popen(cmd, cwd=client_dir, env=env, startupinfo=_win32_startupinfo())
         sampler = ProcessTreeSampler(proc.pid)
         sampler.start()
+        if use_presentmon:
+            pm_capture = _PresentMonServiceCapture(proc.pid, bin_path.name, pm_csv)
+            pm_capture.start()
         try:
             rc = proc.wait(timeout=args.duration + effective_warmup + 180.0)
         except subprocess.TimeoutExpired:
@@ -408,6 +914,8 @@ def run_dopamine_bench(args: argparse.Namespace) -> list[dict[str, Any]]:
             proc.wait()
             rc = 124
         finally:
+            if pm_capture is not None:
+                pm_capture.stop()
             proc_metrics = sampler.stop()
         wall_s = round(time.monotonic() - t0, 2)
         if rc != 0:
@@ -455,6 +963,17 @@ def run_dopamine_bench(args: argparse.Namespace) -> list[dict[str, Any]]:
             else:
                 print(f"  warning: MangoHud CSV not produced in {mh_dir}", file=sys.stderr)
 
+        if use_presentmon:
+            if pm_csv.is_file() and pm_csv.stat().st_size > 0:
+                dst_pm = out_dir / f"{run_id}.presentmon.csv"
+                shutil.copy2(pm_csv, dst_pm)
+                raw_files["presentmon_csv"] = dst_pm.name
+                full_pm = stats.parse_presentmon_csv(dst_pm, warmup_s=0.0)
+                trim_s = max(0.0, float(full_pm.get("duration_s") or 0.0) - float(args.duration))
+                metrics["presentmon"] = stats.parse_presentmon_csv(dst_pm, warmup_s=trim_s)
+            else:
+                print(f"  warning: PresentMon CSV not produced at {pm_csv}", file=sys.stderr)
+
         rec = stats.build_run_record(
             run_id=run_id,
             client="dopaminebh",
@@ -479,7 +998,7 @@ def run_dopamine_bench(args: argparse.Namespace) -> list[dict[str, Any]]:
         _write_json(out_dir / f"{run_id}.json", rec)
         records.append(rec)
 
-        primary = metrics.get("mangohud") or metrics.get("internal") or {}
+        primary = metrics.get("mangohud") or metrics.get("presentmon") or metrics.get("internal") or {}
         print(
             f"  -> {primary.get('avg_fps', '--')} FPS avg | 1% low {primary.get('one_percent_low_fps', '--')} FPS | "
             f"menu {metrics.get('startup_to_main_menu_ms', '--')} ms | load {metrics.get('match_load_ms', '--')} ms | "
@@ -563,6 +1082,104 @@ def _kill_proton_prefix(proton: Path, compatdata: Path, proc: subprocess.Popen[A
                 pass
 
 
+def _run_official_windows(
+    args: argparse.Namespace,
+    info: paths.InstallInfo | None,
+    launch_flags: list[str],
+    client_key: str,
+    client_label: str,
+    out_dir: Path,
+    raw_dir: Path,
+    host: dict[str, Any],
+) -> int:
+    total_end = args.start_run_index + args.runs
+    for run_idx in range(args.start_run_index, total_end):
+        run_id = f"{client_key}_{args.scene}_r{run_idx}"
+        pm_csv = raw_dir / f"{run_id}_presentmon.csv"
+        if pm_csv.exists():
+            pm_csv.unlink()
+
+        proc: subprocess.Popen[Any] | None = None
+        if args.launch_mode == "attach":
+            print(
+                f"[{run_idx}/{args.runs}] Attach mode (Windows): waiting for running Brawlhalla.exe...",
+                flush=True,
+            )
+            target_pid = _wait_for_win32_pid(None, ("Brawlhalla.exe",), timeout_s=60.0)
+            if target_pid is None:
+                raise TimeoutError("Timed out waiting for Brawlhalla.exe process in attach mode")
+            sampler = ProcessTreeSampler(target_pid, match_names=("brawlhalla",))
+            sampler.start()
+            pm = _PresentMonServiceCapture(target_pid, "Brawlhalla.exe", pm_csv)
+            pm.start()
+            try:
+                time.sleep(float(args.duration) + float(args.warmup))
+            finally:
+                pm.stop()
+                proc_metrics = sampler.stop()
+        else:
+            assert info is not None
+            exe = info.root_dir / ("Brawlhalla.exe" if "-noeac" in launch_flags else "BrawlhallaEAC.exe")
+            if not exe.is_file():
+                exe = info.root_dir / "Brawlhalla.exe"
+            _kill_win32_processes(None, ("Brawlhalla.exe", "BrawlhallaEAC.exe"))
+            env = dict(os.environ)
+            env["SteamAppId"] = "291550"
+            env["SteamGameId"] = "291550"
+            cmd = [str(exe), *launch_flags]
+            print(f"[{run_idx}/{args.runs}] Launching Official Windows ({args.profile}, {args.scene})...", flush=True)
+            proc = subprocess.Popen(cmd, cwd=info.root_dir, env=env, startupinfo=_win32_startupinfo())
+            target_pid = _wait_for_win32_pid(proc.pid, ("Brawlhalla.exe",), timeout_s=25.0) or proc.pid
+            sampler = ProcessTreeSampler(target_pid, match_names=("brawlhalla",))
+            sampler.start()
+            pm = None
+            try:
+                time.sleep(max(0.0, float(args.autostart_s)))
+                pm = _PresentMonServiceCapture(target_pid, "Brawlhalla.exe", pm_csv)
+                pm.start()
+                time.sleep(float(args.duration) + float(args.warmup))
+            finally:
+                if pm is not None:
+                    pm.stop()
+                _kill_win32_processes(proc, ("Brawlhalla.exe", "BrawlhallaEAC.exe"))
+                proc_metrics = sampler.stop()
+
+        if not pm_csv.is_file() or pm_csv.stat().st_size == 0:
+            raise RuntimeError(f"Official Windows run did not produce PresentMon CSV at {pm_csv}")
+        dst_pm = out_dir / f"{run_id}.csv"
+        shutil.copy2(pm_csv, dst_pm)
+        pm_stats = stats.parse_presentmon_csv(dst_pm, warmup_s=args.warmup)
+        rec = stats.build_run_record(
+            run_id=run_id,
+            client=client_key,
+            client_label=client_label,
+            scene=args.scene,
+            run_index=run_idx,
+            launch_flags=launch_flags,
+            host=host,
+            config={
+                "fps_cap": 240 if args.profile == "flags" else 60,
+                "vsync": False,
+                "warmup_s": args.warmup,
+                "duration_s": args.duration,
+                "autostart_s": args.autostart_s,
+                "game_version": info.game_version if info else "unknown",
+            },
+            metrics={
+                **proc_metrics,
+                "presentmon": pm_stats,
+            },
+            raw_files={"presentmon_csv": dst_pm.name},
+        )
+        _write_json(out_dir / f"{run_id}.json", rec)
+        print(
+            f"  -> {pm_stats['avg_fps']} FPS avg | 1% low {pm_stats['one_percent_low_fps']} FPS | "
+            f"RSS {proc_metrics.get('proc_rss_avg_mb', '--')} MiB",
+            flush=True,
+        )
+    return 0
+
+
 def cmd_official(args: argparse.Namespace) -> int:
     installs = paths.find_installs(args.game)
     if not installs and args.launch_mode != "attach":
@@ -570,15 +1187,22 @@ def cmd_official(args: argparse.Namespace) -> int:
     info = installs[0] if installs else None
     launch_flags = list(DEFAULT_OFFICIAL_FLAGS) if args.profile == "flags" else []
     client_key = f"official_{args.profile}"
-    client_label = args.label or (
-        "Official Proton (Stock)" if args.profile == "stock" else "Official Proton (-setfps 240 -triplebuffer -noeac)"
-    )
 
     out_dir = Path(args.out_dir).resolve()
     raw_dir = out_dir / "raw"
     out_dir.mkdir(parents=True, exist_ok=True)
     raw_dir.mkdir(parents=True, exist_ok=True)
     host = collect_host_info()
+
+    if sys.platform == "win32":
+        client_label = args.label or (
+            "Official Windows (Stock)" if args.profile == "stock" else "Official Windows (-setfps 240 -triplebuffer -noeac)"
+        )
+        return _run_official_windows(args, info, launch_flags, client_key, client_label, out_dir, raw_dir, host)
+
+    client_label = args.label or (
+        "Official Proton (Stock)" if args.profile == "stock" else "Official Proton (-setfps 240 -triplebuffer -noeac)"
+    )
 
     total_end = args.start_run_index + args.runs
     for run_idx in range(args.start_run_index, total_end):
@@ -697,6 +1321,13 @@ def cmd_official(args: argparse.Namespace) -> int:
 
 def _resolve_monitor_and_fps(monitor: str, capture_fps: int) -> tuple[str, int, int, int]:
     """Return (monitor_name, fps, width, height)."""
+    if sys.platform == "win32":
+        host = collect_host_info()
+        mon = host.get("monitor") or {}
+        w = int(mon.get("width") or 1920)
+        h = int(mon.get("height") or 1080)
+        hz = capture_fps if capture_fps > 0 else max(60, int(round(float(mon.get("refresh_hz") or 60))))
+        return str(mon.get("name") or r"\\.\DISPLAY1"), hz, w, h
     if shutil.which("hyprctl") and os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
         mons = json.loads(subprocess.check_output(["hyprctl", "monitors", "-j"], text=True))
         target = next((m for m in mons if monitor == "auto" and m.get("focused")), None)
@@ -859,7 +1490,525 @@ def _build_uinput(device_type: str, key_name: str, button_name: str):
     return ui, int(code)
 
 
+def _win32_send_vk(vk_code: int, down: bool) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    class _MOUSEINPUT(ctypes.Structure):
+        _fields_ = [
+            ("dx", wintypes.LONG),
+            ("dy", wintypes.LONG),
+            ("mouseData", wintypes.DWORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ctypes.c_size_t),
+        ]
+
+    class _KEYBDINPUT(ctypes.Structure):
+        _fields_ = [
+            ("wVk", wintypes.WORD),
+            ("wScan", wintypes.WORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ctypes.c_size_t),
+        ]
+
+    class _HARDWAREINPUT(ctypes.Structure):
+        _fields_ = [
+            ("uMsg", wintypes.DWORD),
+            ("wParamL", wintypes.WORD),
+            ("wParamH", wintypes.WORD),
+        ]
+
+    class _INPUT_UNION(ctypes.Union):
+        _fields_ = [
+            ("mi", _MOUSEINPUT),
+            ("ki", _KEYBDINPUT),
+            ("hi", _HARDWAREINPUT),
+        ]
+
+    class _INPUT(ctypes.Structure):
+        _fields_ = [
+            ("type", wintypes.DWORD),
+            ("u", _INPUT_UNION),
+        ]
+
+    u32 = ctypes.windll.user32
+    scan = u32.MapVirtualKeyW(vk_code, 0)
+    flags = 0 if down else 0x0002  # KEYEVENTF_KEYUP
+    inp = _INPUT()
+    inp.type = 1  # INPUT_KEYBOARD
+    inp.u.ki = _KEYBDINPUT(wVk=vk_code, wScan=scan, dwFlags=flags, time=0, dwExtraInfo=0)
+    sent = u32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
+    if sent != 1:
+        raise OSError(f"SendInput failed (err={ctypes.GetLastError()})")
+
+
+def _resolve_win32_vk(key_name: str) -> int:
+    table = {
+        "KEY_SPACE": 0x20,
+        "VK_SPACE": 0x20,
+        "SPACE": 0x20,
+        "KEY_W": 0x57,
+        "VK_W": 0x57,
+        "KEY_J": 0x4A,
+        "VK_J": 0x4A,
+        "KEY_K": 0x4B,
+        "VK_K": 0x4B,
+        "KEY_L": 0x4C,
+        "VK_L": 0x4C,
+        "KEY_UP": 0x26,
+        "KEY_DOWN": 0x28,
+        "KEY_LEFT": 0x25,
+        "KEY_RIGHT": 0x27,
+    }
+    norm = key_name.strip().upper()
+    if norm in table:
+        return table[norm]
+    if norm.startswith("0X"):
+        return int(norm, 16)
+    raise ValueError(f"Unsupported Windows virtual key name '{key_name}'")
+
+
+def _resolve_win32_xusb_button(vg_mod: Any, button_name: str) -> int:
+    table = {
+        "BTN_SOUTH": vg_mod.XUSB_BUTTON.XUSB_GAMEPAD_A,
+        "A": vg_mod.XUSB_BUTTON.XUSB_GAMEPAD_A,
+        "XUSB_GAMEPAD_A": vg_mod.XUSB_BUTTON.XUSB_GAMEPAD_A,
+        "BTN_WEST": vg_mod.XUSB_BUTTON.XUSB_GAMEPAD_X,
+        "X": vg_mod.XUSB_BUTTON.XUSB_GAMEPAD_X,
+        "XUSB_GAMEPAD_X": vg_mod.XUSB_BUTTON.XUSB_GAMEPAD_X,
+        "BTN_EAST": vg_mod.XUSB_BUTTON.XUSB_GAMEPAD_B,
+        "B": vg_mod.XUSB_BUTTON.XUSB_GAMEPAD_B,
+        "XUSB_GAMEPAD_B": vg_mod.XUSB_BUTTON.XUSB_GAMEPAD_B,
+        "BTN_NORTH": vg_mod.XUSB_BUTTON.XUSB_GAMEPAD_Y,
+        "Y": vg_mod.XUSB_BUTTON.XUSB_GAMEPAD_Y,
+        "XUSB_GAMEPAD_Y": vg_mod.XUSB_BUTTON.XUSB_GAMEPAD_Y,
+    }
+    norm = button_name.strip().upper()
+    if norm in table:
+        return int(table[norm])
+    raise ValueError(f"Unsupported Windows XUSB button name '{button_name}'")
+
+
+def _win32_probe_roi(
+    src_w: int, src_h: int, trigger_fn: Any
+) -> tuple[dict[str, int], dict[str, Any]]:
+    import mss  # type: ignore
+    import numpy as np  # type: ignore
+
+    _win32_attach_input_desktop()
+    grid_x, grid_y = 32, 8
+    pw = max(grid_x, (int(src_w * 0.80) // grid_x) * grid_x)
+    ph = max(grid_y, (int(src_h * 0.24) // grid_y) * grid_y)
+    px = max(0, (src_w - pw) // 2)
+    py = max(0, min(src_h - ph, int(src_h * 0.42)))
+    probe_box = {"left": px, "top": py, "width": pw, "height": ph}
+    step = max(1, pw // 640)
+
+    def _grid_diff(raw: Any, prev_rgb: Any) -> tuple[Any, Any]:
+        bgra = np.frombuffer(raw.bgra, dtype=np.uint8).reshape((raw.height, raw.width, 4))
+        rgb = bgra[::step, ::step, :3].astype(np.int16)
+        if prev_rgb is None:
+            return rgb, None
+        abs_diff = np.abs(rgb - prev_rgb).mean(axis=2)
+        gh, gw = abs_diff.shape
+        th, tw = max(1, gh // grid_y), max(1, gw // grid_x)
+        cropped = abs_diff[: grid_y * th, : grid_x * tw]
+        grid = cropped.reshape((grid_y, th, grid_x, tw)).mean(axis=(1, 3))
+        return rgb, grid
+
+    base_grids: list[Any] = []
+    resp_grids: list[Any] = []
+    with mss.MSS() as sct:
+        settle_deadline = time.monotonic() + 6.0
+        while time.monotonic() < settle_deadline:
+            s_prev = None
+            s_diffs: list[float] = []
+            for _ in range(4):
+                s_prev, s_grid = _grid_diff(sct.grab(probe_box), s_prev)
+                if s_grid is not None:
+                    s_diffs.append(float(s_grid.mean()))
+            if s_diffs and max(s_diffs) < 1.5:
+                break
+            time.sleep(0.4)
+
+        prev_rgb = None
+        for _ in range(10):
+            prev_rgb, grid = _grid_diff(sct.grab(probe_box), prev_rgb)
+            if grid is not None:
+                base_grids.append(grid)
+        trig = threading.Thread(target=trigger_fn, daemon=True)
+        trig.start()
+        for _ in range(18):
+            prev_rgb, grid = _grid_diff(sct.grab(probe_box), prev_rgb)
+            if grid is not None:
+                resp_grids.append(grid)
+        trig.join(timeout=2.0)
+
+    base_energy = np.stack(base_grids, axis=0).mean(axis=0) if base_grids else np.zeros((grid_y, grid_x))
+    resp_energy = np.stack(resp_grids, axis=0).mean(axis=0) if resp_grids else np.zeros((grid_y, grid_x))
+    score = resp_energy - base_energy
+    by, bx = np.unravel_index(int(np.argmax(score)), score.shape)
+    tx = px + (bx + 0.5) * (pw / grid_x)
+    ty = py + (by + 0.5) * (ph / grid_y)
+    bw, bh = min(160, src_w), min(140, src_h)
+    gx = max(0, min(src_w - bw, int(round(tx - bw / 2.0))))
+    gy = max(0, min(src_h - bh, int(round(ty - bh / 2.0))))
+    grab_box = {"left": gx, "top": gy, "width": bw, "height": bh}
+    roi_info: dict[str, Any] = {
+        "mode": "auto_probe",
+        "probe_box": probe_box,
+        "selected_tile": [int(bx), int(by)],
+        "probe_score": round(float(score[by, bx]), 3),
+        "capture_box": grab_box,
+    }
+    return grab_box, roi_info
+
+
+def _run_input_latency_windows(args: argparse.Namespace) -> int:
+    import mss  # type: ignore
+    import numpy as np  # type: ignore
+
+    monitor, cap_fps, src_w, src_h = _resolve_monitor_and_fps(args.monitor, args.capture_fps)
+    out_dir = Path(args.out_dir).resolve()
+    raw_dir = out_dir / "raw"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    scene = "input_keyboard" if args.device_type == "keyboard" else "input_controller"
+    run_id = args.run_id or f"{args.client}_{scene}_r1"
+
+    roi_arg = args.roi.strip() if args.roi else ""
+    auto_probe = roi_arg.lower() == "auto_probe"
+    if roi_arg and not auto_probe:
+        m = re.fullmatch(r"(\d+)x(\d+)\+(\d+)\+(\d+)", roi_arg)
+        if not m:
+            raise ValueError(f"Invalid --roi '{args.roi}', expected WxH+X+Y or auto_probe")
+        rw, rh, rx, ry = (int(m.group(i)) for i in range(1, 5))
+        grab_box = {"left": rx, "top": ry, "width": rw, "height": rh}
+        roi_info: dict[str, Any] = {"mode": "explicit", "roi": args.roi}
+        use_roi = True
+    else:
+        cw = max(640, (min(src_w, 960) // 16) * 16)
+        ch = max(360, (min(src_h, 540) // 9) * 9)
+        cx = max(0, (src_w - cw) // 2)
+        cy = max(0, (src_h - ch) // 2)
+        grab_box = {"left": cx, "top": cy, "width": min(cw, src_w), "height": min(ch, src_h)}
+        roi_info = {"mode": "auto_grid", "grid": "16x9", "capture_box": grab_box}
+        use_roi = False
+
+    frame_ts_us: list[float] = []
+    diffs: list[float] = []
+    tile_diffs: list[Any] = []
+    cap_stop = threading.Event()
+    cap_ready = threading.Event()
+    cap_err: list[BaseException] = []
+    verify_shot_path = ROOT / "build" / "bench" / f"verify_{run_id}.png"
+    verify_t1_path = ROOT / "build" / "bench" / f"verify_{run_id}_t1.png"
+    t1_press_ref: list[float | None] = [None]
+    t1_shot_buf: list[tuple[tuple[int, int], bytes]] = []
+
+    def _capture_worker() -> None:
+        try:
+            _win32_attach_input_desktop()
+            grid_x, grid_y = 16, 9
+            step = max(1, grab_box["width"] // 640)
+            prev_rgb = None
+            t1_shot_done = False
+            with mss.MSS() as sct:
+                try:
+                    from PIL import Image  # type: ignore
+
+                    verify_shot_path.parent.mkdir(parents=True, exist_ok=True)
+                    full_im = sct.grab(sct.monitors[1])
+                    Image.frombytes("RGB", full_im.size, full_im.bgra, "raw", "BGRX").save(verify_shot_path)
+                except Exception:
+                    pass
+                while not cap_stop.is_set():
+                    raw = sct.grab(grab_box)
+                    t_us = time.perf_counter_ns() / 1000.0
+                    if not t1_shot_done and t1_press_ref[0] is not None and t_us >= t1_press_ref[0] + 75_000.0:
+                        t1_shot_buf.append((raw.size, bytes(raw.bgra)))
+                        t1_shot_done = True
+                    bgra = np.frombuffer(raw.bgra, dtype=np.uint8).reshape((raw.height, raw.width, 4))
+                    rgb = bgra[::step, ::step, :3].astype(np.int16)
+                    frame_ts_us.append(t_us)
+                    if prev_rgb is None:
+                        if use_roi:
+                            diffs.append(0.0)
+                        else:
+                            tile_diffs.append(np.zeros((grid_y, grid_x), dtype=np.float32))
+                        cap_ready.set()
+                    else:
+                        abs_diff = np.abs(rgb - prev_rgb).mean(axis=2)
+                        if use_roi:
+                            diffs.append(float(abs_diff.mean()))
+                        else:
+                            gh, gw = abs_diff.shape
+                            th, tw = max(1, gh // grid_y), max(1, gw // grid_x)
+                            cropped = abs_diff[: grid_y * th, : grid_x * tw]
+                            grid = cropped.reshape((grid_y, th, grid_x, tw)).mean(axis=(1, 3))
+                            tile_diffs.append(grid)
+                    prev_rgb = rgb
+        except BaseException as exc:
+            cap_err.append(exc)
+            cap_ready.set()
+
+    press_ts_us: list[float] = []
+    pad = None
+    vpad_sock: socket.socket | None = None
+    vpad_sf = None
+    reported_dev_type = args.device_type
+
+    try:
+        if args.device_type == "keyboard":
+            reported_dev_type = "sendinput"
+            vk_code = _resolve_win32_vk(args.key)
+            print(f"Using Win32 SendInput (vk=0x{vk_code:02X}); waiting {args.settle_s:.1f}s for window focus...", flush=True)
+            time.sleep(args.settle_s)
+        elif args.device_type == "gamepad":
+            reported_dev_type = "vgamepad"
+            if args.vpad_port:
+                vpad_sock = socket.create_connection(("127.0.0.1", args.vpad_port), timeout=5.0)
+                vpad_sf = vpad_sock.makefile("rw", encoding="utf-8")
+                settle = min(args.settle_s, 1.0)
+                print(f"Injecting onto pre-launched ViGEmBus pad (port {args.vpad_port}); waiting {settle:.1f}s...", flush=True)
+                time.sleep(settle)
+            else:
+                import vgamepad as vg  # type: ignore
+
+                pad = vg.VX360Gamepad()
+                print(f"Created virtual Xbox 360 gamepad (ViGEmBus); waiting {args.settle_s:.1f}s...", flush=True)
+                time.sleep(args.settle_s)
+        elif args.device_type == "xinput":
+            reported_dev_type = "xinput"
+            print(f"Polling XInput slot 0 for A button ({args.trials} presses)...", flush=True)
+        else:
+            raise ValueError(f"Unsupported Windows --device-type '{args.device_type}'")
+
+        if auto_probe and args.device_type in ("keyboard", "gamepad"):
+            def _probe_trigger() -> None:
+                if args.device_type == "keyboard":
+                    _win32_attach_input_desktop()
+                    _win32_send_vk(vk_code, True)
+                    time.sleep(0.08)
+                    _win32_send_vk(vk_code, False)
+                elif vpad_sf is not None:
+                    vpad_sf.write(f"PRESS {args.button}\n")
+                    vpad_sf.flush()
+                    vpad_sf.readline()
+                    time.sleep(0.08)
+                    vpad_sf.write(f"RELEASE {args.button}\n")
+                    vpad_sf.flush()
+                    vpad_sf.readline()
+                else:
+                    import vgamepad as vg  # type: ignore
+
+                    assert pad is not None
+                    btn_probe = _resolve_win32_xusb_button(vg, args.button)
+                    pad.press_button(button=btn_probe)
+                    pad.update()
+                    time.sleep(0.08)
+                    pad.release_button(button=btn_probe)
+                    pad.update()
+
+            grab_box, roi_info = _win32_probe_roi(src_w, src_h, _probe_trigger)
+            use_roi = True
+            print(
+                f"Auto-probe locked ROI {grab_box['width']}x{grab_box['height']}+{grab_box['left']}+{grab_box['top']} "
+                f"(tile={roi_info['selected_tile']}, score={roi_info['probe_score']}); settling 1.8s...",
+                flush=True,
+            )
+            time.sleep(1.8)
+
+        cap_thread = threading.Thread(target=_capture_worker, daemon=True)
+        cap_thread.start()
+        if not cap_ready.wait(timeout=10.0):
+            raise TimeoutError("Windows screen capture thread failed to initialize")
+        if cap_err:
+            raise RuntimeError(f"Windows screen capture failed: {cap_err[0]}")
+        time.sleep(0.5)
+
+        if args.device_type == "keyboard":
+            def _inject_kbd() -> None:
+                _win32_attach_input_desktop()
+                rng = random.Random(20261207)
+                for i in range(1, args.trials + 1):
+                    wait = max(0.35, args.interval + rng.uniform(-args.jitter, args.jitter))
+                    time.sleep(wait)
+                    t_ns = time.perf_counter_ns()
+                    _win32_send_vk(vk_code, True)
+                    press_ts_us.append(t_ns / 1000.0)
+                    if i == 1:
+                        t1_press_ref[0] = press_ts_us[0]
+                    time.sleep(0.08)
+                    _win32_send_vk(vk_code, False)
+                    if i % 10 == 0 or i == args.trials:
+                        print(f"  trial {i}/{args.trials}", flush=True)
+
+            inj = threading.Thread(target=_inject_kbd, daemon=True)
+            inj.start()
+            inj.join()
+        elif args.device_type == "gamepad":
+            rng = random.Random(20261207)
+            if vpad_sf is not None:
+                for i in range(1, args.trials + 1):
+                    wait = max(0.35, args.interval + rng.uniform(-args.jitter, args.jitter))
+                    time.sleep(wait)
+                    vpad_sf.write(f"PRESS {args.button}\n")
+                    vpad_sf.flush()
+                    resp = vpad_sf.readline().strip()
+                    t_ns = int(resp)
+                    press_ts_us.append(t_ns / 1000.0)
+                    if i == 1:
+                        t1_press_ref[0] = press_ts_us[0]
+                    time.sleep(0.08)
+                    vpad_sf.write(f"RELEASE {args.button}\n")
+                    vpad_sf.flush()
+                    vpad_sf.readline()
+                    if i % 10 == 0 or i == args.trials:
+                        print(f"  trial {i}/{args.trials}", flush=True)
+            else:
+                import vgamepad as vg  # type: ignore
+
+                assert pad is not None
+                btn = _resolve_win32_xusb_button(vg, args.button)
+                for i in range(1, args.trials + 1):
+                    wait = max(0.35, args.interval + rng.uniform(-args.jitter, args.jitter))
+                    time.sleep(wait)
+                    t_ns = time.perf_counter_ns()
+                    pad.press_button(button=btn)
+                    pad.update()
+                    press_ts_us.append(t_ns / 1000.0)
+                    if i == 1:
+                        t1_press_ref[0] = press_ts_us[0]
+                    time.sleep(0.08)
+                    pad.release_button(button=btn)
+                    pad.update()
+                    if i % 10 == 0 or i == args.trials:
+                        print(f"  trial {i}/{args.trials}", flush=True)
+        else:
+            import ctypes
+            import struct
+
+            xinput = ctypes.windll.xinput1_4
+            buf = (ctypes.c_ubyte * 16)()
+            prev_a = False
+            while len(press_ts_us) < args.trials:
+                if xinput.XInputGetState(0, buf) == 0:
+                    w_buttons = struct.unpack_from("H", bytes(buf), 4)[0]
+                    cur_a = bool(w_buttons & 0x1000)
+                    if cur_a and not prev_a:
+                        press_ts_us.append(time.perf_counter_ns() / 1000.0)
+                        if len(press_ts_us) == 1:
+                            t1_press_ref[0] = press_ts_us[0]
+                        print(f"  captured press {len(press_ts_us)}/{args.trials}", flush=True)
+                    prev_a = cur_a
+                time.sleep(0.0005)
+        time.sleep(0.4)
+    finally:
+        cap_stop.set()
+        if "cap_thread" in locals():
+            cap_thread.join(timeout=3.0)
+        if t1_shot_buf:
+            try:
+                from PIL import Image  # type: ignore
+
+                sz, bgra_bytes = t1_shot_buf[0]
+                verify_t1_path.parent.mkdir(parents=True, exist_ok=True)
+                Image.frombytes("RGB", sz, bgra_bytes, "raw", "BGRX").save(verify_t1_path)
+            except Exception:
+                pass
+        if vpad_sf is not None:
+            vpad_sf.close()
+        if vpad_sock is not None:
+            vpad_sock.close()
+        if pad is not None:
+            del pad
+
+    if cap_err:
+        raise RuntimeError(f"Windows screen capture failed: {cap_err[0]}")
+
+    n = min(len(frame_ts_us), len(diffs) if use_roi else len(tile_diffs))
+    frame_ts_us[:] = frame_ts_us[:n]
+    if use_roi:
+        frame_diffs = diffs[:n]
+    else:
+        grid_x, grid_y = 16, 9
+        stack = np.stack(tile_diffs[:n], axis=0)
+        ts_arr = np.asarray(frame_ts_us[:n], dtype=np.float64)
+        resp_mask = np.zeros(n, dtype=bool)
+        base_mask = np.zeros(n, dtype=bool)
+        for t_p in press_ts_us:
+            resp_mask |= (ts_arr >= t_p + 4_000.0) & (ts_arr <= t_p + 180_000.0)
+            base_mask |= (ts_arr >= t_p - 150_000.0) & (ts_arr <= t_p)
+        resp_energy = stack[resp_mask].mean(axis=0) if resp_mask.any() else stack.mean(axis=0)
+        base_energy = stack[base_mask].mean(axis=0) if base_mask.any() else np.zeros((grid_y, grid_x))
+        score = resp_energy - base_energy
+        interior = score[1:8, 1:15]
+        iy, ix = np.unravel_index(int(np.argmax(interior)), interior.shape)
+        by, bx = iy + 1, ix + 1
+        roi_info["selected_tile"] = [int(bx), int(by)]
+        y0, y1 = max(0, by - 1), min(grid_y, by + 2)
+        x0, x1 = max(0, bx - 1), min(grid_x, bx + 2)
+        frame_diffs = [float(x) for x in stack[:, y0:y1, x0:x1].max(axis=(1, 2)).tolist()]
+
+    latency = stats.detect_input_latencies(frame_ts_us, frame_diffs, press_ts_us)
+    dur_s = max(1e-6, (frame_ts_us[-1] - frame_ts_us[0]) / 1_000_000.0) if len(frame_ts_us) >= 2 else 1.0
+    actual_cap_fps = round(len(frame_ts_us) / dur_s, 2)
+
+    trial_csv = out_dir / f"{run_id}.csv"
+    with trial_csv.open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["trial", "press_ts_us", "response_ts_us", "latency_ms", "threshold", "peak_diff", "status"])
+        w.writeheader()
+        w.writerows(latency["trials"])
+
+    metrics: dict[str, Any] = {
+        **{k: v for k, v in latency.items() if k != "trials"},
+        "capture_fps": actual_cap_fps,
+        "monitor_hz": cap_fps,
+        "capture_backend": "mss_bitblt_qpc",
+        "captured_frames": len(frame_ts_us),
+        "device_type": reported_dev_type,
+        "input_action": args.key if args.device_type == "keyboard" else args.button,
+        "roi": roi_info,
+    }
+    if args.boot_log and Path(args.boot_log).is_file():
+        metrics["internal_input_timing"] = stats.parse_input_timing_log(
+            Path(args.boot_log).read_text(encoding="utf-8", errors="replace")
+        )
+
+    rec = stats.build_run_record(
+        run_id=run_id,
+        client=args.client,
+        client_label=args.client_label or args.client,
+        scene=scene,
+        run_index=1,
+        launch_flags=[],
+        host=collect_host_info(),
+        config={
+            "fps_cap": args.fps_cap,
+            "vsync": False,
+            "capture_monitor": monitor,
+            "capture_fps": actual_cap_fps,
+            "trials": args.trials,
+        },
+        metrics=metrics,
+        raw_files={"trials_csv": trial_csv.name},
+    )
+    _write_json(out_dir / f"{run_id}.json", rec)
+    print(
+        f"input-latency ({args.client}, {reported_dev_type}, {actual_cap_fps} Hz cap): "
+        f"valid {latency['valid_trials']}/{latency['total_trials']} | "
+        f"median={latency['median_ms']} ms | mean={latency['mean_ms']} ms | p95={latency['p95_ms']} ms | max={latency['max_ms']} ms",
+        flush=True,
+    )
+    return 0
+
+
 def cmd_input_latency(args: argparse.Namespace) -> int:
+    if sys.platform == "win32":
+        return _run_input_latency_windows(args)
     if not shutil.which("gpu-screen-recorder") or not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         raise RuntimeError("gpu-screen-recorder, ffmpeg, and ffprobe are required for input-latency capture")
 
@@ -1086,6 +2235,12 @@ class _UdpImpairmentProxy:
         self._s_g2h = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._s_g2h.bind(("127.0.0.1", proxy_for_guest_port))
         self._s_g2h.setblocking(False)
+        if sys.platform == "win32" and hasattr(socket, "SIO_UDP_CONNRESET"):
+            for sock in (self._s_h2g, self._s_g2h):
+                try:
+                    sock.ioctl(socket.SIO_UDP_CONNRESET, False)
+                except OSError:
+                    pass
         self.proxy_for_host_port = self._s_h2g.getsockname()[1]
         self.proxy_for_guest_port = self._s_g2h.getsockname()[1]
         self._host_addr = ("127.0.0.1", host_port)
@@ -1115,6 +2270,8 @@ class _UdpImpairmentProxy:
                         data, _ = s.recvfrom(4096)
                     except BlockingIOError:
                         break
+                    except ConnectionResetError:
+                        continue
                     except OSError:
                         return
                     self.packets_seen += 1
@@ -1195,7 +2352,8 @@ def cmd_net_loopback(args: argparse.Namespace) -> int:
     mode = args.netem_mode
     if mode == "auto":
         has_sudo_tc = (
-            not args.no_netem
+            sys.platform != "win32"
+            and not args.no_netem
             and bool(shutil.which("tc"))
             and subprocess.run(["sudo", "-n", "true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
         )
@@ -1206,7 +2364,8 @@ def cmd_net_loopback(args: argparse.Namespace) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     raw_dir.mkdir(parents=True, exist_ok=True)
     host = collect_host_info()
-    total_seconds = float(args.duration) + 20.0
+    boot_margin_s = 35.0 if sys.platform == "win32" else 20.0
+    total_seconds = float(args.duration) + boot_margin_s
 
     for idx, profile in enumerate(args.profiles, start=1):
         if profile not in NETEM_PROFILES:
@@ -1289,9 +2448,10 @@ def cmd_net_loopback(args: argparse.Namespace) -> int:
 
             micro = run_micro_bench(check=False)
             print(f"[{idx}/{len(args.profiles)}] Running net-loopback profile '{profile}' ({mode}: {' '.join(netem_args) or 'none'}) for {total_seconds:.0f}s...", flush=True)
-            p_host = subprocess.Popen([str(bin_path)], cwd=client_dir, env=env_host)
+            si = _win32_startupinfo()
+            p_host = subprocess.Popen([str(bin_path)], cwd=client_dir, env=env_host, startupinfo=si)
             time.sleep(0.5)
-            p_guest = subprocess.Popen([str(bin_path)], cwd=client_dir, env=env_guest)
+            p_guest = subprocess.Popen([str(bin_path)], cwd=client_dir, env=env_guest, startupinfo=si)
             rc_h = p_host.wait(timeout=total_seconds + 60.0)
             rc_g = p_guest.wait(timeout=total_seconds + 60.0)
             if rc_h != 0 or rc_g != 0:
@@ -1312,7 +2472,7 @@ def cmd_net_loopback(args: argparse.Namespace) -> int:
         guest_boot = (storage_guest / "boot.txt").read_text(encoding="utf-8", errors="replace")
         host_log = stats.parse_p2p_log(host_boot)
         guest_log = stats.parse_p2p_log(guest_boot)
-        host_frame_stats = stats.parse_dopamine_bench_csv(host_csv, warmup_s=20.0) if host_csv.is_file() else {}
+        host_frame_stats = stats.parse_dopamine_bench_csv(host_csv, warmup_s=boot_margin_s) if host_csv.is_file() else {}
         if not cap_stats and pcap_path.is_file():
             cap_stats = _parse_tcpdump_udp(pcap_path)
 
@@ -1406,15 +2566,16 @@ def main(argv: list[str] | None = None) -> int:
     p_d.add_argument("--audio-mode", default=None)
     p_d.add_argument("--with-mods", action="store_true")
     p_d.add_argument("--mangohud", action="store_true")
+    p_d.add_argument("--presentmon", action="store_true")
     p_d.add_argument("--game", type=Path, default=None)
     p_d.add_argument("--out", type=Path, default=None)
     p_d.add_argument("--out-dir", type=Path, default=ROOT / "build" / "bench")
     p_d.add_argument("--label", default=None)
 
-    p_o = sub.add_parser("official", help="Benchmark Official Brawlhalla via Proton/MangoHud")
+    p_o = sub.add_parser("official", help="Benchmark Official Brawlhalla via Proton/MangoHud or Windows PresentMon")
     p_o.add_argument("--profile", choices=("stock", "flags"), default="stock")
     p_o.add_argument("--scene", choices=("menu", "replay"), default="menu")
-    p_o.add_argument("--launch-mode", choices=("proton", "attach"), default="proton")
+    p_o.add_argument("--launch-mode", choices=("proton", "native", "attach"), default="native" if sys.platform == "win32" else "proton")
     p_o.add_argument("--proton", type=Path, default=None)
     p_o.add_argument("--runs", type=int, default=1)
     p_o.add_argument("--start-run-index", type=int, default=1)
@@ -1425,16 +2586,17 @@ def main(argv: list[str] | None = None) -> int:
     p_o.add_argument("--out-dir", type=Path, default=ROOT / "build" / "bench")
     p_o.add_argument("--label", default=None)
 
-    p_i = sub.add_parser("input-latency", help="Measure end-to-end keyboard/controller latency via GSR + uinput/evdev")
+    p_i = sub.add_parser("input-latency", help="Measure end-to-end keyboard/controller latency")
     p_i.add_argument("--client", required=True)
     p_i.add_argument("--client-label", default=None)
-    p_i.add_argument("--device-type", choices=("keyboard", "gamepad", "evdev"), required=True)
+    p_i.add_argument("--device-type", choices=("keyboard", "gamepad", "evdev", "xinput"), required=True)
     p_i.add_argument("--evdev-path", type=Path, default=None)
+    p_i.add_argument("--vpad-port", type=int, default=None)
     p_i.add_argument("--key", default="KEY_SPACE")
     p_i.add_argument("--button", default="BTN_SOUTH")
     p_i.add_argument("--trials", type=int, default=40)
-    p_i.add_argument("--interval", type=float, default=1.2)
-    p_i.add_argument("--jitter", type=float, default=0.35)
+    p_i.add_argument("--interval", type=float, default=2.0)
+    p_i.add_argument("--jitter", type=float, default=0.3)
     p_i.add_argument("--settle-s", type=float, default=3.0)
     p_i.add_argument("--monitor", default="auto")
     p_i.add_argument("--capture-fps", type=int, default=0)

@@ -171,7 +171,7 @@ def parse_dopamine_bench_csv(path: Path, *, warmup_s: float = 0.0) -> dict[str, 
 
 def parse_presentmon_csv(path: Path, *, warmup_s: float = 0.0) -> dict[str, Any]:
     """Parse PresentMon CSV (`MsBetweenPresents` or `FrameTime`) for Windows compatibility."""
-    with path.open("r", encoding="utf-8", errors="replace", newline="") as f:
+    with path.open("r", encoding="utf-8-sig", errors="replace", newline="") as f:
         reader = csv.DictReader(f)
         if not reader.fieldnames:
             raise ValueError(f"Empty PresentMon CSV: {path}")
@@ -228,10 +228,10 @@ def parse_input_timing_log(boot_txt: str) -> list[dict[str, Any]]:
         if pm:
             entry["pad_name"] = pm.group(1)
             entry["pad_changes"] = int(pm.group(2))
-            entry["pad_updates_ms"] = _parse_triple(re.fullmatch(_TRIPLE_RE, pm.group(3)))
-            entry["pad_to_read_ms"] = _parse_triple(re.fullmatch(_TRIPLE_RE, pm.group(4)))
+            entry["pad_updates_ms"] = _parse_triple(re.fullmatch(_TRIPLE_RE, pm.group(3).rstrip(";,")))
+            entry["pad_to_read_ms"] = _parse_triple(re.fullmatch(_TRIPLE_RE, pm.group(4).rstrip(";,")))
             entry["pad_read_count"] = int(pm.group(5))
-            entry["pad_to_present_ms"] = _parse_triple(re.fullmatch(_TRIPLE_RE, pm.group(6)))
+            entry["pad_to_present_ms"] = _parse_triple(re.fullmatch(_TRIPLE_RE, pm.group(6).rstrip(";,")))
         fm = re.search(rf"frames every\s*{_TRIPLE_RE},\s*present\s*{_TRIPLE_RE}", line)
         if fm:
             entry["frames_ms"] = {
@@ -458,9 +458,15 @@ def summarize_runs(records: list[dict[str, Any]]) -> str:
             if r.get("scene") == scene:
                 by_client.setdefault(str(r.get("client_label") or r.get("client")), []).append(r)
         for label, grp in by_client.items():
-            # Prefer external MangoHud stats when recorded, fall back to built-in frametime metrics.
+            # Prefer external MangoHud/PresentMon stats when recorded, fall back to built-in frametime metrics.
             has_mh = any(isinstance(r.get("metrics", {}).get("mangohud"), dict) for r in grp)
-            src = ("metrics", "mangohud") if has_mh else ("metrics", "internal")
+            has_pm = any(isinstance(r.get("metrics", {}).get("presentmon"), dict) for r in grp)
+            if has_mh:
+                src = ("metrics", "mangohud")
+            elif has_pm:
+                src = ("metrics", "presentmon")
+            else:
+                src = ("metrics", "internal")
             avg_fps = _avg_num(grp, *src, "avg_fps")
             low1 = _avg_num(grp, *src, "one_percent_low_fps")
             low01 = _avg_num(grp, *src, "point_one_percent_low_fps")
@@ -480,7 +486,13 @@ def summarize_runs(records: list[dict[str, Any]]) -> str:
 
     lat_scenes = [s for s in ("input_keyboard", "input_controller") if any(r.get("scene") == s for r in records)]
     if lat_scenes:
-        sections.append("### End-to-End Input Latency (OS Injection to KMS Frame Capture)\n")
+        has_win = any((r.get("host") or {}).get("os") == "Windows" for r in records if r.get("scene") in lat_scenes)
+        lat_heading = (
+            "### End-to-End Input Latency (OS Injection to Frame Capture)\n"
+            if has_win
+            else "### End-to-End Input Latency (OS Injection to KMS Frame Capture)\n"
+        )
+        sections.append(lat_heading)
         sections.append(
             "| Input Type | Client | Trials (Valid/Total) | Median (ms) | Mean (ms) | p95 (ms) | Max (ms) | Stddev (ms) | Internal `InputTiming` p50/p95 (ms) |"
         )
@@ -490,6 +502,9 @@ def summarize_runs(records: list[dict[str, Any]]) -> str:
             "gamepad": "Controller (uinput virtual Xbox 360)",
             "uhid": "Controller (uhid virtual HID)",
             "evdev": "Wired USB Controller (evdev)",
+            "sendinput": "Keyboard (SendInput)",
+            "vgamepad": "Controller (ViGEmBus virtual Xbox 360)",
+            "xinput": "Wired USB Controller (XInput)",
         }
         for scene in lat_scenes:
             for r in records:
@@ -497,7 +512,13 @@ def summarize_runs(records: list[dict[str, Any]]) -> str:
                     continue
                 m = r.get("metrics", {})
                 dev = str(m.get("device_type") or "")
-                kind = kind_map.get(dev, "Keyboard" if scene == "input_keyboard" else "Controller")
+                is_win = (r.get("host") or {}).get("os") == "Windows"
+                if is_win and dev == "keyboard":
+                    kind = kind_map["sendinput"]
+                elif is_win and dev == "gamepad":
+                    kind = kind_map["vgamepad"]
+                else:
+                    kind = kind_map.get(dev, "Keyboard" if scene == "input_keyboard" else "Controller")
                 label = str(r.get("client_label") or r.get("client"))
                 vt = f"{m.get('valid_trials', 0)}/{m.get('total_trials', 0)}"
                 it_str = "--"

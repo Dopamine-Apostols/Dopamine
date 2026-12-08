@@ -300,6 +300,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
         audio_mode=args.audio_mode,
         with_mods=args.with_mods,
         mangohud=args.mangohud,
+        presentmon=args.presentmon,
         game=args.game,
         out=args.out,
         out_dir=args.out_dir,
@@ -581,6 +582,7 @@ def main(argv: list[str] | None = None) -> int:
     p_bench.add_argument("--overlay-pos", choices=("top-left", "top-right", "bottom-left", "bottom-right"), default=None)
     p_bench.add_argument("--audio-mode", default=None)
     p_bench.add_argument("--mangohud", action="store_true", help="Wrap run with MangoHud external CSV capture (Linux)")
+    p_bench.add_argument("--presentmon", action="store_true", help="Capture external PresentMon CSV via PresentMonSharedService (Windows)")
     p_bench.add_argument("--with-mods", action="store_true", help="Keep active mods enabled during benchmark")
     p_bench.add_argument("--game", type=Path, default=None)
     p_bench.add_argument("--out", type=Path, default=None)

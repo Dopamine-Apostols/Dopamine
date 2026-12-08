@@ -17,23 +17,34 @@ jobs:
         os:
           - ubuntu-24.04
           - macos-15
+          - windows-latest
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: CLANG64
+          update: false
+          install: mingw-w64-clang-x86_64-clang
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
       - name: Run Python pipeline unit tests
-        run: python3 -m unittest pipeline/tests/test_pipeline.py
+        shell: bash
+        run: python -m unittest pipeline/tests/test_pipeline.py
 
       - name: Run native C frame pacer & UDP ringbuffer micro-benchmark
-        run: python3 dopamine.py bench --micro --check --max-p50-us 250 --json build/bench/micro-${{ runner.os }}.json
+        shell: bash
+        run: python dopamine.py bench --micro --check --max-p50-us 250 --json build/bench/micro-${{ runner.os }}.json
 
       - name: Summarize micro-benchmark results
+        shell: bash
         run: |
-          python3 - <<'PY'
+          python - <<'PY'
           import json, os, pathlib
           p = pathlib.Path(f"build/bench/micro-{os.environ['RUNNER_OS']}.json")
           data = json.loads(p.read_text(encoding="utf-8"))

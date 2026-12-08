@@ -256,7 +256,7 @@ class TestFlatpakSteamGuard(unittest.TestCase):
         body = body[: body.index("\n}\n")]
         native_order = re.findall(r'"([^"]+steamclient\.so)"', body)
         home = Path("/h")
-        py_order = [str(p.relative_to(home)) for p in linux_platform._steam_client_candidates(home)]
+        py_order = [p.relative_to(home).as_posix() for p in linux_platform._steam_client_candidates(home)]
         self.assertEqual(py_order, native_order[: len(py_order)])
 
     def test_probe_detects_isolated_flatpak_steam(self) -> None:
@@ -3781,8 +3781,9 @@ class TestBenchmarkSuite(unittest.TestCase):
 
             pm = d / "presentmon.csv"
             pm.write_text(
-                "Application,ProcessID,MsBetweenPresents,Dropped\n"
+                "\ufeffApplication,ProcessID,MsBetweenPresents,Dropped\n"
                 "Brawlhalla.exe,100,16.67,0\n"
+                "Brawlhalla.exe,100,NA,0\n"
                 "Brawlhalla.exe,100,4.16,0\n"
                 "Brawlhalla.exe,100,4.16,0\n",
                 encoding="utf-8",
@@ -3790,6 +3791,70 @@ class TestBenchmarkSuite(unittest.TestCase):
             parsed_pm = stats.parse_presentmon_csv(pm, warmup_s=0.017)
             self.assertEqual(parsed_pm["frame_count"], 2)
             self.assertAlmostEqual(parsed_pm["frametime_p50_ms"], 4.16, places=2)
+
+    def test_presentmon_summarizer_and_process_sampler(self) -> None:
+        from benchmarks import bench_suite, stats
+
+        r_pm = stats.build_run_record(
+            run_id="pm1", client="official_flags", client_label="Official Windows (-setfps 240 -triplebuffer -noeac)",
+            scene="menu", run_index=1, launch_flags=["-setfps", "240", "-triplebuffer", "-noeac"],
+            host={"os": "Windows"}, config={"fps_cap": 240, "vsync": False},
+            metrics={
+                "presentmon": {
+                    "avg_fps": 239.9, "one_percent_low_fps": 180.0, "point_one_percent_low_fps": 120.0,
+                    "frametime_avg_ms": 4.17, "frametime_p95_ms": 4.40, "frametime_p99_ms": 4.80,
+                },
+                "internal": {
+                    "avg_fps": 100.0, "one_percent_low_fps": 90.0, "point_one_percent_low_fps": 80.0,
+                    "frametime_avg_ms": 10.0, "frametime_p95_ms": 11.0, "frametime_p99_ms": 12.0,
+                },
+                "proc_rss_avg_mb": 420.0, "proc_cpu_avg_pct": 4.5,
+            },
+        )
+        r_kbd = stats.build_run_record(
+            run_id="lat_k", client="dopaminebh", client_label="DopamineBH Native (dx11)",
+            scene="input_keyboard", run_index=1, launch_flags=[], host={"os": "Windows"},
+            config={"fps_cap": 240, "vsync": False},
+            metrics={"device_type": "sendinput", "valid_trials": 40, "total_trials": 40,
+                     "median_ms": 22.1, "mean_ms": 22.4, "p95_ms": 28.5, "max_ms": 31.0, "stddev_ms": 3.2},
+        )
+        win_pad_line = (
+            '2026-12-08 13:11:50 input timing (ms, median/95%/longest): pad "XInput controller": '
+            "58 changes, updates every 79.1/83.3/83.3, to game read 0.1/0.1/0.1 (58), "
+            "to present 0.9/1.4/3.3; keys: no presses; frames every 4.1/4.1/19.4, present 0.1/0.4/6.6, vsync off\n"
+        )
+        win_pad_it = stats.parse_input_timing_log(win_pad_line)
+        self.assertEqual(len(win_pad_it), 1)
+        self.assertEqual(win_pad_it[0]["pad_to_present_ms"], {"p50": 0.9, "p95": 1.4, "max": 3.3})
+
+        r_pad = stats.build_run_record(
+            run_id="lat_p", client="dopaminebh", client_label="DopamineBH Native (dx11)",
+            scene="input_controller", run_index=1, launch_flags=[], host={"os": "Windows"},
+            config={"fps_cap": 240, "vsync": False},
+            metrics={"device_type": "vgamepad", "valid_trials": 39, "total_trials": 40,
+                     "median_ms": 20.5, "mean_ms": 20.8, "p95_ms": 26.1, "max_ms": 29.4, "stddev_ms": 2.9,
+                     "internal_input_timing": win_pad_it},
+        )
+        md = stats.summarize_runs([r_pm, r_kbd, r_pad])
+        self.assertIn("239.9", md)
+        self.assertNotIn("100.0", md)
+        self.assertIn("Keyboard (SendInput)", md)
+        self.assertIn("Controller (ViGEmBus virtual Xbox 360)", md)
+        self.assertIn("OS Injection to Frame Capture", md)
+        self.assertIn("0.9 / 1.4", md)
+
+        # Sample a live child process via ProcessTreeSampler on current OS.
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1.5)"])
+        try:
+            sampler = bench_suite.ProcessTreeSampler(proc.pid, interval_s=0.1)
+            sampler.start()
+            import time
+            time.sleep(0.5)
+            m = sampler.stop()
+        finally:
+            proc.wait(timeout=5.0)
+        self.assertGreaterEqual(m["samples"], 1)
+        self.assertGreater(m.get("proc_rss_avg_mb", 0.0), 0.0)
 
     def test_log_parsers_input_latency_and_summarizer(self) -> None:
         from benchmarks import stats
@@ -3948,6 +4013,32 @@ class TestBenchmarkSuite(unittest.TestCase):
             rx_ctrl.close()
         self.assertEqual(st_ctrl["packets_forwarded"], 1)
         self.assertEqual(st_ctrl["packets_dropped"], 1)
+
+        # Sending to an unbound port must not crash _rx_loop via Windows ICMP ConnectionResetError.
+        unbound = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        unbound.bind(("127.0.0.1", 0))
+        unbound_port = unbound.getsockname()[1]
+        unbound.close()
+        rx_ok = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        rx_ok.bind(("127.0.0.1", 0))
+        rx_ok.settimeout(1.0)
+        proxy_res = bench_suite._UdpImpairmentProxy(
+            host_port=rx_ok.getsockname()[1], guest_port=unbound_port,
+            proxy_for_host_port=0, proxy_for_guest_port=0,
+            delay_ms=0.0, jitter_ms=0.0, loss_pct=0.0, corr_pct=0.0,
+        )
+        proxy_res.start()
+        try:
+            tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            tx.sendto(b"\x00hello-unbound", ("127.0.0.1", proxy_res.proxy_for_host_port))
+            import time
+            time.sleep(0.05)
+            tx.sendto(b"\x00still-alive", ("127.0.0.1", proxy_res.proxy_for_guest_port))
+            self.assertEqual(rx_ok.recvfrom(64)[0], b"\x00still-alive")
+            tx.close()
+        finally:
+            proxy_res.stop()
+            rx_ok.close()
 
 
 if __name__ == "__main__":
