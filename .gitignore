@@ -17,6 +17,7 @@ logs/
 *.abc
 *.as
 *.asasm
+*.replay
 *.hl
 *.hdll
 *.dll

@@ -107,7 +107,9 @@ def resolve_online_mode(cfg: dict, *, offline: bool = False, online_mode: str | 
 def build_launch_env(info: paths.InstallInfo, storage: Path, client_dir: Path, cfg: dict,
                      *, offline: bool, seconds: float | None, shots: list[str] | None, log_file: Path,
                      plat: platforms.PlatformBackend | None = None,
-                     online_mode: str | None = None) -> dict[str, str]:
+                     online_mode: str | None = None,
+                     disable_mods: bool = False,
+                     extra_env: dict[str, str] | None = None) -> dict[str, str]:
     backend = plat or platforms.current()
     env = dict(os.environ)
     env["BH_PORT_APP_DIR"] = str(info.resources_dir)
@@ -160,10 +162,14 @@ def build_launch_env(info: paths.InstallInfo, storage: Path, client_dir: Path, c
 
     # Active mods override folder (non-destructive overlay read by runtime if configured)
     mods_dir = ROOT / "build" / "mods-active"
-    if mods_dir.is_dir():
+    if disable_mods:
+        env.pop("DOPAMINE_MODS_DIR", None)
+    elif mods_dir.is_dir():
         env["DOPAMINE_MODS_DIR"] = str(mods_dir)
 
     backend.launch_env_extras(info.resources_dir, client_dir, env, offline=effective_offline, cfg=cfg)
+    if extra_env:
+        env.update(extra_env)
     return env
 
 
@@ -269,24 +275,42 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def cmd_bench(args: argparse.Namespace) -> int:
-    bench_dir = ROOT / "build" / "bench"
-    bench_dir.mkdir(parents=True, exist_ok=True)
-    shot = str((bench_dir / "main-menu.png").resolve()) + "@2400"
+    from benchmarks import bench_suite
+
+    if args.micro:
+        try:
+            bench_suite.run_micro_bench(json_out=args.json, check=args.check, max_p50_us=args.max_p50_us)
+            return 0
+        except Exception as e:
+            print(f"MICRO BENCH FAILED: {e}", file=sys.stderr)
+            return 1
+
+    duration = args.duration if args.duration is not None else (args.seconds if args.seconds is not None else 30.0)
+    scene = "replay" if args.replay else "menu"
     ns = argparse.Namespace(
+        scene=scene,
+        replay=args.replay,
+        runs=args.runs,
+        duration=duration,
+        warmup=args.warmup,
+        fps=args.fps,
+        renderer=args.renderer,
+        overlay=args.overlay or "off",
+        overlay_pos=args.overlay_pos,
+        audio_mode=args.audio_mode,
+        with_mods=args.with_mods,
+        mangohud=args.mangohud,
         game=args.game,
         out=args.out,
-        storage=bench_dir / "storage",
-        offline=True,
-        seconds=args.seconds,
-        shots=[shot],
-        fps=args.fps,
-        vsync=False,
-        renderer=args.renderer,
-        overlay=args.overlay,
-        overlay_pos=args.overlay_pos,
-        extra=[],
+        out_dir=args.out_dir,
+        label=None,
     )
-    return cmd_run(ns)
+    try:
+        bench_suite.run_dopamine_bench(ns)
+        return 0
+    except Exception as e:
+        print(f"BENCHMARK FAILED: {e}", file=sys.stderr)
+        return 1
 
 
 def _ensure_native_test_binary() -> Path | None:
@@ -541,14 +565,26 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--overlay-pos", choices=("top-left", "top-right", "bottom-left", "bottom-right"), default=None)
     p_run.add_argument("extra", nargs="*")
 
-    p_bench = sub.add_parser("bench", help="Run offline frame-time & screenshot benchmark")
+    p_bench = sub.add_parser("bench", help="Run offline frame-time & native micro-benchmarks")
+    p_bench.add_argument("--micro", action="store_true", help="Run native C pacer & UDP ringbuffer micro-benchmark")
+    p_bench.add_argument("--json", type=Path, default=None, help="Output JSON path for --micro")
+    p_bench.add_argument("--check", action="store_true", help="Fail if --micro exceeds latency/drop thresholds")
+    p_bench.add_argument("--max-p50-us", type=float, default=250.0, help="Max allowed p50 wakeup error (us) for --check")
+    p_bench.add_argument("--replay", type=Path, default=None, help="Path to local .replay file for fixed 1v1 match bench")
+    p_bench.add_argument("--runs", type=int, default=1)
+    p_bench.add_argument("--duration", type=float, default=None, help="Steady-state capture seconds after warmup (default: 30)")
+    p_bench.add_argument("--warmup", type=float, default=2.0)
+    p_bench.add_argument("--seconds", type=float, default=None, help="Legacy alias for --duration")
+    p_bench.add_argument("--fps", type=int, default=240)
+    p_bench.add_argument("--renderer", choices=("metal", "opengl", "dx11", "dx12", "vulkan"), default=None)
+    p_bench.add_argument("--overlay", choices=("off", "compact", "full"), default="off")
+    p_bench.add_argument("--overlay-pos", choices=("top-left", "top-right", "bottom-left", "bottom-right"), default=None)
+    p_bench.add_argument("--audio-mode", default=None)
+    p_bench.add_argument("--mangohud", action="store_true", help="Wrap run with MangoHud external CSV capture (Linux)")
+    p_bench.add_argument("--with-mods", action="store_true", help="Keep active mods enabled during benchmark")
     p_bench.add_argument("--game", type=Path, default=None)
     p_bench.add_argument("--out", type=Path, default=None)
-    p_bench.add_argument("--seconds", type=float, default=35.0)
-    p_bench.add_argument("--fps", type=int, default=120)
-    p_bench.add_argument("--renderer", choices=("metal", "opengl", "dx11", "dx12", "vulkan"), default=None)
-    p_bench.add_argument("--overlay", choices=("off", "compact", "full"), default=None)
-    p_bench.add_argument("--overlay-pos", choices=("top-left", "top-right", "bottom-left", "bottom-right"), default=None)
+    p_bench.add_argument("--out-dir", type=Path, default=ROOT / "build" / "bench")
 
     sub.add_parser("test", help="Run C, Python, and Rust test suites")
 
