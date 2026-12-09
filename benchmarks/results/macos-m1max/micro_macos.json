@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "host": {
+    "os": "Darwin",
+    "kernel": "27.0.0",
+    "arch": "arm64",
+    "cpu_count": 10,
+    "compositor": "Quartz",
+    "session_type": "aqua",
+    "os_pretty": "macOS 27.0.1 (26A434)",
+    "cpu_model": "Apple M1 Max",
+    "gpu": "Apple M1 Max",
+    "monitor": {
+      "name": "CGDisplay-1",
+      "width": 3456,
+      "height": 2234,
+      "refresh_hz": 120.0,
+      "scale": 2.0
+    }
+  },
+  "micro": {
+    "arch_tag": 1,
+    "pacer_120hz": {
+      "samples": 120,
+      "p50_us": 0.116,
+      "p95_us": 0.774,
+      "p99_us": 0.78,
+      "max_us": 0.86
+    },
+    "pacer_240hz": {
+      "samples": 240,
+      "p50_us": 0.097,
+      "p95_us": 0.214,
+      "p99_us": 0.29,
+      "max_us": 0.523
+    },
+    "udp_ringbuffer": {
+      "skipped": false,
+      "packets_in": 128,
+      "dropped": 0,
+      "jitter_ms": 14.662,
+      "enqueue_to_pop_p50_us": 0.25,
+      "enqueue_to_pop_p95_us": 0.459,
+      "enqueue_to_pop_max_us": 1.167,
+      "send_to_pop_p50_us": 90.25,
+      "send_to_pop_p95_us": 138.666,
+      "send_to_pop_max_us": 190.167
+    },
+    "memory_mb": 2.0
+  }
+}

@@ -57,7 +57,7 @@ Measured on **CachyOS (`Linux 7.3.5-2-cachyos`)**, **AMD Ryzen 7 5700X**, **AMD 
 - **Trial cadence**: input latency trials use `2.0 s +/- 0.3 s` (`1.7-2.3 s`) uniform jitter so a full Brawlhalla jump + landing + dust cloud clears before each `[t_press - 150 ms, t_press]` baseline window.
 - **P2P network test**: runs DopamineBH's local two-process training loopback through an unprivileged userspace UDP proxy (`_UdpImpairmentProxy`) that keeps `CONTROL=0` handshake packets reliable while impairing `INPUT`/`PING` packets; Official servers are not probed due to ToS/ban risk.
 - **Official startup / load timing**: reported as `--` because the closed-source Official client emits no internal boot/match-load telemetry markers.
-- **Platform scope**: Both **Linux** and **Windows** side-by-side comparisons against Official are published above and below; **macOS** side-by-side comparison against Official remains deferred to a follow-up commit (the bottom tables record earlier DopamineBH-only native baselines across all three OSes).
+- **Platform scope**: **Linux**, **Windows**, and **macOS** side-by-side comparisons against Official are published above and below (the bottom tables record earlier DopamineBH-only native baselines across all three OSes).
 
 ## Windows `x86_64` Side-by-Side Comparison (DopamineBH vs Official Client)
 
@@ -115,6 +115,61 @@ Measured on **Windows 11 Pro 25H2 (Build 26200)** inside a **VMware VM** on **AM
 - **Input latency capture (`mss` BitBlt + `--roi auto_probe`)**: Captures a tight `160x140` ROI locked automatically onto P1 Bödvar via a single calibration press (`--roi auto_probe`, avoiding random left/right Training Mode spawns, HUD bars, and Valkyrie sidekicks) using `mss` BitBlt at `~62.3 Hz` (`~16 ms` frame quantization) with `QueryPerformanceCounter` (`time.perf_counter_ns()`) timestamps. Keyboard runs inject `KEY_J` via Win32 `SendInput` and controller runs inject `BTN_WEST` (`X`) onto a pre-launched `ViGEmBus` (`vgamepad`) virtual Xbox 360 controller — both triggering the identical unarmed Neutral Light Attack (because the host's Official `bhKeybinds.sol` maps `Space` to Dodge). Note that Official's `-triplebuffer` competitive flag adds ~1 display refresh (`41.3 / 40.7 ms` vs Stock `25.1 / 29.7 ms`) on a 60 Hz display while DopamineBH delivers the lowest median latency (`23.1 / 21.3 ms`) without triple-buffer queueing.
 - **P2P network test**: Runs DopamineBH's local two-process training loopback through `_UdpImpairmentProxy` (preserving `CONTROL=0` handshake packets while impairing `INPUT`/`PING` packets); Official servers are not probed due to ToS/ban risk.
 - **Official startup / load timing**: Reported as `--` because the closed-source Official client emits no internal boot/match-load telemetry markers.
+
+---
+
+## Apple Silicon macOS (`arm64`) Side-by-Side Comparison (DopamineBH vs Official Client)
+
+Measured on **macOS 27.0.1 (`26A434`, Darwin 27.0.0)**, **Apple M1 Max (`arm64`, 10 cores)**, **Quartz (`aqua`)**, **Built-in Liquid Retina XDR Display (`CGDisplay-1`, `3456x2234 @ 120.0 Hz`, `scale=2.0`)**, **V-Sync OFF**, mods disabled, `perfOverlay=off`, target cap **240 FPS** (Official Stock uses its default 60 FPS cap). Note that the Steam macOS Official binary (`Brawlhalla.app/Contents/MacOS/Brawlhalla`) ships as **single-arch `x86_64`** and executes under **Rosetta 2** translation, whereas DopamineBH runs **natively on `arm64` (`Metal`)**. See [BENCHMARK_PROTOCOL.md](BENCHMARK_PROTOCOL.md) and raw JSON/CSV artifacts in [benchmarks/results/macos-m1max/](../benchmarks/results/macos-m1max/).
+
+### Main Menu Idle (`3 x 30 s`)
+
+| Client | Runs | Avg FPS | 1% Low FPS | 0.1% Low FPS | Avg / p95 / p99 Frame Time (ms) | Startup (ms) | Match Load (ms) | Process RSS (MiB) | CPU (%) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **DopamineBH Native (metal)** | 3 | 231.4 | 60.7 | 46.9 | 4.32 / 7.70 / 13.68 | 35739 | -- | 781.6 | 5.6 |
+| **Official macOS (`-setfps 240 -triplebuffer -noeac`, Rosetta 2)** | 3 | 112.1 | 52.4 | 36.1 | 8.92 / 15.24 / 17.04 | -- | -- | 1657.1 | 5.0 |
+| **Official macOS (Stock, Rosetta 2)** | 3 | 110.4 | 51.5 | 36.2 | 9.06 / 16.72 / 17.11 | -- | -- | 1744.1 | 5.1 |
+
+### 1v1 Replay Playback (`[11.02] MammothFortress (1)`, `3 x 30 s`)
+
+| Client | Runs | Avg FPS | 1% Low FPS | 0.1% Low FPS | Avg / p95 / p99 Frame Time (ms) | Startup (ms) | Match Load (ms) | Process RSS (MiB) | CPU (%) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **DopamineBH Native (metal)** | 3 | 221.2 | 75.2 | 38.7 | 4.59 / 7.03 / 9.56 | 37039 | 422 | 827.1 | 5.8 |
+| **Official macOS (`-setfps 240 -triplebuffer -noeac`, Rosetta 2)** | 3 | 119.2 | 41.2 | 22.4 | 8.40 / 13.77 / 16.94 | -- | -- | 1460.2 | 11.6 |
+| **Official macOS (Stock, Rosetta 2)** | 3 | 115.8 | 46.8 | 28.9 | 8.64 / 16.55 / 16.95 | -- | -- | 1693.2 | 11.5 |
+
+### End-to-End Input Latency (`40` Trials per Run, `CGDisplay-1 @ 120 Hz`)
+
+| Input Type | Client | Trials (Valid/Total) | Median (ms) | Mean (ms) | p95 (ms) | Max (ms) | Stddev (ms) | Internal `InputTiming` p50/p95 (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Keyboard (`CGEvent`) | **DopamineBH Native (metal)** | 38/40 | 29.06 | 29.12 | 44.23 | 73.71 | 10.23 | 1.4 / 3.9 |
+| Keyboard (`CGEvent`) | **Official macOS (`-setfps 240 -triplebuffer -noeac`, Rosetta 2)** | 39/40 | 44.36 | 49.21 | 110.50 | 183.27 | 24.93 | -- |
+| Keyboard (`CGEvent`) | **Official macOS (Stock, Rosetta 2)** | 38/40 | 46.68 | 55.27 | 132.53 | 232.71 | 33.93 | -- |
+
+### P2P Rollback Network Under Injected Impairment (`11.01.17529` baseline)
+
+| Profile | Backend | Netem Rule | Host/Guest Ping (ms) | Delay (f) | Guest Rollbacks / Deepest / Waits | Desyncs | Avg FPS | 1% Low FPS | Captured Pkts (Loss %) | Jitter (ms) |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `baseline` | proxy | `none` | 32 / 6 | 2 / 0 | 0 / 0 / 47 | 0 | 123.7 | 42.3 | 5315 (0.00%) | 5.24 |
+| `wan_30ms` | proxy | `delay 30ms 3ms distribution normal` | 64 / 66 | 1 / 2 | 2 / 3 / 77 | 0 | 119.9 | 101.4 | 5471 (0.00%) | 4.45 |
+| `loss_2pct` | proxy | `delay 30ms 3ms loss 2%` | 65 / 67 | 1 / 2 | 2 / 3 / 65 | 0 | 119.9 | 99.1 | 5443 (1.93%) | 5.48 |
+| `loss_5pct` | proxy | `delay 30ms 5ms loss 5% 25%` | 64 / 66 | 1 / 2 | 2 / 2 / 80 | 0 | 119.9 | 101.7 | 5482 (4.65%) | 5.23 |
+
+### Native C Frame Pacer & UDP Ringbuffer Micro-Benchmarks (`micro_macos.json`)
+
+| Metric | Measured Result |
+| --- | --- |
+| 120 Hz Frame Pacer (`120` samples) | `p50 = 0.116 us`, `p95 = 0.774 us`, `p99 = 0.780 us`, `max = 0.860 us` |
+| 240 Hz Frame Pacer (`240` samples) | `p50 = 0.097 us`, `p95 = 0.214 us`, `p99 = 0.290 us`, `max = 0.523 us` |
+| UDP Ringbuffer (`128` pkts, `0` dropped) | `enqueue_to_pop p50/p95 = 0.25 / 0.46 us`, `send_to_pop p50/p95 = 90.25 / 138.67 us`, `jitter = 14.662 ms` |
+
+### Protocol & Methodology Caveats
+
+- **Architecture asymmetry (Rosetta 2)**: Official macOS Brawlhalla (`Brawlhalla.app/Contents/MacOS/Brawlhalla`) is a single-architecture `x86_64` Mach-O binary running under Rosetta 2, whereas DopamineBH is compiled natively for `arm64` (`Metal`). Official's cold boot to Main Menu took ~60–70 s under Rosetta 2 (`--autostart-s 70`), vs ~35.7 s on DopamineBH.
+- **External frame pacing (`xctrace` `Metal System Trace`)**: Official macOS frame times are measured via `xcrun xctrace record --template "Metal System Trace"` (`display-surface-queue` WindowServer swap timestamps), while DopamineBH reports its exact internal `BenchDriver` swap times (`231.4` / `221.2 FPS`). Note that `display-surface-queue` reflects display-wide WindowServer swaps capped by the 120 Hz ProMotion panel (`~110–119 FPS` for both Stock and `-setfps 240 -triplebuffer`), so `-setfps 240` does not exceed 120 Hz on the macOS display queue.
+- **Input latency (`ScreenCaptureKit` + `CGEventPost`)**: Captures `CGDisplay-1` via `ScreenCaptureKit` (`native/macos/sc_capture.m`) at `~95.8–107.4 Hz` using `CLOCK_UPTIME_RAW` (matching Python `time.monotonic_ns()` / `mach_absolute_time`), with `KEY_J` injected via `CGEventPost`. Both `DopamineBH` (`29.06 ms` median) and Official (`44.36 ms` Flags / `46.68 ms` Stock) share the exact same capture pipeline.
+- **Controller input latency omitted on macOS**: macOS has no built-in unprivileged virtual gamepad driver (unlike Linux `uinput` or Windows `ViGEmBus`), and the attached wired USB Xbox Series X controller (`PDP Afterglow Wave Wired Controller White for Xbox Series X`, GIP protocol) is not exposed by macOS `IOHID` or `SDL2` (`SDL_NumJoysticks() == 0`) without a third-party DriverKit/kext.
+- **P2P network loopback**: The `11.01.17529` baseline passed all 4 profiles (`5,315–5,482` packets, `0` desyncs). After Steam updated Brawlhalla mid-session to `11.02.96325`, `PeerTraining.bindEntities` hit an unbridged `var_7849` field shift (`Can't cast Class_126 to i32`), which is tracked separately from `#26`.
 
 ---
 
