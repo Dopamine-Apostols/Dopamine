@@ -6,9 +6,9 @@ use crate::config::{
 use crate::platform::PlatformLauncher;
 use crate::runner::{stream_command, TaskEvent, TaskRunner};
 use crate::theme::{
-    self, accent_card, apply_theme, card, draw_area_chart, kpi_tile, nav_button, pill,
-    primary_button, secondary_button, section_header, setting_row, status_dot_pill, BG_CANVAS,
-    BG_CARD, BG_SIDEBAR, BG_TERMINAL, BORDER_SUBTLE, STATUS_ERR, STATUS_OK, STATUS_WARN,
+    self, accent_card, apply_theme, card, choice_button, draw_area_chart, kpi_tile, nav_button,
+    page_header, pill, primary_button, secondary_button, section_header, setting_row,
+    status_dot_pill, toggle, BG_TERMINAL, STATUS_ERR, STATUS_OK, STATUS_WARN,
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::updater::{
@@ -16,7 +16,7 @@ use crate::updater::{
     https_get_text, is_installer_asset_name, parse_sha256sums, set_executable_0755, sha256_file,
     update_repo, UpdateCheckResult,
 };
-use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
+use eframe::egui::{self, Color32, Margin, RichText, Stroke, Vec2};
 use std::collections::VecDeque;
 use std::fs;
 use std::path::PathBuf;
@@ -542,43 +542,55 @@ impl<P: PlatformLauncher + 'static> eframe::App for StudioApp<P> {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
 
+        self.handle_shortcuts(ctx);
+        self.render_shell(ctx);
+    }
+}
+
+impl<P: PlatformLauncher> StudioApp<P> {
+    /// Keyboard shortcuts shown in the footer hints.
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.wants_keyboard_input() || ctx.memory(|m| m.any_popup_open()) {
+            return;
+        }
+        let (back, overlay) = ctx.input(|i| {
+            (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::F10))
+        });
+        if back && self.tab != Tab::Dashboard {
+            self.tab = Tab::Dashboard;
+        }
+        if overlay {
+            let next = match self.cfg.perf_overlay.as_str() {
+                "off" => "compact",
+                "compact" => "full",
+                _ => "off",
+            };
+            self.cfg.perf_overlay = next.to_string();
+            self.status_banner = format!("In-game overlay: {next} (saved on next launch)");
+        }
+    }
+
+    /// Window chrome: arena background, sidebar, footer and the current page.
+    fn render_shell(&mut self, ctx: &egui::Context) {
+        theme::paint_background(ctx);
         let accent = self.platform.accent_color();
         let built = self.client_built();
 
-        // Sidebar navigation rail
+        // Sidebar: logo, slanted navigation plates and the session summary
         egui::SidePanel::left("studio_sidebar")
             .resizable(false)
-            .exact_width(220.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(BG_SIDEBAR)
-                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                    .inner_margin(Margin::same(16)),
-            )
+            .exact_width(262.0)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().inner_margin(Margin {
+                left: 18,
+                right: 26,
+                top: 22,
+                bottom: 16,
+            }))
             .show(ctx, |ui| {
-                // Brand mark
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("DOPAMINE")
-                                .size(19.0)
-                                .strong()
-                                .color(TEXT_PRIMARY),
-                        );
-                        ui.label(RichText::new("BH").size(19.0).strong().color(accent));
-                    });
-                    ui.add_space(4.0);
-                    pill(ui, &self.platform.edition_badge(), accent);
-                });
-
-                ui.add_space(18.0);
-                ui.label(
-                    RichText::new("WORKSPACE")
-                        .size(10.5)
-                        .strong()
-                        .color(TEXT_MUTED),
-                );
-                ui.add_space(6.0);
+                theme::brand(ui, &self.platform.edition_badge());
+                ui.add_space(30.0);
+                theme::sidebar_rail(ui, ui.cursor().top() + 4.0);
 
                 for (tab, label) in [
                     (Tab::Dashboard, "Dashboard"),
@@ -591,66 +603,69 @@ impl<P: PlatformLauncher + 'static> eframe::App for StudioApp<P> {
                     if nav_button(ui, label, self.tab == tab, accent).clicked() {
                         self.tab = tab;
                     }
-                    ui.add_space(3.0);
+                    ui.add_space(8.0);
                 }
 
-                // Push profile summary to bottom of sidebar
+                // Session summary pinned to the bottom. In a bottom-up layout the first item
+                // added is the lowest one, so the panel is filled from its last line upwards.
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    egui::Frame::new()
-                        .fill(BG_CARD)
-                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::same(12))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            let (badge_txt, badge_col) = if built {
-                                ("CLIENT READY", STATUS_OK)
-                            } else {
-                                ("BUILD REQUIRED", STATUS_WARN)
-                            };
-                            status_dot_pill(ui, badge_txt, badge_col);
-                            ui.add_space(8.0);
+                    theme::panel(ui, 14, 12.0, |ui| {
+                        let (badge_txt, badge_col) = if built {
+                            ("CLIENT READY", STATUS_OK)
+                        } else {
+                            ("BUILD REQUIRED", STATUS_WARN)
+                        };
+                        status_dot_pill(ui, badge_txt, badge_col);
+                        ui.add_space(4.0);
 
-                            let fps_str = if self.cfg.fps_cap == 0 {
-                                "Uncapped".to_string()
-                            } else {
-                                format!("{} Hz", self.cfg.fps_cap)
-                            };
-                            let mut rows = vec![
-                                ("Renderer".to_string(), self.cfg.renderer.to_uppercase()),
-                                ("FPS Cap".to_string(), fps_str),
-                                ("Audio".to_string(), self.cfg.audio_mode.clone()),
-                            ];
-                            rows.extend(self.platform.sidebar_highlights(&self.cfg));
+                        let fps_str = if self.cfg.fps_cap == 0 {
+                            "Uncapped".to_string()
+                        } else {
+                            format!("{} Hz", self.cfg.fps_cap)
+                        };
+                        let mut rows = vec![
+                            ("Renderer".to_string(), self.cfg.renderer.to_uppercase()),
+                            ("FPS Cap".to_string(), fps_str),
+                            ("Audio".to_string(), self.cfg.audio_mode.clone()),
+                        ];
+                        rows.extend(self.platform.sidebar_highlights(&self.cfg));
 
-                            for (k, v) in rows {
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new(k).size(11.5).color(TEXT_MUTED));
+                        let rule = Stroke::new(1.0_f32, theme::with_alpha(theme::CAPTION, 38));
+                        for (k, v) in rows.into_iter().rev() {
+                            let row = ui
+                                .horizontal(|ui| {
+                                    ui.label(theme::heavy(&k, 11.5).color(TEXT_MUTED));
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
                                             ui.label(
                                                 RichText::new(v)
-                                                    .size(11.5)
+                                                    .size(12.5)
                                                     .monospace()
                                                     .color(TEXT_PRIMARY),
                                             );
                                         },
                                     );
-                                });
-                            }
-                        });
+                                })
+                                .response
+                                .rect;
+                            ui.painter().hline(row.x_range(), row.bottom() + 3.0, rule);
+                        }
+                        ui.add_space(2.0);
+                        ui.label(theme::heavy("Session", 15.0).color(theme::CYAN));
+                    });
                 });
             });
 
-        // Bottom slim status footer
+        // Footer: task status and progress on the left, input hints on the right
         egui::TopBottomPanel::bottom("studio_status")
-            .frame(
-                egui::Frame::new()
-                    .fill(BG_SIDEBAR)
-                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                    .inner_margin(Margin::symmetric(16, 7)),
-            )
+            .show_separator_line(false)
+            .frame(egui::Frame::new().inner_margin(Margin {
+                left: 4,
+                right: 26,
+                top: 6,
+                bottom: 14,
+            }))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     let dot_col = if self.runner.is_busy() {
@@ -662,34 +677,27 @@ impl<P: PlatformLauncher + 'static> eframe::App for StudioApp<P> {
                     } else {
                         STATUS_OK
                     };
-                    let (r, _) = ui.allocate_exact_size(Vec2::splat(7.0), egui::Sense::hover());
-                    ui.painter().circle_filled(r.center(), 3.5, dot_col);
-                    ui.label(
-                        RichText::new(&self.status_banner)
-                            .monospace()
-                            .size(11.5)
-                            .color(TEXT_SECONDARY),
-                    );
+                    theme::status_strip(ui, dot_col, &self.status_banner);
                     if let Some((cur, tot, ref label)) = self.progress {
                         let frac = (cur as f32 / tot.max(1) as f32).clamp(0.0, 1.0);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.add(
-                                egui::ProgressBar::new(frac)
-                                    .desired_width(260.0)
-                                    .fill(accent)
-                                    .text(format!("{cur}/{tot}: {label}")),
-                            );
-                        });
+                        ui.add_space(6.0);
+                        theme::progress_strip(ui, frac, 180.0, &format!("{cur}/{tot}: {label}"));
                     }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        theme::key_hints(ui, &[("F10", "Overlay"), ("Esc", "Back")]);
+                    });
                 });
             });
 
         // Main content viewport
         egui::CentralPanel::default()
             .frame(
-                egui::Frame::new()
-                    .fill(BG_CANVAS)
-                    .inner_margin(Margin::same(22)),
+                egui::Frame::new().inner_margin(Margin {
+                    left: 4,
+                    right: 26,
+                    top: 20,
+                    bottom: 6,
+                }),
             )
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
@@ -715,17 +723,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
         // Page header
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.label(
-                    RichText::new("Dashboard")
-                        .size(22.0)
-                        .strong()
-                        .color(TEXT_PRIMARY),
-                );
-                ui.label(
-                    RichText::new("Build, launch, and monitor your native Brawlhalla client.")
-                        .size(12.5)
-                        .color(TEXT_MUTED),
-                );
+                page_header(ui, "Dashboard", "Build, launch, and monitor your native Brawlhalla client.");
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 match self.cfg.effective_online_mode() {
@@ -742,26 +740,20 @@ impl<P: PlatformLauncher> StudioApp<P> {
         accent_card(ui, accent, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new("Brawlhalla Native Client")
-                            .size(16.5)
-                            .strong()
-                            .color(TEXT_PRIMARY),
-                    );
+                    ui.label(theme::heavy("Brawlhalla Native Client", 27.0).color(TEXT_PRIMARY));
+                    ui.add_space(2.0);
                     if let Some(ref m) = self.manifest {
-                        ui.label(
-                            RichText::new(format!(
-                                "Patch v{}  |  {} / {}  |  Built {} ({:.1}s)  |  SWF {}...",
-                                m.game_version,
-                                m.os,
-                                m.arch,
-                                m.built_at,
-                                m.build_seconds,
-                                m.swf_sha256.chars().take(10).collect::<String>()
-                            ))
-                            .monospace()
-                            .size(11.5)
-                            .color(TEXT_SECONDARY),
+                        theme::meta_chips(
+                            ui,
+                            &[
+                                format!("Patch v{}", m.game_version),
+                                format!("{} / {}", m.os, m.arch),
+                                format!("Built {} · {:.1}s", m.built_at, m.build_seconds),
+                                format!(
+                                    "SWF {}…",
+                                    m.swf_sha256.chars().take(10).collect::<String>()
+                                ),
+                            ],
                         );
                     } else {
                         ui.label(
@@ -775,9 +767,9 @@ impl<P: PlatformLauncher> StudioApp<P> {
 
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Steam Path").size(12.0).color(TEXT_MUTED));
+                ui.label(theme::heavy("Steam Path", 12.5).color(theme::CAPTION));
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.game_dir)
+                    theme::dark_input(egui::TextEdit::singleline(&mut self.game_dir))
                         .desired_width((ui.available_width() - 120.0).max(200.0))
                         .hint_text("Path to Brawlhalla directory containing BrawlhallaAir.swf"),
                 );
@@ -915,7 +907,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
         // Live console card
         card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Live Output").size(14.5).strong().color(TEXT_PRIMARY));
+                ui.label(theme::heavy("Live Output", 19.0).color(theme::CYAN));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if secondary_button(ui, "Clear", Vec2::new(64.0, 24.0), !self.logs.is_empty())
                         .clicked()
@@ -935,17 +927,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
 
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.label(
-                    RichText::new("Settings")
-                        .size(22.0)
-                        .strong()
-                        .color(TEXT_PRIMARY),
-                );
-                ui.label(
-                    RichText::new("Engine tuning, display pipeline, and OS-exclusive configuration.")
-                        .size(12.5)
-                        .color(TEXT_MUTED),
-                );
+                page_header(ui, "Settings", "Engine tuning, display pipeline, and OS-exclusive configuration.");
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if dirty {
@@ -958,6 +940,41 @@ impl<P: PlatformLauncher> StudioApp<P> {
 
         ui.add_space(14.0);
 
+        // Two columns when the window is wide enough, as in the mockup; stacked otherwise.
+        if ui.available_width() >= 1060.0 {
+            ui.columns(2, |cols| {
+                let (left, right) = cols.split_at_mut(1);
+                self.settings_graphics_card(&mut left[0]);
+                left[0].add_space(14.0);
+                self.settings_engine_card(&mut left[0]);
+                self.settings_platform_card(&mut right[0]);
+            });
+        } else {
+            self.settings_graphics_card(ui);
+            ui.add_space(14.0);
+            self.settings_platform_card(ui);
+            ui.add_space(14.0);
+            self.settings_engine_card(ui);
+        }
+
+        ui.add_space(14.0);
+
+        ui.horizontal(|ui| {
+            if primary_button(ui, "Save Settings", accent, Vec2::new(144.0, 36.0), true).clicked() {
+                self.persist_config();
+            }
+            if secondary_button(ui, "Reset OS Defaults", Vec2::new(156.0, 36.0), true).clicked() {
+                self.cfg = DopamineConfig::for_platform(
+                    self.platform.default_renderer(),
+                    self.platform.default_audio_mode(),
+                );
+                self.extra_args_buf.clear();
+                self.persist_config();
+            }
+        });
+    }
+
+    fn settings_graphics_card(&mut self, ui: &mut egui::Ui) {
         // 1. Graphics & Display card
         card(ui, |ui| {
             section_header(
@@ -1014,35 +1031,36 @@ impl<P: PlatformLauncher> StudioApp<P> {
             setting_row(
                 ui,
                 "Target FPS Cap",
-                "0 = uncapped. Match or exceed your monitor refresh rate.",
+                "Match or exceed your monitor refresh rate.",
                 |ui| {
                     ui.add(
                         egui::DragValue::new(&mut self.cfg.fps_cap)
                             .range(0..=500)
                             .suffix(" fps"),
                     );
-                    for preset in [0u32, 240, 144, 120, 60] {
-                        let lbl = if preset == 0 {
-                            "Max".to_string()
-                        } else {
-                            preset.to_string()
-                        };
-                        let active = self.cfg.fps_cap == preset;
-                        let btn = egui::Button::new(RichText::new(lbl).size(12.0).color(
-                            if active {
-                                Color32::from_rgb(10, 14, 22)
-                            } else {
-                                TEXT_PRIMARY
-                            },
-                        ))
-                        .fill(if active { accent } else { theme::BG_CARD_ALT })
-                        .corner_radius(CornerRadius::same(6));
-                        if ui.add(btn).clicked() {
-                            self.cfg.fps_cap = preset;
-                        }
-                    }
                 },
             );
+            // Presets on their own line, as in the game's option pickers.
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for preset in [60u32, 120, 144, 240, 0] {
+                    let lbl = if preset == 0 {
+                        "Max".to_string()
+                    } else {
+                        preset.to_string()
+                    };
+                    if choice_button(ui, &lbl, self.cfg.fps_cap == preset).clicked() {
+                        self.cfg.fps_cap = preset;
+                    }
+                }
+                ui.label(
+                    RichText::new("0 = uncapped")
+                        .monospace()
+                        .size(12.0)
+                        .color(TEXT_SECONDARY),
+                );
+            });
+            ui.add_space(4.0);
             ui.separator();
 
             setting_row(
@@ -1050,7 +1068,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
                 "VSync",
                 "Synchronize swaps to vertical blank (adds 1-2 frames latency).",
                 |ui| {
-                    ui.checkbox(&mut self.cfg.vsync, "");
+                    toggle(ui, &mut self.cfg.vsync);
                 },
             );
             ui.separator();
@@ -1060,7 +1078,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
                 "Direct-Present Fast Path",
                 "Skip redundant fullscreen backbuffer blit copies when screenshots are inactive.",
                 |ui| {
-                    ui.checkbox(&mut self.cfg.direct_present, "");
+                    toggle(ui, &mut self.cfg.direct_present);
                 },
             );
             ui.separator();
@@ -1103,9 +1121,10 @@ impl<P: PlatformLauncher> StudioApp<P> {
                 },
             );
         });
+    }
 
-        ui.add_space(14.0);
-
+    fn settings_platform_card(&mut self, ui: &mut egui::Ui) {
+        let accent = self.platform.accent_color();
         // 2. OS-Exclusive settings card (rendered by the active OS launcher crate!)
         accent_card(ui, accent, |ui| {
             section_header(
@@ -1145,9 +1164,9 @@ impl<P: PlatformLauncher> StudioApp<P> {
 
             self.platform.render_exclusive_settings(ui, &mut self.cfg);
         });
+    }
 
-        ui.add_space(14.0);
-
+    fn settings_engine_card(&mut self, ui: &mut egui::Ui) {
         // 3. Engine, GC & Network card
         card(ui, |ui| {
             section_header(
@@ -1162,7 +1181,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
                 "Precision Frame Pacer",
                 "Adaptive monotonic deadline sleep + micro-spin tail instead of busy yields.",
                 |ui| {
-                    ui.checkbox(&mut self.cfg.precision_pacer, "");
+                    toggle(ui, &mut self.cfg.precision_pacer);
                 },
             );
             ui.separator();
@@ -1184,7 +1203,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
                 "Mid-Match GC Deferral",
                 "Suppress manual stop-the-world GC calls during active combat frames.",
                 |ui| {
-                    ui.checkbox(&mut self.cfg.gc_defer_in_match, "");
+                    toggle(ui, &mut self.cfg.gc_defer_in_match);
                 },
             );
             ui.separator();
@@ -1194,7 +1213,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
                 "Low-Latency Rollback UDP Socket",
                 "Dedicated receive ringbuffer thread + 512 KB buffers + DSCP EF QoS.",
                 |ui| {
-                    ui.checkbox(&mut self.cfg.fast_net, "");
+                    toggle(ui, &mut self.cfg.fast_net);
                 },
             );
             ui.separator();
@@ -1232,28 +1251,12 @@ impl<P: PlatformLauncher> StudioApp<P> {
                 "Space-separated raw arguments passed to the client binary.",
                 |ui| {
                     ui.add(
-                        egui::TextEdit::singleline(&mut self.extra_args_buf)
+                        theme::dark_input(egui::TextEdit::singleline(&mut self.extra_args_buf))
                             .desired_width(240.0)
                             .hint_text("-unlockfps ..."),
                     );
                 },
             );
-        });
-
-        ui.add_space(14.0);
-
-        ui.horizontal(|ui| {
-            if primary_button(ui, "Save Settings", accent, Vec2::new(144.0, 36.0), true).clicked() {
-                self.persist_config();
-            }
-            if secondary_button(ui, "Reset OS Defaults", Vec2::new(156.0, 36.0), true).clicked() {
-                self.cfg = DopamineConfig::for_platform(
-                    self.platform.default_renderer(),
-                    self.platform.default_audio_mode(),
-                );
-                self.extra_args_buf.clear();
-                self.persist_config();
-            }
         });
     }
 
@@ -1261,19 +1264,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
         let accent = self.platform.accent_color();
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.label(
-                    RichText::new("Local Mod Overrides")
-                        .size(22.0)
-                        .strong()
-                        .color(TEXT_PRIMARY),
-                );
-                ui.label(
-                    RichText::new(
-                        "Non-destructive symlink overrides from build/mods/ into build/mods-active/ without modifying Steam files.",
-                    )
-                    .size(12.5)
-                    .color(TEXT_MUTED),
-                );
+                page_header(ui, "Local Mod Overrides", "Non-destructive symlink overrides from build/mods/ into build/mods-active/ without modifying Steam files.",);
             });
         });
 
@@ -1315,7 +1306,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
 
         if self.mods.is_empty() {
             card(ui, |ui| {
-                ui.label(RichText::new("No local mods installed").size(14.5).strong());
+                ui.label(theme::heavy("No local mods installed", 17.5));
                 ui.label(
                     RichText::new("Place mod folders under build/mods/<ModName>/ or .bmod files in build/mods/ (map art, SWF, .bmod, or audio overrides), then click Refresh List.")
                         .size(12.0)
@@ -1330,10 +1321,9 @@ impl<P: PlatformLauncher> StudioApp<P> {
             card(ui, |ui| {
                 let mut enabled = m.enabled;
                 ui.horizontal(|ui| {
-                    if ui
-                        .checkbox(&mut enabled, RichText::new(&m.name).size(14.5).strong())
-                        .changed()
-                    {
+                    let flipped = toggle(ui, &mut enabled).changed();
+                    ui.label(theme::heavy(&m.name, 17.0).color(TEXT_PRIMARY));
+                    if flipped {
                         match set_mod_enabled(&self.root, &m, enabled) {
                             Ok(()) => {
                                 self.status_banner = format!(
@@ -1372,17 +1362,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
 
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.label(
-                    RichText::new("Frame-Time Telemetry")
-                        .size(22.0)
-                        .strong()
-                        .color(TEXT_PRIMARY),
-                );
-                ui.label(
-                    RichText::new("Live metrics sampled from build/storage/dopamine-telemetry.json.")
-                        .size(12.5)
-                        .color(TEXT_MUTED),
-                );
+                page_header(ui, "Frame-Time Telemetry", "Live metrics sampled from build/storage/dopamine-telemetry.json.");
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if primary_button(
@@ -1485,7 +1465,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
             );
         } else {
             card(ui, |ui| {
-                ui.label(RichText::new("No telemetry recorded yet").size(14.5).strong());
+                ui.label(theme::heavy("No telemetry recorded yet", 17.5));
                 ui.label(
                     RichText::new("Launch the client or run a benchmark to populate dopamine-telemetry.json.")
                         .size(12.0)
@@ -1503,19 +1483,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
 
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.label(
-                    RichText::new("Updates")
-                        .size(22.0)
-                        .strong()
-                        .color(TEXT_PRIMARY),
-                );
-                ui.label(
-                    RichText::new(
-                        "Pull the latest OS updater binary from GitHub Releases to update dependencies, pull modifications, and rebuild DopamineBH Studio.",
-                    )
-                    .size(12.5)
-                    .color(TEXT_MUTED),
-                );
+                page_header(ui, "Updates", "Pull the latest OS updater binary from GitHub Releases to update dependencies, pull modifications, and rebuild DopamineBH Studio.",);
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.update_ready_to_restart {
@@ -1541,10 +1509,9 @@ impl<P: PlatformLauncher> StudioApp<P> {
         accent_card(ui, accent, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
+                    ui.set_max_width((ui.available_width() - 220.0).max(240.0));
                     ui.label(
-                        RichText::new(format!("Installed: {}", self.installed_version))
-                            .size(16.0)
-                            .strong()
+                        theme::heavy(&format!("Installed: {}", self.installed_version), 19.0)
                             .color(TEXT_PRIMARY),
                     );
                     ui.label(
@@ -1593,7 +1560,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
                     } else {
                         format!("Latest Release: {} ({})", info.latest_tag, info.release_name)
                     };
-                    ui.label(RichText::new(heading).size(14.5).strong().color(TEXT_PRIMARY));
+                    ui.label(theme::heavy(&heading, 17.5).color(TEXT_PRIMARY));
                     if !info.published_at.is_empty() {
                         ui.label(
                             RichText::new(format!("published {}", info.published_at))
@@ -1651,8 +1618,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
                     ui.add_space(8.0);
                     egui::Frame::new()
                         .fill(BG_TERMINAL)
-                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                        .corner_radius(CornerRadius::same(8))
+        .stroke(Stroke::new(1.5_f32, theme::with_alpha(theme::CAPTION, 70)))
                         .inner_margin(Margin::same(10))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
@@ -1726,7 +1692,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
                 "Update Dependencies If Needed",
                 "Checks system libraries, auto-installs Rust/cargo via rustup if missing, and syncs .tools/ via dopamine.py setup.",
                 |ui| {
-                    ui.checkbox(&mut self.update_deps_opt, "");
+                    toggle(ui, &mut self.update_deps_opt);
                 },
             );
             ui.separator();
@@ -1735,7 +1701,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
                 "Also Rebuild Native Brawlhalla Client",
                 "Runs `dopamine.py build` after rebuilding the launcher so game runtime changes take effect immediately.",
                 |ui| {
-                    ui.checkbox(&mut self.update_rebuild_client_opt, "");
+                    toggle(ui, &mut self.update_rebuild_client_opt);
                 },
             );
         });
@@ -1743,12 +1709,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
         ui.add_space(14.0);
         card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Updater Output")
-                        .size(14.5)
-                        .strong()
-                        .color(TEXT_PRIMARY),
-                );
+                ui.label(theme::heavy("Updater Output", 19.0).color(theme::CYAN));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if secondary_button(ui, "Clear", Vec2::new(64.0, 24.0), !self.logs.is_empty())
                         .clicked()
@@ -1768,12 +1729,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
 
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.label(
-                    RichText::new("Diagnostics & Toolchain")
-                        .size(22.0)
-                        .strong()
-                        .color(TEXT_PRIMARY),
-                );
+                page_header(ui, "Diagnostics & Toolchain", "");
                 ui.label(
                     RichText::new(format!(
                         "Workspace: {}   |   OS Launcher: {}",
@@ -1812,8 +1768,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
 fn render_console_box(ui: &mut egui::Ui, logs: &VecDeque<String>, accent: Color32, height: f32) {
     egui::Frame::new()
         .fill(BG_TERMINAL)
-        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-        .corner_radius(CornerRadius::same(8))
+        .stroke(Stroke::new(1.5_f32, theme::with_alpha(theme::CAPTION, 70)))
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1855,8 +1810,8 @@ pub fn run_launcher<P: PlatformLauncher + 'static>(platform: P) -> eframe::Resul
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(title)
-            .with_inner_size([1100.0, 720.0])
-            .with_min_inner_size([880.0, 580.0]),
+            .with_inner_size([1360.0, 840.0])
+            .with_min_inner_size([980.0, 640.0]),
         ..Default::default()
     };
     eframe::run_native(
@@ -1864,7 +1819,9 @@ pub fn run_launcher<P: PlatformLauncher + 'static>(platform: P) -> eframe::Resul
         options,
         Box::new(move |cc| {
             apply_theme(&cc.egui_ctx, accent);
-            Ok(Box::new(StudioApp::new(platform)))
+            let app = StudioApp::new(platform);
+            theme::load_local_assets(&cc.egui_ctx, &app.root);
+            Ok(Box::new(app))
         }),
     )
 }
@@ -1878,7 +1835,7 @@ mod tests {
         fn os_id(&self) -> &'static str { "test" }
         fn window_title(&self) -> &'static str { "Test Studio" }
         fn edition_badge(&self) -> String { "TEST x64".to_string() }
-        fn accent_color(&self) -> Color32 { Color32::from_rgb(56, 189, 248) }
+        fn accent_color(&self) -> Color32 { theme::CYAN }
         fn default_renderer(&self) -> &'static str { "opengl" }
         fn supported_renderers(&self) -> &'static [(&'static str, &'static str)] {
             &[("opengl", "OpenGL")]
@@ -1910,7 +1867,7 @@ mod tests {
     #[test]
     fn renders_all_tabs_headlessly_without_panic() {
         let ctx = egui::Context::default();
-        apply_theme(&ctx, Color32::from_rgb(56, 189, 248));
+        apply_theme(&ctx, theme::CYAN);
         let mut app = StudioApp::new(DummyPlatform);
         app.telemetry = Some(TelemetrySnapshot {
             arch: "Linux-x64".to_string(),

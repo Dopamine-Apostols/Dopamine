@@ -7,7 +7,7 @@ import flash.geom.Matrix;
 
 class Layers {
     public static function screens():DisplayObjectContainer {
-        return UIManager.var_15490;
+        return UIManager.var_15573;
     }
 
     public static function put(layer:DisplayObject, holder:DisplayObjectContainer, s:Stage, bottom:Bool = false):Void {

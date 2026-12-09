@@ -167,6 +167,11 @@ def build_launch_env(info: paths.InstallInfo, storage: Path, client_dir: Path, c
     elif mods_dir.is_dir():
         env["DOPAMINE_MODS_DIR"] = str(mods_dir)
 
+    # Local UI art (ui-assets/, never committed): the Match Stats background
+    ui_dir = ROOT / "ui-assets"
+    if ui_dir.is_dir():
+        env["DOPAMINE_UI_DIR"] = str(ui_dir)
+
     backend.launch_env_extras(info.resources_dir, client_dir, env, offline=effective_offline, cfg=cfg)
     if extra_env:
         env.update(extra_env)
@@ -205,6 +210,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 def cmd_setup(_args: argparse.Namespace) -> int:
     res = toolchain.ensure_toolchain()
     toolchain.ensure_haxelib_shim()
+    toolchain.ensure_ui_fonts()
     print("Toolchain ready:", {k: str(v) for k, v in res.items()})
     return 0
 
@@ -372,6 +378,7 @@ def cmd_launcher(args: argparse.Namespace) -> int:
         rc = subprocess.call(["cargo", "build", "--release", "-p", crate], cwd=launcher_dir)
         if rc != 0:
             return rc
+    toolchain.ensure_ui_fonts()
     if args.build_only:
         print(f"Launcher ready: {bin_path}", flush=True)
         return 0

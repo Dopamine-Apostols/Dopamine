@@ -97,7 +97,7 @@ class RankedPreview {
         screenMode = mode;
         orderChecked = (mode == MODE_CASUAL_1V1);
         lines = [left, right];
-        panels = [new RankedPanel(left), new RankedPanel(right)];
+        panels = [new RankedPanel(left, 0), new RankedPanel(right, 1)];
         for (panel in panels) {
             panel.box.alpha = 0;
             holder.addChild(panel.box);
@@ -122,10 +122,10 @@ class RankedPreview {
         var uid = port.runtime.As3.toInt(player.userID);
         if (uid <= 0) return false;
         try {
-            if (PlaylistType.PLAYLIST_RANKED1V1 != null && core.method_8457(PlaylistType.PLAYLIST_RANKED1V1, uid) != null) {
+            if (PlaylistType.PLAYLIST_RANKED1V1 != null && core.method_8490(PlaylistType.PLAYLIST_RANKED1V1, uid) != null) {
                 return true;
             }
-            if (PlaylistType.PLAYLIST_RANKED2V2 != null && core.method_8457(PlaylistType.PLAYLIST_RANKED2V2, uid) != null) {
+            if (PlaylistType.PLAYLIST_RANKED2V2 != null && core.method_8490(PlaylistType.PLAYLIST_RANKED2V2, uid) != null) {
                 return true;
             }
         } catch (_:Dynamic) {}

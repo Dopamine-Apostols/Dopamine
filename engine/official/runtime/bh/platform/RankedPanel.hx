@@ -5,52 +5,55 @@ import flash.display.Shape;
 import flash.display.Sprite;
 import flash.text.TextField;
 
-/** Ranked stats panel: vertical card beside 1v1 legend cards, or compact horizontal bar above 2v2 team cards. */
+/**
+ * Ranked stats beside the loading-screen legend cards: a vertical card next to each 1v1 legend card,
+ * or a team plaque above each 2v2 pair. Styled with the shared UiKit theme (issue #22).
+ */
 class RankedPanel {
     public static inline var WIDTH:Float = 236;
-    public static inline var HEIGHT:Float = 402;
+    public static inline var HEIGHT:Float = 426;
     public static inline var TEAM_WIDTH:Float = 442;
     public static inline var TEAM_HEIGHT:Float = 68;
 
-    static inline var HEADER_H:Float = 34;
-    static inline var RADIUS:Float = 8;
-    static inline var TEXT_W:Float = 216;
-    static inline var BANNER_Y:Float = 42;
+    static inline var CUT:Float = 15;
+    static inline var TEAM_CUT:Float = 10;
+    static inline var PLATE_X:Float = 13;
+    static inline var PLATE_Y:Float = 10;
+    static inline var PLATE_H:Float = 30;
+    static inline var BANNER_Y:Float = 50;
     static inline var BANNER_W:Float = 84;
-    static inline var BANNER_H:Float = 104;
-    static inline var BAR_Y:Float = 236;
+    static inline var BANNER_H:Float = 100;
+    static inline var BAR_Y:Float = 231;
+    static inline var BAR_W:Float = 174;
     static inline var BAR_H:Float = 7;
-    static inline var BAR_SIDE:Float = 20;
-    static inline var BAR_GAP:Float = 3;
     static inline var SEGMENTS:Int = 5;
-    static inline var CELL_W:Float = 74;
-    static inline var LEGEND_Y:Float = 350;
+    static inline var WELL_X:Float = 10;
+    static inline var WELL_Y:Float = 274;
+    static inline var WELL_W:Float = 216;
+    static inline var WELL_H:Float = 86;
+    static inline var FOOTER_Y:Float = 368;
+    static inline var LEGEND_Y:Float = 379;
     static inline var LEGEND_ICON:Float = 28;
-
-    static inline var BG:Int = 0x0C1A2D;
-    static inline var HEADER_BG:Int = 0x07111F;
-    static inline var EDGE:Int = 0x26466B;
-    static inline var HEADER_RULE:Int = 0x2F5E8A;
-    static inline var RULE:Int = 0x22384F;
-    static inline var CAPTION:Int = 0xA7B6C8;
-    static inline var WIN:Int = 0x5BD66E;
-    static inline var LOSS:Int = 0xFF5D6E;
-    static inline var BAR_OFF:Int = 0x1C2F45;
+    static inline var TEAM_INFO_X:Float = 66;
+    static inline var TEAM_RULE_X:Float = 280;
 
     public var box(default, null):Sprite;
 
     var line:RankedLine;
     var team:Bool;
+    var side:Int;
     var bannerHolder:Sprite;
     var bannerTier:String = "";
     var legendIconHolder:Sprite;
     var legendPortraitKey:String = "";
     var hasLegendIcon:Bool = false;
     var bar:Shape;
+    var tierChip:Shape;
     var nameText:TextField;
     var tierText:TextField;
     var winText:TextField;
     var lossText:TextField;
+    var eloShadow:TextField;
     var eloText:TextField;
     var progressText:TextField;
     var legendNameText:TextField;
@@ -58,9 +61,11 @@ class RankedPanel {
     var statusText:TextField;
     var values:Array<TextField> = [];
 
-    public function new(line:RankedLine) {
+    /** `side` 0 is the left player or team (red), 1 the right one (blue). */
+    public function new(line:RankedLine, side:Int = 0) {
         this.line = line;
         this.team = line.isTeam;
+        this.side = side;
         box = new Sprite();
         box.mouseEnabled = false;
         box.mouseChildren = false;
@@ -73,19 +78,22 @@ class RankedPanel {
 
         var heads = ["PEAK", "WINS", "LOSSES", "WIN %", "GAMES", "RANK"];
         if (team) {
-            nameText = UiKit.text(box, "", 60, 6, 11, UiKit.WHITE, UiKit.BOLD);
-            tierText = UiKit.text(box, "", 60, 22, 9.5, UiKit.TEAL, UiKit.BOLD);
-            winText = UiKit.text(box, "", 60, 36, 9.5, WIN, UiKit.BOLD);
-            lossText = UiKit.text(box, "", 60, 36, 9.5, LOSS, UiKit.BOLD);
-            eloText = UiKit.text(box, "", 236, 7, 24, UiKit.WHITE, UiKit.BOLD, 0, true);
-            statusText = UiKit.text(box, "", 236, 38, 8, CAPTION, UiKit.BOLD, 0, true);
-            progressText = UiKit.text(box, "", 236, 50, 8, CAPTION, UiKit.BOLD, 0, true);
+            tierChip = new Shape();
+            box.addChild(tierChip);
+            nameText = field(12, UiKit.WHITE, UiKit.HEAVY, 17);
+            tierText = field(8.5, UiKit.CYAN, UiKit.HEAVY, 35.5);
+            eloText = field(13, UiKit.WHITE, UiKit.HEAVY, 35.5);
+            statusText = field(7.5, UiKit.CAPTION, UiKit.STRONG, 36);
+            winText = field(8.5, UiKit.CYAN, UiKit.HEAVY, 54);
+            lossText = field(8.5, UiKit.TEAM_RED, UiKit.HEAVY, 54);
+            progressText = field(7.5, UiKit.CAPTION, UiKit.STRONG, 54);
             for (i in 0...heads.length) {
                 var cx = teamColumn(i % 3);
-                var rowY:Float = i < 3 ? 7 : 37;
-                var head = UiKit.text(box, "", 0, rowY, 7.5, CAPTION, UiKit.BOLD);
+                var top = i < 3;
+                var head = field(7, UiKit.CAPTION, UiKit.STRONG, top ? 10 : 37);
                 put(head, heads[i], cx, 48);
-                values.push(UiKit.text(box, "", 0, rowY + 10, 11.5, UiKit.WHITE, UiKit.BOLD));
+                UiKit.well(box.graphics, cx - 22, top ? 17 : 44, 44, 15, 3.5, 0.75);
+                values.push(field(10.5, UiKit.WHITE, UiKit.HEAVY, top ? 24.5 : 51.5));
             }
         } else {
             legendIconHolder = new Sprite();
@@ -93,25 +101,27 @@ class RankedPanel {
             legendIconHolder.y = LEGEND_Y;
             box.addChild(legendIconHolder);
 
-            nameText = centered(8, 14, UiKit.WHITE);
-            tierText = centered(150, 13.5, UiKit.WHITE);
-            winText = UiKit.text(box, "", 0, 168, 11, WIN, UiKit.BOLD);
-            lossText = UiKit.text(box, "", 0, 168, 11, LOSS, UiKit.BOLD);
-            eloText = centered(182, 30, UiKit.WHITE);
-            var caption = centered(221, 9, CAPTION);
-            put(caption, "ELO RATING", WIDTH / 2, TEXT_W);
-            progressText = centered(247, 9, CAPTION);
+            nameText = field(14.5, UiKit.INK, UiKit.HEAVY, PLATE_Y + PLATE_H / 2);
+            tierText = field(17, UiKit.WHITE, UiKit.HEAVY, 165);
+            eloShadow = field(34, UiKit.SHADOW, UiKit.HEAVY, 200);
+            eloShadow.alpha = 0.5;
+            eloText = field(34, UiKit.WHITE, UiKit.HEAVY, 197);
+            var caption = field(8.5, UiKit.CAPTION, UiKit.STRONG, 222);
+            put(caption, "ELO RATING", WIDTH / 2, WIDTH - 32);
+            progressText = field(8, UiKit.CAPTION, UiKit.STRONG, 248);
+            winText = field(9.5, UiKit.CYAN, UiKit.HEAVY, 262);
+            lossText = field(9.5, UiKit.TEAM_RED, UiKit.HEAVY, 262);
 
             for (i in 0...heads.length) {
                 var cx = column(i % 3);
-                var rowY:Float = i < 3 ? 274 : 308;
-                var head = UiKit.text(box, "", 0, rowY, 8.5, CAPTION, UiKit.BOLD);
-                put(head, heads[i], cx, CELL_W);
-                values.push(UiKit.text(box, "", 0, rowY + 11, 13, UiKit.WHITE, UiKit.BOLD));
+                var top = i < 3;
+                var head = field(8.5, UiKit.CAPTION, UiKit.STRONG, top ? 288 : 328);
+                put(head, heads[i], cx, WELL_W / 3 - 6);
+                values.push(field(17, UiKit.WHITE, UiKit.HEAVY, top ? 305 : 345));
             }
-            legendNameText = UiKit.text(box, "", 16, LEGEND_Y - 1, 11, UiKit.WHITE, UiKit.BOLD);
-            legendStatText = UiKit.text(box, "", 16, LEGEND_Y + 14, 9, CAPTION, UiKit.BOLD);
-            statusText = centered(384, 8.5, UiKit.GREY);
+            legendNameText = field(13, UiKit.WHITE, UiKit.HEAVY, LEGEND_Y + 7);
+            legendStatText = field(9.5, UiKit.SOFT, UiKit.STRONG, LEGEND_Y + 22);
+            statusText = field(7.5, UiKit.DIM, UiKit.STRONG, 416);
         }
         refresh();
     }
@@ -123,7 +133,6 @@ class RankedPanel {
             ? "PLACEMENTS " + line.games + "/" + RankedStats.placementGames(team)
             : RankedStats.tierLabel(star);
         showBanner(placement ? "Unranked" : RankedStats.tierName(star));
-        showStake();
         var top = star >= port.runtime.As3.toInt(RatingInfo.STAR_RATING_DIAMOND);
         drawBar(placement ? 0 : (top ? SEGMENTS : RankedStats.notch(star)));
 
@@ -136,23 +145,32 @@ class RankedPanel {
             line.games >= 0 ? Std.string(line.games) : missing(),
             line.rank > 0 ? "#" + line.rank : missing()
         ];
+        var elo = line.elo > 0 ? Std.string(line.elo) : "- -";
 
         if (team) {
-            putLeft(nameText, line.name.toUpperCase(), 60, 132);
-            putLeft(tierText, tierStr, 60, 132);
-            put(eloText, line.elo > 0 ? Std.string(line.elo) : "- -", 236, 80);
-            put(statusText, line.status == "loading" ? "LOADING..." : (line.status == "failed" ? "UNAVAILABLE" : "TEAM ELO"), 236, 80);
-            put(progressText, progress(placement, top), 236, 80);
-            for (i in 0...cells.length) put(values[i], cells[i], teamColumn(i % 3), 48);
+            putLeft(nameText, line.name.toUpperCase(), TEAM_INFO_X, TEAM_RULE_X - TEAM_INFO_X - 10);
+            putLeft(tierText, tierStr, TEAM_INFO_X + 8, 120);
+            var chipW = tierText.width + 16;
+            var cg = tierChip.graphics;
+            cg.clear();
+            UiKit.well(cg, TEAM_INFO_X, 28, chipW, 15, 3.5, 0.85);
+            putLeft(eloText, elo, Math.round(TEAM_INFO_X + chipW + 8), 60);
+            var caption = line.status == "loading" ? "LOADING..." : (line.status == "failed" ? "UNAVAILABLE" : "2V2 ELO");
+            putLeft(statusText, caption, Math.round(eloText.x + eloText.width + 6), 70);
+            var stakeEnd = showStake(TEAM_INFO_X);
+            putLeft(progressText, progress(placement, top), stakeEnd, TEAM_RULE_X - stakeEnd - 8);
+            for (i in 0...cells.length) put(values[i], cells[i], teamColumn(i % 3), 42);
         } else {
-            put(nameText, line.name.toUpperCase(), WIDTH / 2, TEXT_W);
-            put(tierText, tierStr, WIDTH / 2, TEXT_W);
-            put(eloText, line.elo > 0 ? Std.string(line.elo) : "- -", WIDTH / 2, TEXT_W);
-            put(progressText, progress(placement, top), WIDTH / 2, TEXT_W);
-            for (i in 0...cells.length) put(values[i], cells[i], column(i % 3), CELL_W);
+            put(nameText, line.name.toUpperCase(), WIDTH / 2, WIDTH - 2 * PLATE_X - 22);
+            put(tierText, tierStr, WIDTH / 2, WIDTH - 24);
+            put(eloShadow, elo, WIDTH / 2, WIDTH - 24);
+            put(eloText, elo, WIDTH / 2, WIDTH - 24);
+            put(progressText, progress(placement, top), WIDTH / 2, WIDTH - 24);
+            showStake(0);
+            for (i in 0...cells.length) put(values[i], cells[i], column(i % 3), WELL_W / 3 - 6);
             showLegend();
             put(statusText, line.status == "loading" ? "LOADING STATS..." : (line.status == "failed" ? "STATS UNAVAILABLE" : ""),
-                WIDTH / 2, TEXT_W);
+                WIDTH / 2, WIDTH - 24);
         }
     }
 
@@ -163,22 +181,22 @@ class RankedPanel {
         legendIconHolder.visible = visible;
         if (!visible) return;
         showLegendIcon();
-        var left:Float = hasLegendIcon ? 50 : 16;
+        var left:Float = hasLegendIcon ? 52 : 18;
         var maxW:Float = WIDTH - left - 16;
         putLeft(legendNameText, line.legendName.toUpperCase(), left, maxW);
         putLeft(legendStatText, legendSummary(), left, maxW);
     }
 
     function legendSummary():String {
-        if (line.legendGames == 0) return "NOT PLAYED RANKED";
+        if (line.legendGames == 0) return "Not played in ranked";
         if (line.legendGames > 0) {
             var losses = line.legendLosses();
             var record = line.legendWins >= 0 && losses >= 0
                 ? line.legendWins + "W-" + losses + "L (" + Math.round(line.legendWins * 100.0 / line.legendGames) + "%)"
-                : line.legendGames + " GAMES";
-            return line.legendElo > 0 ? line.legendElo + " ELO  " + record : record;
+                : line.legendGames + " games";
+            return line.legendElo > 0 ? line.legendElo + " ELO · " + record : record;
         }
-        return line.status == "loading" ? "LOADING..." : "-";
+        return line.status == "loading" ? "Loading..." : "-";
     }
 
     function showLegendIcon():Void {
@@ -186,7 +204,7 @@ class RankedPanel {
         legendPortraitKey = line.legendPortrait;
         legendIconHolder.removeChildren();
         hasLegendIcon = false;
-        var icon = RankedStats.portrait(line.legendPortrait, line.legendPortraitFile);
+        var icon = LegendIcon.art(line.legendPortrait, line.legendPortraitFile);
         if (icon == null) return;
         var b = icon.getBounds(icon);
         if (b == null || b.width <= 0 || b.height <= 0) return;
@@ -214,22 +232,24 @@ class RankedPanel {
         return (next - line.elo) + " TO " + RankedStats.tierLabel(RankedStats.starFromElo(next));
     }
 
-    function showStake():Void {
+    /** Shows the ELO at stake; returns the x where the next item on the team row can start. */
+    function showStake(x:Float):Float {
         var known = line.canPredict();
         winText.visible = known;
         lossText.visible = known;
-        if (!known) return;
+        if (!known) return x;
         winText.text = "WIN +" + line.winDelta();
         lossText.text = "LOSS " + line.lossDelta();
+        var gap = team ? 8.0 : 12.0;
         if (team) {
-            winText.x = 60;
-            lossText.x = Math.round(60 + winText.width + 10);
-        } else {
-            var gap = 12.0;
-            var x = Math.round((WIDTH - (winText.width + gap + lossText.width)) / 2);
             winText.x = x;
             lossText.x = Math.round(x + winText.width + gap);
+            return Math.round(lossText.x + lossText.width + 10);
         }
+        var start = Math.round((WIDTH - (winText.width + gap + lossText.width)) / 2);
+        winText.x = start;
+        lossText.x = Math.round(start + winText.width + gap);
+        return x;
     }
 
     function showBanner(tier:String):Void {
@@ -245,7 +265,7 @@ class RankedPanel {
         var scale = Math.min(bw / data.width, bh / data.height);
         image.scaleX = scale;
         image.scaleY = scale;
-        image.x = team ? Math.round(8 + (bw - data.width * scale) / 2) : Math.round((WIDTH - data.width * scale) / 2);
+        image.x = team ? Math.round(12 + (bw - data.width * scale) / 2) : Math.round((WIDTH - data.width * scale) / 2);
         image.y = team ? Math.round(6 + (bh - data.height * scale) / 2) : Math.round(BANNER_Y + (BANNER_H - data.height * scale) / 2);
         bannerHolder.addChild(image);
     }
@@ -253,58 +273,49 @@ class RankedPanel {
     function drawBar(filled:Int):Void {
         var g = bar.graphics;
         g.clear();
-        var startX = team ? 60.0 : BAR_SIDE;
-        var totalW = team ? 124.0 : (WIDTH - BAR_SIDE * 2);
-        var barY = team ? 53.0 : BAR_Y;
-        var barH = team ? 5.0 : BAR_H;
-        var width = (totalW - BAR_GAP * (SEGMENTS - 1)) / SEGMENTS;
-        for (i in 0...SEGMENTS) {
-            g.beginFill(i < filled ? UiKit.TEAL : BAR_OFF, 1.0);
-            g.drawRect(startX + i * (width + BAR_GAP), barY, width, barH);
-            g.endFill();
-        }
+        if (team) return;
+        UiKit.segments(g, (WIDTH - BAR_W) / 2, BAR_Y, BAR_W, BAR_H, SEGMENTS, filled);
     }
 
     function drawFrame():Void {
         var g = box.graphics;
+        var accent = side == 0 ? UiKit.TEAM_RED : UiKit.TEAM_BLUE;
         if (team) {
-            g.lineStyle(1, EDGE, 1.0);
-            g.beginFill(BG, 0.95);
-            g.drawRoundRect(0, 0, TEAM_WIDTH, TEAM_HEIGHT, 12, 12);
+            UiKit.panel(g, 0, 0, TEAM_WIDTH, TEAM_HEIGHT, TEAM_CUT, 3.5);
+            g.beginFill(accent, 1.0);
+            g.moveTo(0, 0);
+            g.lineTo(6, 0);
+            g.lineTo(6, TEAM_HEIGHT - TEAM_CUT + 6);
+            g.lineTo(0, TEAM_HEIGHT - TEAM_CUT);
+            g.lineTo(0, 0);
             g.endFill();
-            g.lineStyle();
-            g.beginFill(RULE, 1.0);
-            g.drawRect(280, 10, 1, TEAM_HEIGHT - 20);
+            g.beginFill(UiKit.EDGE, 0.22);
+            g.drawRect(TEAM_RULE_X, 9, 1.5, TEAM_HEIGHT - 18);
             g.endFill();
             return;
         }
-        g.lineStyle(1, EDGE, 1.0);
-        g.beginFill(BG, 0.95);
-        g.drawRoundRect(0, 0, WIDTH, HEIGHT, RADIUS * 2, RADIUS * 2);
-        g.endFill();
-        g.lineStyle();
-        g.beginFill(HEADER_BG, 1.0);
-        g.drawRoundRectComplex(0.5, 0.5, WIDTH - 1, HEADER_H, RADIUS, RADIUS, 0, 0);
-        g.endFill();
-        g.beginFill(HEADER_RULE, 1.0);
-        g.drawRect(0.5, HEADER_H, WIDTH - 1, 1);
-        g.endFill();
-        g.beginFill(RULE, 1.0);
-        g.drawRect(16, 266, WIDTH - 32, 1);
-        g.drawRect(16, 342, WIDTH - 32, 1);
+        UiKit.panel(g, 0, 0, WIDTH, HEIGHT, CUT, 4);
+        UiKit.plate(g, PLATE_X, PLATE_Y, WIDTH - 2 * PLATE_X, PLATE_H, UiKit.WHITE, 1.0, 8.5, 3);
+        UiKit.well(g, WELL_X, WELL_Y, WELL_W, WELL_H, 8.5);
+        g.beginFill(UiKit.EDGE, 0.2);
+        g.drawRect(1, FOOTER_Y, WIDTH - 2, 1.5);
         g.endFill();
     }
 
-    function centered(y:Float, size:Float, color:Int):TextField {
-        return UiKit.text(box, "", WIDTH / 2, y, size, color, UiKit.BOLD, 0, true);
+    /** Empty text line whose box is vertically centred on `cy`. */
+    function field(size:Float, color:Int, font:String, cy:Float):TextField {
+        var t = UiKit.text(box, "Ag", 0, 0, size, color, font);
+        t.y = Math.round(cy - t.height / 2);
+        t.text = "";
+        return t;
     }
 
     static function column(i:Int):Float {
-        return WIDTH * (i * 2 + 1) / 6;
+        return WELL_X + WELL_W * (i * 2 + 1) / 6;
     }
 
     static function teamColumn(i:Int):Float {
-        return 286 + i * 50 + 25;
+        return TEAM_RULE_X + 6 + i * 50 + 25;
     }
 
     static function put(field:TextField, text:String, centerX:Float, maxWidth:Float):Void {

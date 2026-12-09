@@ -48,15 +48,17 @@ class ProfileAnalyzer {
         currentCore = core;
 
         var initial = new ProfileData(userId, currentName);
-        if (core != null && port.runtime.As3.toInt(core.mUncappedVelocityX) == userId) {
+        if (core != null && port.runtime.As3.toInt(core.mUncappedVelocityY) == userId) {
             ProfileStats.seedLocalPlayer(initial, core);
+            LocalLegends.apply(initial, core);
         }
         panel.open(initial, stage, close, refresh);
 
         ProfileStats.fetchProfile(userId, currentName, forceRefresh, function(updated:ProfileData):Void {
             if (ticket != generation || !panel.isOpen) return;
-            if (core != null && port.runtime.As3.toInt(core.mUncappedVelocityX) == userId) {
+            if (core != null && port.runtime.As3.toInt(core.mUncappedVelocityY) == userId) {
                 ProfileStats.seedLocalPlayer(updated, core);
+                LocalLegends.apply(updated, core);
             }
             panel.update(updated);
         });
@@ -125,7 +127,7 @@ class ProfileAnalyzer {
                 var lobby:HubScreenLobby = cast screen;
                 var user:SocialPerson = lobby.GetSelectedUser();
                 if (user == null) return null;
-                var uid = port.runtime.As3.toInt(user.mUncappedVelocityX);
+                var uid = port.runtime.As3.toInt(user.mUncappedVelocityY);
                 if (uid <= 0) return null;
                 return {userId: uid, name: extractCharName(user)};
             }
@@ -133,7 +135,7 @@ class ProfileAnalyzer {
                 var friends:HubScreenFriends = cast screen;
                 var fr:Friend = friends.mSelectedFriend;
                 if (fr == null) return null;
-                var uid = port.runtime.As3.toInt(fr.mUncappedVelocityX);
+                var uid = port.runtime.As3.toInt(fr.mUncappedVelocityY);
                 if (uid <= 0) return null;
                 var nm = fr.mCharName != null ? StringTools.trim(Std.string(fr.mCharName)) : "";
                 return {userId: uid, name: nm};
@@ -142,7 +144,7 @@ class ProfileAnalyzer {
                 var clan:HubScreenClan = cast screen;
                 var cm:ClanMemberData = clan.GetSelectedUser();
                 if (cm == null) return null;
-                var uid = port.runtime.As3.toInt(cm.mUncappedVelocityX);
+                var uid = port.runtime.As3.toInt(cm.mUncappedVelocityY);
                 if (uid <= 0) return null;
                 var nm = cm.mUserName != null ? StringTools.trim(Std.string(cm.mUserName)) : "";
                 return {userId: uid, name: nm};
@@ -153,7 +155,7 @@ class ProfileAnalyzer {
                 if (core == null || core.mCustomGameData == null) return null;
                 var player:CustomGamePlayer = core.mCustomGameData.GetPlayerAtPlayerIndex(party.mCursorLocation);
                 if (player == null || !port.runtime.As3.toBool(player.IsAHuman())) return null;
-                var uid = port.runtime.As3.toInt(player.mUncappedVelocityX);
+                var uid = port.runtime.As3.toInt(player.mUncappedVelocityY);
                 if (uid <= 0) return null;
                 return {userId: uid, name: extractCharName(player)};
             }
@@ -232,9 +234,9 @@ class ProfileAnalyzer {
                 panel.prevPage();
             case 5: // D-Pad Down
                 panel.nextPage();
-            case 6, 11, 17, 23: // A / Cross / Confirm
+            case 20: // X / Square: the footer's "X SORT" hint
                 panel.cycleSort();
-            case 20: // X / Square
+            case 6, 11, 17, 23: // A / Cross / Confirm
                 panel.toggleSortDir();
             case 21: // Y / Triangle
                 refresh();

@@ -1,7 +1,8 @@
 """Portable cross-platform toolchain bootstrapper for DopamineBH.
 
 Downloads and verifies Haxe 4.3.7, HashLink 1.15.0 source, Heaps 2.1.0, format, hlsdl/hldx,
-OpenFL/Lime (for Flash API metadata), Temurin JRE 21, and FFDec into `.tools/` (gitignored).
+OpenFL/Lime (for Flash API metadata), Temurin JRE 21, and FFDec into `.tools/` (gitignored),
+plus the Bespoke Sans font Studio uses for its titles and text.
 """
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ import platform
 import shutil
 import subprocess
 import tarfile
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -23,6 +25,13 @@ HAXE_VERSION = "4.3.7"
 HL_VERSION = "1.15"
 FFDEC_VERSION = "26.2.1"
 FORMAT_COMMIT = "775a06f0a7aa64cbd060b5c3ba62f65d7fed684a"
+
+# Bespoke Sans (Indian Type Foundry) is under the ITF Free Font License, which forbids
+# redistributing the files through a repository: every install fetches its own copy from
+# Fontshare. Studio reads these files at startup and falls back to its bundled Nunito.
+BESPOKE_URL = "https://api.fontshare.com/v2/fonts/download/bespoke-sans"
+BESPOKE_DIR = TOOLS / "fonts" / "bespoke-sans"
+BESPOKE_FILES = ("BespokeSans-Bold.otf", "BespokeSans-Extrabold.otf")
 
 
 def _download(url: str, dst: Path) -> Path:
@@ -149,6 +158,36 @@ def haxelib_dir(name: str) -> Path:
         "hlopenal": TOOLS / "hashlink-src" / "libs" / "openal",
     }
     return mapping[name]
+
+
+def ensure_ui_fonts() -> Path | None:
+    """Fetch Bespoke Sans Bold and Extrabold (plus the license) into `.tools/fonts/bespoke-sans`.
+
+    Never fatal: without network Studio keeps its fallback font. Returns the folder when both
+    weights are present.
+    """
+    if all((BESPOKE_DIR / name).is_file() for name in BESPOKE_FILES):
+        return BESPOKE_DIR
+    arc = DOWNLOADS / "bespoke-sans.zip"
+    try:
+        _download(BESPOKE_URL, arc)
+        with zipfile.ZipFile(arc) as zf:
+            for info in zf.infolist():
+                name = Path(info.filename).name
+                if info.is_dir() or name not in (*BESPOKE_FILES, "FFL.txt"):
+                    continue
+                BESPOKE_DIR.mkdir(parents=True, exist_ok=True)
+                (BESPOKE_DIR / name).write_bytes(zf.read(info))
+    except (OSError, zipfile.BadZipFile) as e:
+        arc.unlink(missing_ok=True)
+        print(f"Bespoke Sans not downloaded ({e}); Studio keeps its fallback font.", flush=True)
+        return None
+    if all((BESPOKE_DIR / name).is_file() for name in BESPOKE_FILES):
+        print(f"Studio font ready: {BESPOKE_DIR}", flush=True)
+        return BESPOKE_DIR
+    print("Bespoke Sans archive did not contain the expected weights; Studio keeps its fallback font.",
+          flush=True)
+    return None
 
 
 def ensure_toolchain() -> dict[str, Path]:
@@ -279,6 +318,8 @@ def doctor() -> dict[str, object]:
         "hldx": haxelib_dir("hldx").exists(),
         "clang": cc,
         "cargo": shutil.which("cargo"),
+        "studio_font": str(BESPOKE_DIR) if all((BESPOKE_DIR / n).is_file() for n in BESPOKE_FILES) else None,
+        "ui_assets": sorted(p.name for p in (ROOT / "ui-assets").glob("*.png")),
     }
 
 

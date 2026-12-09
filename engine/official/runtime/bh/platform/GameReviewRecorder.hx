@@ -416,7 +416,7 @@ class GameReviewRecorder {
 
     static function addRosterEntity(core:Dynamic, ent:Dynamic, entId:Int):Void {
         ensurePowerIndex();
-        var userId = port.runtime.As3.toInt(ent.mUncappedVelocityX);
+        var userId = port.runtime.As3.toInt(ent.mUncappedVelocityY);
         var team = port.runtime.As3.toInt(ent.mTeam);
         var isLocal = (ent == core.mClientEnt) || ((port.runtime.As3.toUInt(ent.mEntFlags) > 0) && core.mClientEnt != null && ent == core.mClientEnt);
         var name = extractCharName(ent);
@@ -676,12 +676,12 @@ class GameReviewRecorder {
                     var eid = port.runtime.As3.toInt(sc.mEntFlags);
                     var entry = rosterByEnt.get(eid);
                     if (entry == null) continue;
-                    var uid = port.runtime.As3.toInt(sc.mUncappedVelocityX);
+                    var uid = port.runtime.As3.toInt(sc.mUncappedVelocityY);
                     if (uid > 0 && entry.userId <= 0) entry.userId = uid;
                     var nm = extractCharName(sc);
                     if (nm != "") entry.name = nm;
-                    if (core != null && port.runtime.As3.toInt(core.mUncappedVelocityX) > 0
-                        && entry.userId == port.runtime.As3.toInt(core.mUncappedVelocityX)) {
+                    if (core != null && port.runtime.As3.toInt(core.mUncappedVelocityY) > 0
+                        && entry.userId == port.runtime.As3.toInt(core.mUncappedVelocityY)) {
                         entry.isLocal = true;
                     }
                 }

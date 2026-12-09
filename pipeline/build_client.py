@@ -28,7 +28,7 @@ if str(ROOT) not in sys.path:
 
 from pipeline import hashlink_patch, paths, platforms, symbol_bridge, toolchain
 
-REF_VERSION = "11.01.36"
+REF_VERSION = "11.02.96325"
 TOTAL_STEPS = 8
 
 

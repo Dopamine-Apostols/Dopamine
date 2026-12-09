@@ -109,7 +109,7 @@ class RankedStats {
         var path = BANNER_DIR + tier + ".png";
         var data:BitmapData = null;
         try {
-            var cached:Bitmap = GameUtil.method_792(path, true);
+            var cached:Bitmap = GameUtil.method_797(path, true);
             if (cached != null) data = cached.bitmapData;
         } catch (_:Dynamic) {}
         if (data == null) {
@@ -131,7 +131,7 @@ class RankedStats {
             var file = findIconFile(iconName);
             if (file != null && file != "") {
                 try {
-                    var cached:Bitmap = GameUtil.method_792(file, true);
+                    var cached:Bitmap = GameUtil.method_797(file, true);
                     if (cached != null) data = cached.bitmapData;
                 } catch (_:Dynamic) {}
                 if (data == null) {
@@ -143,7 +143,8 @@ class RankedStats {
                         try data = BitmapData.fromFile(haxe.io.Path.join([dir, file])) catch (_:Dynamic) {}
                     }
                 }
-                if (data != null) portraits.set(iconName, data);
+                // An empty bitmap means the game has not loaded the file yet: ask again next time.
+                if (data != null && data.width > 0 && data.height > 0) portraits.set(iconName, data);
             }
         }
         if (data != null && data.width > 0 && data.height > 0) {
@@ -195,7 +196,7 @@ class RankedStats {
         var info:Dynamic = null;
         try {
             if (PlaylistType.PLAYLIST_RANKED1V1 != null && line.userId > 0) {
-                info = core.method_8457(PlaylistType.PLAYLIST_RANKED1V1, line.userId);
+                info = core.method_8490(PlaylistType.PLAYLIST_RANKED1V1, line.userId);
             }
         } catch (_:Dynamic) {}
         if (info != null) {
@@ -235,7 +236,7 @@ class RankedStats {
         var info:Dynamic = null;
         try {
             if (line.userId > 0 && line.teammateId > 0) {
-                info = core.method_4607(line.userId, line.teammateId, 0);
+                info = core.method_4626(line.userId, line.teammateId, 0);
                 if (info == null && core.mBestThreeTeams != null) {
                     var best:Dynamic = core.mBestThreeTeams;
                     var count = port.runtime.As3.toInt(best.length);
@@ -287,7 +288,7 @@ class RankedStats {
                 var raw:Dynamic = Reflect.field(val, "mCharName");
                 if (raw == null) continue;
                 try {
-                    var formatted = StringTools.trim(Std.string(core.method_7543(val, false)));
+                    var formatted = StringTools.trim(Std.string(core.method_7571(val, false)));
                     if (formatted != "") return formatted;
                 } catch (_:Dynamic) {}
                 return StringTools.trim(Std.string(raw));

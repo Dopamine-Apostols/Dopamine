@@ -815,6 +815,7 @@ name = "dopamine-launcher-core"
 version = "0.8.1"
 dependencies = [
  "eframe",
+ "png",
  "serde",
  "serde_json",
 ]

@@ -38,6 +38,15 @@ python3 dopamine.py run
 python3 dopamine.py launcher
 ```
 
+### Studio fonts and background art
+
+- **Fonts.** Studio writes its titles in Bespoke Sans Extrabold and its text in Bespoke Sans Bold. The font's license (ITF Free Font License) does not allow shipping it in this repository, so `python3 dopamine.py setup` (and `launcher`) downloads it from [Fontshare](https://www.fontshare.com/fonts/bespoke-sans) into `.tools/fonts/bespoke-sans/`. Until then, Studio uses the bundled Nunito.
+- **Background art.** The arena backgrounds are press-kit art, which this repository does not ship. To use them, place them in the ignored `ui-assets/` folder at the root:
+  - `background.png`: without the shapes, used by Studio;
+  - `background-shapes.png`: with the shapes, used by the in-game Match Stats screen.
+
+  When a file is missing, that screen draws a gradient instead.
+
 ---
 
 ## Updating

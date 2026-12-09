@@ -1,40 +1,40 @@
 package bh.platform;
 
 import bh.platform.GameReviewData;
-import flash.display.DisplayObject;
+import flash.display.Bitmap;
 import flash.display.Sprite;
 import flash.display.Stage;
 import flash.events.MouseEvent;
 import flash.geom.ColorTransform;
-import flash.text.TextField;
 
 /**
- * Full-modal Match Stats overlay (Summary, Damage Graph, Attacks Breakdown).
- * Designed on a 1280x720 logical canvas uniformly scaled to the stage.
+ * Full-screen Match Stats overlay (Summary, Damage, Attacks), drawn with the UiKit theme (issue #22).
+ * Laid out on a 1280x720 logical canvas (the 1920x1080 mockup at 2/3) uniformly scaled to the stage.
  * Uses only stable/aliased identifiers.
  */
 class GameReviewPanel {
     static inline var PANEL_W:Float = 1280.0;
     static inline var PANEL_H:Float = 720.0;
 
-    static inline var BG:Int = 0x081523;
-    static inline var PANEL_BG:Int = 0x0B1B2B;
-    static inline var ROW_ODD:Int = 0x0F2235;
-    static inline var ROW_EVEN:Int = 0x0A1827;
-    static inline var CYAN:Int = 0x38F2D8;
-    static inline var MUTED:Int = 0x8FA4BD;
-    static inline var GRID_LINE:Int = 0x1A334B;
-    static inline var CELL_OFF:Int = 0x162536;
-    static inline var BTN_DARK:Int = 0x12263A;
-    static inline var EDGE:Int = 0x244667;
+    static inline var BOX_X:Float = 53.0;
+    static inline var BOX_Y:Float = 151.0;
+    static inline var BOX_W:Float = 1173.0;
+    static inline var BOX_H:Float = 504.0;
+    static inline var BOX_CUT:Float = 15.0;
+    static inline var COLUMN_W:Float = 576.0;
+    static inline var COLUMN_GAP:Float = 21.0;
 
-    static inline var CONTENT_X:Float = 24.0;
-    static inline var CONTENT_W:Float = 1232.0;
-    static inline var BOX_Y:Float = 104.0;
-    static inline var BOX_H:Float = 534.0;
+    static inline var HEADER_ROW_H:Float = 51.0;
+    static inline var ROW_H:Float = 22.5;
+    static inline var LEFT_COL_X:Float = 581.0;
+    static inline var RIGHT_COL_X:Float = 965.0;
+    static inline var COL_W:Float = 384.0;
 
-    static inline var ATK_ROW_H:Float = 42.0;
-    static inline var ATK_VISIBLE_ROWS:Int = 11;
+    static inline var ATK_LIST_Y:Float = 66.0;
+    static inline var ATK_ROW_H:Float = 57.0;
+    static inline var ATK_ROW_FILL:Float = 49.0;
+    static inline var ATK_VISIBLE_ROWS:Int = 7;
+    static inline var KO_CARDS:Int = 6;
 
     static final TABS:Array<String> = ["SUMMARY", "DAMAGE", "ATTACKS"];
 
@@ -44,6 +44,7 @@ class GameReviewPanel {
     var stage:Null<Stage> = null;
     var root:Null<Sprite> = null;
     var scrim:Null<Sprite> = null;
+    var backdrop:Null<Bitmap> = null;
     var modal:Null<Sprite> = null;
     var headerLayer:Null<Sprite> = null;
     var bodyLayer:Null<Sprite> = null;
@@ -107,9 +108,7 @@ class GameReviewPanel {
         var next = (idx % TABS.length + TABS.length) % TABS.length;
         if (next == activeTab) return;
         activeTab = next;
-        redrawHeader();
-        redrawBody();
-        redrawFooter();
+        redrawAll();
     }
 
     public function nextTab():Void setTab(activeTab + 1);
@@ -201,6 +200,28 @@ class GameReviewPanel {
         return match.players[idx];
     }
 
+    function playerByEnt(entId:Int):Null<GameReviewPlayer> {
+        if (match == null || entId <= 0) return null;
+        for (p in match.players) if (p.entId == entId) return p;
+        return null;
+    }
+
+    /** Curve and KO colour: red and blue in 1v1, two shades per team in 2v2, four colours in FFA. */
+    function playerColor(p:GameReviewPlayer):Int {
+        var ps = match.players;
+        var i = ps.indexOf(p);
+        if (ps.length <= 2) return i == 0 ? UiKit.TEAM_RED : UiKit.TEAM_BLUE;
+        if (match.isTeams && p.team != 0) {
+            var before = 0;
+            for (j in 0...i) if (ps[j].team == p.team) before++;
+            var firstTeam = ps[0].team == p.team;
+            if (firstTeam) return before == 0 ? UiKit.TEAM_RED : UiKit.ORANGE;
+            return before == 0 ? UiKit.TEAM_BLUE : UiKit.CYAN;
+        }
+        var ffa = [UiKit.TEAM_RED, UiKit.TEAM_BLUE, UiKit.YELLOW, UiKit.CYAN];
+        return i >= 0 ? ffa[i % ffa.length] : UiKit.WHITE;
+    }
+
     function maxScroll(total:Int):Int {
         var m = total - ATK_VISIBLE_ROWS;
         return m > 0 ? m : 0;
@@ -215,16 +236,17 @@ class GameReviewPanel {
     function ensureTree():Void {
         if (root == null) {
             root = new Sprite();
+            // Full-screen background; it swallows clicks so the screen below stays untouched.
             scrim = new Sprite();
-            scrim.addEventListener(MouseEvent.CLICK, function(_:Dynamic):Void {
-                triggerClose();
-            });
+            // Local arena art with the torn shards when ui-assets/ provides it.
+            var art = UiKit.backgroundArt(true);
+            if (art != null) {
+                backdrop = new Bitmap(art, null, true);
+                scrim.addChild(backdrop);
+            }
             root.addChild(scrim);
 
             modal = new Sprite();
-            modal.addEventListener(MouseEvent.CLICK, function(e:Dynamic):Void {
-                if (e != null && e.stopPropagation != null) e.stopPropagation();
-            });
             root.addChild(modal);
 
             headerLayer = new Sprite();
@@ -245,9 +267,15 @@ class GameReviewPanel {
         lastH = Std.int(sh);
 
         scrim.graphics.clear();
-        scrim.graphics.beginFill(0x030911, 0.86);
-        scrim.graphics.drawRect(0, 0, sw, sh);
-        scrim.graphics.endFill();
+        if (backdrop != null) {
+            // The filled rect keeps the scrim hit area under the art.
+            scrim.graphics.beginFill(UiKit.ARENA, 1.0);
+            scrim.graphics.drawRect(0, 0, sw, sh);
+            scrim.graphics.endFill();
+            UiKit.cover(backdrop, sw, sh);
+        } else {
+            UiKit.background(scrim.graphics, sw, sh, true);
+        }
 
         var scale = Math.min(sw / PANEL_W, sh / PANEL_H);
         if (scale <= 0) scale = 1.0;
@@ -255,11 +283,6 @@ class GameReviewPanel {
         modal.scaleY = scale;
         modal.x = Math.round((sw - PANEL_W * scale) * 0.5);
         modal.y = Math.round((sh - PANEL_H * scale) * 0.5);
-
-        modal.graphics.clear();
-        modal.graphics.beginFill(BG, 0.99);
-        modal.graphics.drawRect(0, 0, PANEL_W, PANEL_H);
-        modal.graphics.endFill();
     }
 
     function attachWheel():Void {
@@ -296,104 +319,151 @@ class GameReviewPanel {
         redrawFooter();
     }
 
+    // ------------------------------------------------------------------ HEADER
+
     function redrawHeader():Void {
-        if (headerLayer == null) return;
+        if (headerLayer == null || match == null) return;
         clearSprite(headerLayer);
 
-        // Title
-        UiKit.text(headerLayer, "MATCH STATS", CONTENT_X, 14, 30, UiKit.WHITE, UiKit.BOLD);
+        // Back button with a double chevron.
+        var back = new Sprite();
+        back.x = 40;
+        back.y = 27;
+        UiKit.plate(back.graphics, 0, 0, 53, 48, UiKit.WHITE, 1.0, 4, 3.5);
+        var bg = back.graphics;
+        bg.lineStyle(3, UiKit.INK, 1.0);
+        bg.moveTo(30, 13);
+        bg.lineTo(21, 24);
+        bg.lineTo(30, 35);
+        bg.moveTo(36, 18);
+        bg.lineTo(31, 24);
+        bg.lineTo(36, 30);
+        bg.lineStyle();
+        back.buttonMode = true;
+        back.useHandCursor = true;
+        back.addEventListener(MouseEvent.CLICK, function(_:Dynamic):Void triggerClose());
+        headerLayer.addChild(back);
 
-        // BACK button top-right
-        drawActionButton(headerLayer, "BACK", 1072, 16, 184, 36, UiKit.WHITE, UiKit.NAVY_TEXT, triggerClose);
+        // Title with the hard text shadow.
+        var shadow = UiKit.text(headerLayer, "MATCH STATS", 113, 0, 50, UiKit.SHADOW, UiKit.HEAVY);
+        shadow.alpha = 0.45;
+        shadow.y = Math.round(51 - shadow.height / 2 + 4);
+        var title = UiKit.text(headerLayer, "MATCH STATS", 113, 0, 50, UiKit.WHITE, UiKit.HEAVY);
+        title.y = Math.round(51 - title.height / 2);
 
-        // Tabs row
-        var tabW:Float = 152.0;
-        var tabH:Float = 32.0;
-        var tabY:Float = 58.0;
-        var tabGap:Float = 24.0;
+        // Tabs, then the tab key hint.
+        var tx:Float = 115.0;
         for (i in 0...TABS.length) {
-            var tx = CONTENT_X + i * (tabW + tabGap);
-            var active = (i == activeTab);
-            var btn = new Sprite();
-            btn.x = tx;
-            btn.y = tabY;
-            btn.buttonMode = true;
-            btn.useHandCursor = true;
-            drawSlantBox(btn, tabW, tabH, active ? CYAN : UiKit.WHITE, 6.0);
-            var tf = UiKit.text(btn, TABS[i], tabW * 0.5, 6, 14, UiKit.NAVY_TEXT, UiKit.BOLD, 0, true);
-            tf.x = Math.round((tabW - tf.width) * 0.5);
-            var tabIdx = i;
-            btn.addEventListener(MouseEvent.CLICK, function(_:Dynamic):Void {
-                setTab(tabIdx);
-            });
-            headerLayer.addChild(btn);
+            var w = UiKit.buttonWidth(TABS[i], 16, 27);
+            var idx = i;
+            UiKit.button(headerLayer, TABS[i], tx, 93, w, 35, UiKit.WHITE, 16, function():Void setTab(idx), i == activeTab);
+            tx += w + 15;
         }
+        UiKit.hints(headerLayer, [["[ ]", "TABS"]], tx + 7, 96, false, 29);
 
-        // Cyan divider line below tabs
-        var g = headerLayer.graphics;
-        g.clear();
-        g.beginFill(CYAN, 0.92);
-        g.drawRect(0, 95, PANEL_W, 2);
-        g.endFill();
+        drawModeChip(headerLayer, PANEL_W - 40, 32);
     }
+
+    /** "♥ STOCK | ⏱ 0:40" chip in the top-right corner. */
+    function drawModeChip(parent:Sprite, right:Float, y:Float):Void {
+        var h = 40.0;
+        var chip = new Sprite();
+        parent.addChild(chip);
+        var modeTf = UiKit.text(chip, match.mode.toUpperCase(), 0, 0, 15, UiKit.WHITE, UiKit.HEAVY);
+        var durTf = UiKit.text(chip, GameReviewData.formatDuration(match.durationMs), 0, 0, 15, UiKit.WHITE, UiKit.HEAVY);
+        var pad = 23.0;
+        var icon = 16.0;
+        var x = pad;
+        var g = chip.graphics;
+        var w = pad + icon + 7 + modeTf.width + 15 + 1.5 + 15 + icon + 7 + durTf.width + pad;
+        UiKit.plate(g, 0, 0, w, h, 0x061C46, 0.92, 8, 3.5);
+
+        // Heart
+        g.beginFill(UiKit.CYAN, 1.0);
+        g.drawCircle(x + 4.3, h / 2 - 2.5, 4.3);
+        g.drawCircle(x + 11.7, h / 2 - 2.5, 4.3);
+        g.endFill();
+        g.beginFill(UiKit.CYAN, 1.0);
+        g.moveTo(x + 0.2, h / 2 - 1.2);
+        g.lineTo(x + 15.8, h / 2 - 1.2);
+        g.lineTo(x + 8, h / 2 + 7);
+        g.lineTo(x + 0.2, h / 2 - 1.2);
+        g.endFill();
+        x += icon + 7;
+        modeTf.x = Math.round(x);
+        modeTf.y = Math.round((h - modeTf.height) / 2);
+        x += modeTf.width + 15;
+        g.beginFill(UiKit.EDGE, 0.3);
+        g.drawRect(x, h / 2 - 10, 1.5, 20);
+        g.endFill();
+        x += 1.5 + 15;
+
+        // Clock
+        g.lineStyle(1.8, UiKit.CYAN, 1.0);
+        g.drawCircle(x + 8, h / 2, 6.5);
+        g.moveTo(x + 8, h / 2 - 3.5);
+        g.lineTo(x + 8, h / 2);
+        g.lineTo(x + 10.5, h / 2 + 1.6);
+        g.lineStyle();
+        x += icon + 7;
+        durTf.x = Math.round(x);
+        durTf.y = Math.round((h - durTf.height) / 2);
+
+        chip.x = Math.round(right - w);
+        chip.y = y;
+    }
+
+    // ------------------------------------------------------------------ FOOTER
 
     function redrawFooter():Void {
         if (footerLayer == null || match == null) return;
         clearSprite(footerLayer);
 
-        // DONE button bottom-left
-        drawActionButton(footerLayer, "DONE", CONTENT_X, 668, 178, 36, UiKit.WHITE, UiKit.NAVY_TEXT, triggerClose);
+        UiKit.button(footerLayer, "DONE", BOX_X, 662, 140, 41, UiKit.WHITE, 19, triggerClose);
 
-        // Mode & Match Duration
-        var modeTf = UiKit.text(footerLayer, match.mode, 232, 676, 13, MUTED, UiKit.BOLD);
-        var durStr = GameReviewData.formatDuration(match.durationMs);
-        UiKit.text(footerLayer, durStr, 232 + modeTf.width + 10, 676, 13, CYAN, UiKit.BOLD);
-
-        // Right-aligned key legend
-        var legend = hasMultiPlayers()
-            ? "[ ] TABS    - = PLAYERS    UP/DN SCROLL    ESC BACK"
-            : "[ ] TABS    UP/DN SCROLL    ESC BACK";
-        var ltf = UiKit.text(footerLayer, legend, 0, 677, 12, MUTED, UiKit.MEDIUM);
-        ltf.x = PANEL_W - CONTENT_X - ltf.width;
+        var items:Array<Array<String>> = [["[ ]", "TABS"]];
+        if (hasMultiPlayers()) items.push(["- =", "PLAYERS"]);
+        if (activeTab == 2) items.push(["UPDOWN", "SCROLL"]);
+        items.push(["ESC", "BACK"]);
+        UiKit.hints(footerLayer, items, BOX_X + BOX_W, 668, true, 29);
     }
+
+    // ------------------------------------------------------------------ BODY
 
     function redrawBody():Void {
         if (bodyLayer == null || match == null) return;
         clearSprite(bodyLayer);
 
-        // Main box background
-        var box = new Sprite();
-        box.x = CONTENT_X;
-        box.y = BOX_Y;
-        box.graphics.beginFill(PANEL_BG, 0.96);
-        box.graphics.lineStyle(1, EDGE, 0.7);
-        box.graphics.drawRect(0, 0, CONTENT_W, BOX_H);
-        box.graphics.endFill();
-        bodyLayer.addChild(box);
-
-        switch (activeTab) {
-            case 0: drawSummaryTab(box);
-            case 1: drawDamageTab(box);
-            case 2: drawAttacksTab(box);
-            default: drawSummaryTab(box);
+        if (activeTab == 2) {
+            drawAttacksTab();
+            return;
         }
+        var box = new Sprite();
+        box.x = BOX_X;
+        box.y = BOX_Y;
+        UiKit.panel(box.graphics, 0, 0, BOX_W, BOX_H, BOX_CUT, 4);
+        bodyLayer.addChild(box);
+        if (activeTab == 1) drawDamageTab(box) else drawSummaryTab(box);
     }
 
     // ------------------------------------------------------------------ SUMMARY
+
+    function modeLabel():String {
+        var n = match.players.length;
+        var format = n == 2 ? "1V1" : (match.isTeams && n == 4 ? "2V2" : n + " PLAYERS");
+        return match.mode.toUpperCase() + " · " + format;
+    }
+
     function drawSummaryTab(box:Sprite):Void {
         var pL = playerAt(leftIdx);
         var pR = playerAt(rightIdx);
         if (pL == null) return;
         if (pR == null) pR = pL;
+        var two = match.players.length > 1;
 
-        var leftColX:Float = 468.0;
-        var rightColX:Float = 956.0;
-
-        // Player column headers
-        drawPlayerHeader(box, pL, leftColX, 10, true, hasMultiPlayers());
-        if (match.players.length > 1) {
-            drawPlayerHeader(box, pR, rightColX, 10, false, hasMultiPlayers());
-        }
+        UiKit.textAt(box, modeLabel(), 0, 7 + HEADER_ROW_H / 2, 10.5, UiKit.CAPTION, UiKit.STRONG).x = 32;
+        drawPlayerPlate(box, pL, LEFT_COL_X, 15, true);
+        if (two) drawPlayerPlate(box, pR, RIGHT_COL_X, 15, false);
 
         var rows:Array<{
             label:String,
@@ -509,141 +579,107 @@ class GameReviewPanel {
             }
         ];
 
-        var y:Float = 46.0;
-        var rowH:Float = 25.0;
+        var g = box.graphics;
+        var y:Float = 7 + HEADER_ROW_H;
         for (i in 0...rows.length) {
             var r = rows[i];
-            var bg = (i % 2 == 0) ? ROW_ODD : ROW_EVEN;
-            box.graphics.beginFill(bg, 0.95);
-            box.graphics.drawRect(8, y, CONTENT_W - 16, rowH);
-            box.graphics.endFill();
-
-            var valSizeL = r.valL.length > 20 ? 12.5 : 13.5;
-            var valSizeR = r.valR.length > 20 ? 12.5 : 13.5;
-            UiKit.text(box, r.label, 24, y + 3, 13, MUTED, UiKit.BOLD);
-            UiKit.text(box, r.valL, leftColX, y + 3, valSizeL, r.winL ? CYAN : UiKit.WHITE, UiKit.BOLD, 0, true);
-            if (match.players.length > 1) {
-                UiKit.text(box, r.valR, rightColX, y + 3, valSizeR, r.winR ? CYAN : UiKit.WHITE, UiKit.BOLD, 0, true);
+            if (i % 2 == 0) {
+                g.beginFill(UiKit.WHITE, 0.05);
+                g.drawRect(16, y, BOX_W - 32, ROW_H);
+                g.endFill();
             }
-            y += rowH;
+            var cy = y + ROW_H / 2;
+            UiKit.textAt(box, r.label, 0, cy, 12.5, UiKit.SOFT, UiKit.HEAVY).x = 32;
+            drawValue(box, r.valL, LEFT_COL_X, cy, r.winL);
+            if (two) drawValue(box, r.valR, RIGHT_COL_X, cy, r.winR);
+            y += ROW_H;
         }
 
-        // Dodge Directions 3x3 Heatmaps
+        // Dodge directions 3x3 heatmaps.
         var gridY = y + 6;
-        UiKit.text(box, "DODGE DIRECTIONS", 24, gridY + 34, 13, MUTED, UiKit.BOLD);
-        drawDodgeGrid(box, pL.dodgeGrid, pL.color, leftColX - 52, gridY);
-        if (match.players.length > 1) {
-            drawDodgeGrid(box, pR.dodgeGrid, pR.color, rightColX - 52, gridY);
-        }
+        UiKit.textAt(box, "DODGE DIRECTIONS", 0, gridY + 37, 12.5, UiKit.SOFT, UiKit.HEAVY).x = 32;
+        drawDodgeGrid(box, pL.dodgeGrid, UiKit.TEAM_RED, LEFT_COL_X, gridY);
+        if (two) drawDodgeGrid(box, pR.dodgeGrid, UiKit.TEAM_BLUE, RIGHT_COL_X, gridY);
+    }
+
+    function drawValue(box:Sprite, value:String, cx:Float, cy:Float, win:Bool):Void {
+        var t = UiKit.textAt(box, value, cx, cy, value.length > 22 ? 12.5 : 14, win ? UiKit.CYAN : UiKit.WHITE, UiKit.HEAVY, COL_W - 40);
+        if (win) UiKit.upMark(box.graphics, t.x - 9, cy, 9, UiKit.CYAN);
     }
 
     static function formatAps(p:GameReviewPlayer):String {
         return "Peak " + p.apsPeak
-            + " | Avg " + GameReviewData.formatDecimal(p.apsAvg, true)
-            + " | Med " + GameReviewData.formatDecimal(p.apsMedian, false)
-            + " | Low " + p.apsLowest;
+            + " · Avg " + GameReviewData.formatDecimal(p.apsAvg, true)
+            + " · Med " + GameReviewData.formatDecimal(p.apsMedian, false)
+            + " · Low " + p.apsLowest;
     }
 
-    function drawPlayerHeader(
-        parent:Sprite,
-        p:GameReviewPlayer,
-        centerX:Float,
-        y:Float,
-        isLeft:Bool,
-        showArrows:Bool
-    ):Void {
-        var iconSize:Float = 26.0;
-        var nameStr = p.name.toUpperCase();
-        var tmp = UiKit.text(parent, nameStr, 0, y + 3, 15, p.color, UiKit.BOLD);
-        UiKit.fit(tmp, 220);
-        var totalW = iconSize + 8 + tmp.width;
-        var startX = centerX - totalW * 0.5;
-
-        placePortrait(parent, p, startX, y, iconSize);
-        tmp.x = startX + iconSize + 8;
-
-        if (showArrows) {
-            drawMiniArrow(parent, "<", centerX - 154, y + 3, function() {
-                if (isLeft) cycleLeftPlayer(-1) else cycleRightPlayer(-1);
-            });
-            drawMiniArrow(parent, ">", centerX + 132, y + 3, function() {
-                if (isLeft) cycleLeftPlayer(1) else cycleRightPlayer(1);
-            });
-        }
+    /** Red (left) or blue (right) plate with the player's name, plus cycling arrows when there are more than two players. */
+    function drawPlayerPlate(parent:Sprite, p:GameReviewPlayer, centerX:Float, y:Float, isLeft:Bool):Void {
+        var multi = hasMultiPlayers();
+        var w = multi ? 290.0 : 347.0;
+        UiKit.namePlate(parent, p.name.toUpperCase(), centerX - w / 2, y, w, 35, isLeft ? UiKit.TEAM_RED : UiKit.TEAM_BLUE_PLATE, 17,
+            true, p.portrait, p.portraitFile);
+        if (!multi) return;
+        UiKit.button(parent, "<", centerX - w / 2 - 34, y + 6, 26, 24, UiKit.WHITE, 13, function():Void {
+            if (isLeft) cycleLeftPlayer(-1) else cycleRightPlayer(-1);
+        });
+        UiKit.button(parent, ">", centerX + w / 2 + 10, y + 6, 26, 24, UiKit.WHITE, 13, function():Void {
+            if (isLeft) cycleLeftPlayer(1) else cycleRightPlayer(1);
+        });
     }
 
-    function drawMiniArrow(parent:Sprite, label:String, x:Float, y:Float, onClick:Void->Void):Void {
-        var b = new Sprite();
-        b.x = x;
-        b.y = y;
-        b.buttonMode = true;
-        b.useHandCursor = true;
-        b.graphics.beginFill(BTN_DARK, 0.9);
-        b.graphics.lineStyle(1, EDGE, 0.8);
-        b.graphics.drawRoundRect(0, 0, 22, 22, 4, 4);
-        b.graphics.endFill();
-        var tf = UiKit.text(b, label, 11, 2, 13, UiKit.WHITE, UiKit.BOLD, 0, true);
-        tf.x = Math.round((22 - tf.width) * 0.5);
-        b.addEventListener(MouseEvent.CLICK, function(_:Dynamic):Void onClick());
-        parent.addChild(b);
-    }
-
-    function drawDodgeGrid(parent:Sprite, grid:Array<Int>, baseColor:Int, x:Float, y:Float):Void {
+    function drawDodgeGrid(parent:Sprite, grid:Array<Int>, color:Int, centerX:Float, y:Float):Void {
         var maxV = 1;
         for (v in grid) if (v > maxV) maxV = v;
-        var cellW:Float = 33.0;
-        var cellH:Float = 26.0;
+        var cell:Float = 23.0;
         var gap:Float = 3.0;
-
+        var x = centerX - (cell * 3 + gap * 2) / 2;
+        var g = parent.graphics;
         for (r in 0...3) {
             for (c in 0...3) {
                 var idx = r * 3 + c;
                 var val = idx < grid.length ? grid[idx] : 0;
-                var cx = x + c * (cellW + gap);
-                var cy = y + r * (cellH + gap);
-                var t = val > 0 ? (0.18 + 0.82 * (val / maxV)) : 0.0;
-                var col = val > 0 ? blendColor(CELL_OFF, baseColor, t) : CELL_OFF;
-
-                parent.graphics.beginFill(col, 0.98);
-                parent.graphics.drawRect(cx, cy, cellW, cellH);
-                parent.graphics.endFill();
-
-                var tf = UiKit.text(parent, "" + val, cx + cellW * 0.5, cy + 4, 12, val > 0 ? UiKit.WHITE : MUTED, UiKit.BOLD, 0, true);
-                tf.x = Math.round(cx + (cellW - tf.width) * 0.5);
+                var cx = x + c * (cell + gap);
+                var cy = y + r * (cell + gap);
+                var col = val > 0 ? blendColor(UiKit.CELL_OFF, color, 0.45 + 0.55 * (val / maxV)) : UiKit.CELL_OFF;
+                g.beginFill(col, 1.0);
+                g.drawRect(cx, cy, cell, cell);
+                g.endFill();
+                UiKit.textAt(parent, "" + val, cx + cell / 2, cy + cell / 2, 10, val > 0 ? UiKit.WHITE : UiKit.DIM, UiKit.HEAVY);
             }
         }
     }
 
     // ------------------------------------------------------------------ DAMAGE
+
     function drawDamageTab(box:Sprite):Void {
-        // Legend strip at top
-        var lx:Float = 24.0;
-        var ly:Float = 14.0;
+        // Player plates.
+        var px:Float = 28.0;
         for (p in match.players) {
-            box.graphics.beginFill(p.color, 1.0);
-            box.graphics.drawRect(lx, ly + 5, 14, 14);
-            box.graphics.endFill();
-            lx += 20;
-
-            placePortrait(box, p, lx, ly, 24);
-            lx += 30;
-
-            var nt = UiKit.text(box, p.name.toUpperCase(), lx, ly + 3, 14, UiKit.WHITE, UiKit.BOLD);
-            UiKit.fit(nt, 145);
-            lx += nt.width + 20;
-            if (lx > CONTENT_W - 140) break;
+            var name = p.name.toUpperCase();
+            var w = Math.min(260.0, UiKit.buttonWidth(name, 15, 20) + 30 + UiKit.avatarExtra(35));
+            if (px + w > BOX_W - 270) break;
+            UiKit.namePlate(box, name, px, 19, w, 35, playerColor(p), 15, true, p.portrait, p.portraitFile);
+            px += w + 15;
         }
 
-        var rLabel = UiKit.text(box, "DAMAGE", 0, 14, 13, MUTED, UiKit.BOLD);
-        rLabel.x = CONTENT_W - 24 - rLabel.width;
+        // "● STOCK LOST · DAMAGE" key, right-aligned.
+        var key = UiKit.textAt(box, "STOCK LOST · DAMAGE", 0, 36, 12, UiKit.CAPTION, UiKit.HEAVY);
+        key.x = Math.round(BOX_W - 28 - key.width);
+        var g = box.graphics;
+        g.lineStyle(2.5, UiKit.TEAM_RED, 1.0);
+        g.beginFill(UiKit.WHITE, 1.0);
+        g.drawCircle(key.x - 13, 36, 4.5);
+        g.endFill();
+        g.lineStyle();
 
-        // Plot bounds
-        var plotX:Float = 68.0;
-        var plotY:Float = 56.0;
-        var plotW:Float = CONTENT_W - 102.0;
-        var plotH:Float = BOX_H - 96.0;
+        // Plot bounds.
+        var plotX:Float = 80.0;
+        var plotY:Float = 80.0;
+        var plotW:Float = BOX_W - plotX - 36.0;
+        var plotH:Float = 228.0;
 
-        // Compute Y ceiling (nearest 50 >= 250)
         var maxDmg:Int = 250;
         for (p in match.players) {
             for (pt in p.damageCurve) {
@@ -654,179 +690,201 @@ class GameReviewPanel {
         if (yMax < 250) yMax = 250;
         var yStep = yMax > 450 ? 100 : 50;
 
-        var g = box.graphics;
-        // Horizontal grid & Y labels
         var yv = 0;
         while (yv <= yMax) {
             var py = plotY + plotH - (yv / yMax) * plotH;
-            g.lineStyle(1, GRID_LINE, yv == 0 ? 0.95 : 0.65);
+            g.lineStyle(1, UiKit.EDGE, yv == 0 ? 0.3 : 0.12);
             g.moveTo(plotX, py);
             g.lineTo(plotX + plotW, py);
-            var ytf = UiKit.text(box, "" + yv, 0, py - 8, 11, MUTED, UiKit.MEDIUM);
-            ytf.x = plotX - 10 - ytf.width;
+            var ytf = UiKit.textAt(box, "" + yv, 0, py, 10.5, UiKit.CAPTION, UiKit.HEAVY);
+            ytf.x = Math.round(plotX - 10 - ytf.width);
             yv += yStep;
         }
 
-        // Vertical grid & X labels
         var dur = match.durationMs > 0 ? match.durationMs : 60000;
-        var xStep = dur > 240000 ? 60000 : 30000;
+        var xStep = dur > 240000 ? 60000 : (dur > 60000 ? 30000 : 10000);
         var tv = 0;
         while (tv <= dur) {
-            var px = plotX + (tv / dur) * plotW;
-            g.lineStyle(1, GRID_LINE, tv == 0 ? 0.95 : 0.6);
-            g.moveTo(px, plotY);
-            g.lineTo(px, plotY + plotH);
-            var xtf = UiKit.text(box, GameReviewData.formatDuration(tv), px, plotY + plotH + 8, 11, MUTED, UiKit.MEDIUM, 0, true);
-            xtf.x = Math.round(px - xtf.width * 0.5);
+            var px2 = plotX + (tv / dur) * plotW;
+            g.lineStyle(1, UiKit.EDGE, tv == 0 ? 0.3 : 0.1);
+            g.moveTo(px2, plotY);
+            g.lineTo(px2, plotY + plotH);
+            UiKit.textAt(box, GameReviewData.formatDuration(tv), px2, plotY + plotH + 15, 10.5, UiKit.CAPTION, UiKit.HEAVY);
             tv += xStep;
         }
+        g.lineStyle();
 
-        // Plot each player's step curve + KO dots
+        // Step curves, then the KO markers on top.
         for (p in match.players) {
             if (p.damageCurve == null || p.damageCurve.length == 0) continue;
-            g.lineStyle(2.2, p.color, 0.95);
+            var color = playerColor(p);
+            g.lineStyle(3, color, 1.0);
             for (i in 0...p.damageCurve.length) {
                 var pt = p.damageCurve[i];
-                var px = plotX + Math.min(1.0, Math.max(0.0, pt.timeMs / dur)) * plotW;
-                var py = plotY + plotH - Math.min(1.0, Math.max(0.0, pt.damage / yMax)) * plotH;
-                if (i == 0) g.moveTo(px, py);
-                else g.lineTo(px, py);
+                var px3 = plotX + Math.min(1.0, Math.max(0.0, pt.timeMs / dur)) * plotW;
+                var py3 = plotY + plotH - Math.min(1.0, Math.max(0.0, pt.damage / yMax)) * plotH;
+                if (i == 0) g.moveTo(px3, py3) else g.lineTo(px3, py3);
             }
+            g.lineStyle();
+        }
+        for (p in match.players) {
+            var color = playerColor(p);
             for (pt in p.damageCurve) {
                 if (!pt.isKO) continue;
-                var px = plotX + Math.min(1.0, Math.max(0.0, pt.timeMs / dur)) * plotW;
-                var py = plotY + plotH - Math.min(1.0, Math.max(0.0, pt.damage / yMax)) * plotH;
-                g.lineStyle(2.0, UiKit.WHITE, 1.0);
-                g.beginFill(p.color, 1.0);
-                g.drawCircle(px, py, 4.5);
+                var px4 = plotX + Math.min(1.0, Math.max(0.0, pt.timeMs / dur)) * plotW;
+                var py4 = plotY + plotH - Math.min(1.0, Math.max(0.0, pt.damage / yMax)) * plotH;
+                g.lineStyle(2.5, color, 1.0);
+                g.beginFill(UiKit.WHITE, 1.0);
+                g.drawCircle(px4, py4, 5);
                 g.endFill();
+                g.lineStyle();
             }
         }
-        g.lineStyle();
+
+        drawKoCards(box, 340);
+    }
+
+    /** One card per stock lost, in match order: time, KO type and attack, who and how much damage. */
+    function drawKoCards(box:Sprite, top:Float):Void {
+        var events:Array<{p:GameReviewPlayer, pt:GameReviewDamagePoint}> = [];
+        for (p in match.players) {
+            for (pt in p.damageCurve) if (pt.isKO) events.push({p: p, pt: pt});
+        }
+        events.sort(function(a, b) return a.pt.timeMs - b.pt.timeMs);
+        if (events.length == 0) {
+            UiKit.textAt(box, "NO STOCKS LOST IN THIS MATCH", BOX_W / 2, top + 25, 13, UiKit.CAPTION, UiKit.HEAVY);
+            return;
+        }
+        var gap = 17.0;
+        var cardW = (BOX_W - 56 - gap * 2) / 3;
+        var cardH = 50.0;
+        var overflow = events.length > KO_CARDS;
+        var shown = overflow ? KO_CARDS - 1 : events.length;
+        var cards = overflow ? KO_CARDS : shown;
+        for (i in 0...cards) {
+            var x = 28 + (i % 3) * (cardW + gap);
+            var y = top + Std.int(i / 3) * (cardH + 10);
+            var card = new Sprite();
+            card.x = x;
+            card.y = y;
+            box.addChild(card);
+            UiKit.well(card.graphics, 0, 0, cardW, cardH, 8, 0.75);
+            if (i >= shown) {
+                UiKit.textAt(card, "+" + (events.length - shown) + " MORE KOS", cardW / 2, cardH / 2, 14, UiKit.CAPTION, UiKit.HEAVY);
+                continue;
+            }
+            var ev = events[i];
+            var victim = ev.p;
+            var killer = playerByEnt(ev.pt.killerEnt);
+            var self = ev.pt.killerEnt == 0;
+            var timeColor = killer != null && !self ? playerColor(killer) : playerColor(victim);
+            var timeTf = UiKit.textAt(card, GameReviewData.formatDuration(ev.pt.timeMs), 0, cardH / 2, 20, timeColor, UiKit.HEAVY);
+            timeTf.x = 16;
+            var textX = Math.round(16 + timeTf.width + 14);
+            var maxW = cardW - textX - 18;
+            var title = self ? "SELF-KO" : (ev.pt.attack != "" ? "KO · " + ev.pt.attack.toUpperCase() : "KO");
+            var sub = self || killer == null
+                ? victim.name + " · " + ev.pt.damage + " damage taken"
+                : killer.name + " on " + victim.name + " · " + ev.pt.damage + " damage";
+            UiKit.textAt(card, title, 0, cardH / 2 - 8, 13, UiKit.WHITE, UiKit.HEAVY, maxW).x = textX;
+            UiKit.textAt(card, sub, 0, cardH / 2 + 9, 10, UiKit.SOFT, UiKit.STRONG, maxW).x = textX;
+        }
     }
 
     // ------------------------------------------------------------------ ATTACKS
-    function drawAttacksTab(box:Sprite):Void {
-        var colW = (CONTENT_W - 24) * 0.5;
-        drawAttackColumn(box, playerAt(leftIdx), 8, 8, colW, BOX_H - 16, attackScrollLeft, true);
+
+    function drawAttacksTab():Void {
+        drawAttackColumn(playerAt(leftIdx), BOX_X, attackScrollLeft, true);
         if (match.players.length > 1) {
-            drawAttackColumn(box, playerAt(rightIdx), 16 + colW, 8, colW, BOX_H - 16, attackScrollRight, false);
+            drawAttackColumn(playerAt(rightIdx), BOX_X + COLUMN_W + COLUMN_GAP, attackScrollRight, false);
         }
     }
 
-    function drawAttackColumn(
-        parent:Sprite,
-        p:Null<GameReviewPlayer>,
-        x:Float,
-        y:Float,
-        w:Float,
-        h:Float,
-        scroll:Int,
-        isLeft:Bool
-    ):Void {
+    function drawAttackColumn(p:Null<GameReviewPlayer>, x:Float, scroll:Int, isLeft:Bool):Void {
         if (p == null) return;
+        var w = COLUMN_W;
         var col = new Sprite();
         col.x = x;
-        col.y = y;
-        col.graphics.beginFill(ROW_EVEN, 0.85);
-        col.graphics.lineStyle(1, GRID_LINE, 0.7);
-        col.graphics.drawRect(0, 0, w, h);
-        col.graphics.endFill();
-        parent.addChild(col);
+        col.y = BOX_Y;
+        UiKit.panel(col.graphics, 0, 0, w, BOX_H, BOX_CUT, 4);
+        bodyLayer.addChild(col);
 
-        // Header bar
-        placePortrait(col, p, 14, 10, 26);
-        var nm = UiKit.text(col, p.name.toUpperCase(), 48, 13, 15, p.color, UiKit.BOLD);
-        UiKit.fit(nm, w - 130);
-
+        // Header: name plate, cycling arrows, attack count.
+        var name = p.name.toUpperCase();
+        var plateW = Math.min(300.0, UiKit.buttonWidth(name, 17, 20) + 34 + UiKit.avatarExtra(35));
+        UiKit.namePlate(col, name, 20, 19, plateW, 35, isLeft ? UiKit.TEAM_RED : UiKit.TEAM_BLUE_PLATE, 17, true,
+            p.portrait, p.portraitFile);
         if (hasMultiPlayers()) {
-            drawMiniArrow(col, "<", w - 62, 12, function() {
+            UiKit.button(col, "<", 20 + plateW + 10, 25, 26, 24, UiKit.WHITE, 13, function():Void {
                 if (isLeft) cycleLeftPlayer(-1) else cycleRightPlayer(-1);
             });
-            drawMiniArrow(col, ">", w - 34, 12, function() {
+            UiKit.button(col, ">", 20 + plateW + 42, 25, 26, 24, UiKit.WHITE, 13, function():Void {
                 if (isLeft) cycleLeftPlayer(1) else cycleRightPlayer(1);
             });
         }
-
-        // Scrollable rows
-        var listY:Float = 46.0;
         var list = p.attacks;
-        if (list == null || list.length == 0) {
-            UiKit.text(col, "No attack data recorded.", 18, listY + 14, 13, MUTED, UiKit.MEDIUM);
+        var count = list != null ? list.length : 0;
+        var countTf = UiKit.textAt(col, count + (count == 1 ? " ATTACK USED" : " ATTACKS USED"), 0, 37, 11.5, UiKit.CAPTION, UiKit.HEAVY);
+        countTf.x = Math.round(w - 24 - countTf.width);
+
+        if (count == 0) {
+            UiKit.textAt(col, "No attack data recorded.", w / 2, ATK_LIST_Y + 40, 13, UiKit.CAPTION, UiKit.STRONG);
             return;
         }
 
-        var maxS = maxScroll(list.length);
+        var maxDmg = 1;
+        for (a in list) if (a.damage > maxDmg) maxDmg = a.damage;
+        var maxS = maxScroll(count);
         var s = clampInt(scroll, 0, maxS);
         var end = s + ATK_VISIBLE_ROWS;
-        if (end > list.length) end = list.length;
+        if (end > count) end = count;
 
-        // Left teal accent bar along visible list
-        col.graphics.beginFill(CYAN, 0.85);
-        col.graphics.drawRect(8, listY + 2, 3, Math.min(ATK_VISIBLE_ROWS, list.length) * ATK_ROW_H - 4);
-        col.graphics.endFill();
-
-        var ry = listY;
+        var g = col.graphics;
+        var rowW = w - 40;
+        var barW = 115.0;
+        var barX = 20 + rowW - 200;
+        var ry = ATK_LIST_Y;
         for (i in s...end) {
             var atk = list[i];
-            if (i % 2 == 0) {
-                col.graphics.beginFill(ROW_ODD, 0.45);
-                col.graphics.drawRect(14, ry, w - 32, ATK_ROW_H - 2);
-                col.graphics.endFill();
+            UiKit.well(g, 20, ry, rowW, ATK_ROW_FILL, 8, 0.75);
+            var cy = ry + ATK_ROW_FILL / 2;
+            placeWeaponIcon(col, atk.weaponKey, 34, cy - 17, 34);
+
+            var titleX = 82.0;
+            var title = UiKit.textAt(col, atk.name.toUpperCase(), 0, cy - 8, 14.5, UiKit.WHITE, UiKit.HEAVY, barX - titleX - (atk.kos > 0 ? 58 : 12));
+            title.x = titleX;
+            if (atk.kos > 0) {
+                UiKit.chip(col, atk.kos + " KO", title.x + title.width + 8, cy - 15, UiKit.PINK, 15, false, UiKit.WHITE);
             }
+            var hitLabel = atk.hits == 1 ? " hit" : " hits";
+            UiKit.textAt(col, atk.hits + hitLabel + " · used " + atk.uses + "x", 0, cy + 9, 10, UiKit.CAPTION, UiKit.STRONG,
+                barX - titleX - 12).x = titleX;
 
-            placeWeaponIcon(col, atk.weaponKey, 18, ry + 5, 28);
-            var title = UiKit.text(col, atk.name, 54, ry + 3, 14, UiKit.WHITE, UiKit.BOLD);
-            UiKit.fit(title, w - 76);
-
-            var hitLabel = atk.hits == 1 ? "hit" : "hits";
-            var sub = atk.damage + " damage, " + atk.hits + " " + hitLabel;
-            if (atk.kos > 0) sub += ", " + atk.kos + (atk.kos == 1 ? " KO" : " KOs");
-            sub += " (used " + atk.uses + "x)";
-            var subTf = UiKit.text(col, sub, 54, ry + 21, 11.5, MUTED, UiKit.MEDIUM);
-            UiKit.fit(subTf, w - 76);
+            UiKit.meter(g, barX, cy - 3, barW, 6, atk.damage / maxDmg);
+            var unit = UiKit.textAt(col, "DMG", 0, cy + 1, 8.5, UiKit.CAPTION, UiKit.HEAVY);
+            unit.x = Math.round(20 + rowW - 16 - unit.width);
+            var dmg = UiKit.textAt(col, "" + atk.damage, 0, cy, 17, atk.damage > 0 ? UiKit.CYAN : UiKit.WHITE, UiKit.HEAVY);
+            dmg.x = Math.round(unit.x - 4 - dmg.width);
 
             ry += ATK_ROW_H;
         }
 
-        // Scrollbar thumb when list overflows
-        if (list.length > ATK_VISIBLE_ROWS) {
-            var trackH = h - listY - 12;
-            var trackX = w - 12;
-            col.graphics.beginFill(GRID_LINE, 0.5);
-            col.graphics.drawRect(trackX, listY, 4, trackH);
-            col.graphics.endFill();
-
-            var thumbH = Math.max(24.0, trackH * (ATK_VISIBLE_ROWS / list.length));
-            var thumbY = listY + (maxS > 0 ? (trackH - thumbH) * (s / maxS) : 0.0);
-            col.graphics.beginFill(MUTED, 0.85);
-            col.graphics.drawRoundRect(trackX, thumbY, 4, thumbH, 2, 2);
-            col.graphics.endFill();
+        // Scrollbar when the list overflows.
+        if (count > ATK_VISIBLE_ROWS) {
+            var trackH = ATK_VISIBLE_ROWS * ATK_ROW_H - (ATK_ROW_H - ATK_ROW_FILL);
+            var trackX = w - 14;
+            g.beginFill(UiKit.WELL, 0.8);
+            g.drawRect(trackX, ATK_LIST_Y, 4, trackH);
+            g.endFill();
+            var thumbH = Math.max(24.0, trackH * (ATK_VISIBLE_ROWS / count));
+            var thumbY = ATK_LIST_Y + (maxS > 0 ? (trackH - thumbH) * (s / maxS) : 0.0);
+            g.beginFill(UiKit.CYAN, 0.9);
+            g.drawRect(trackX, thumbY, 4, thumbH);
+            g.endFill();
         }
     }
 
     // ------------------------------------------------------------------ HELPERS
-    function placePortrait(parent:Sprite, p:GameReviewPlayer, x:Float, y:Float, size:Float):Void {
-        if (p == null) return;
-        #if !eval
-        var icon:Null<DisplayObject> = RankedStats.portrait(p.portrait, p.portraitFile);
-        if (icon != null) {
-            var b = icon.getBounds(icon);
-            if (b != null && b.width > 0 && b.height > 0) {
-                var sc = Math.min(size / b.width, size / b.height);
-                icon.scaleX = sc;
-                icon.scaleY = sc;
-                icon.x = Math.round(x + (size - b.width * sc) * 0.5 - b.x * sc);
-                icon.y = Math.round(y + (size - b.height * sc) * 0.5 - b.y * sc);
-                parent.addChild(icon);
-                return;
-            }
-        }
-        #end
-        parent.graphics.beginFill(p.color, 0.9);
-        parent.graphics.drawRoundRect(x, y, size, size, 4, 4);
-        parent.graphics.endFill();
-    }
 
     function placeWeaponIcon(parent:Sprite, weaponKey:String, x:Float, y:Float, size:Float):Void {
         if (weaponKey == null || weaponKey == "" || weaponKey == "Unarmed") return;
@@ -841,49 +899,13 @@ class GameReviewPanel {
                 icon.x = Math.round(x + (size - b.width * sc) * 0.5 - b.x * sc);
                 icon.y = Math.round(y + (size - b.height * sc) * 0.5 - b.y * sc);
                 try {
-                    icon.transform.colorTransform = new ColorTransform(0.32, 0.95, 0.88, 1.0);
+                    icon.transform.colorTransform = new ColorTransform(0.25, 0.94, 0.81, 1.0);
                 } catch (_:Dynamic) {}
                 parent.addChild(icon);
                 return;
             }
         }
         #end
-    }
-
-    static function drawActionButton(
-        parent:Sprite,
-        label:String,
-        x:Float,
-        y:Float,
-        w:Float,
-        h:Float,
-        fill:Int,
-        textColor:Int,
-        onClick:Void->Void
-    ):Sprite {
-        var btn = new Sprite();
-        btn.x = x;
-        btn.y = y;
-        btn.buttonMode = true;
-        btn.useHandCursor = true;
-        drawSlantBox(btn, w, h, fill, 7.0);
-        var tf = UiKit.text(btn, label, w * 0.5, (h - 20) * 0.5, 15, textColor, UiKit.BOLD, 0, true);
-        tf.x = Math.round((w - tf.width) * 0.5);
-        btn.addEventListener(MouseEvent.CLICK, function(_:Dynamic):Void onClick());
-        parent.addChild(btn);
-        return btn;
-    }
-
-    static function drawSlantBox(s:Sprite, w:Float, h:Float, fill:Int, slant:Float):Void {
-        var g = s.graphics;
-        g.clear();
-        g.beginFill(fill, 0.98);
-        g.moveTo(0, 0);
-        g.lineTo(w, 0);
-        g.lineTo(w - slant, h);
-        g.lineTo(0, h);
-        g.lineTo(0, 0);
-        g.endFill();
     }
 
     static function blendColor(c0:Int, c1:Int, t:Float):Int {
