@@ -68,7 +68,7 @@ class PadDisplay {
         var ci:Dynamic = InputDisplay.controllerInput(state);
         var type:Dynamic = null;
         try {
-            type = ci != null ? ci.method_7928() : null;
+            type = ci != null ? ci.method_7958() : null;
             padKind = kindOf(type);
             invertY = type != null && port.runtime.As3.toBool(type.mbInvertYAxis);
             if (type != null && type.buttons != null) {
@@ -128,7 +128,7 @@ class PadDisplay {
     static function kindOf(type:Dynamic):String {
         if (type == null) return "xbox";
         var name = Std.string(type.mDisplayName).toLowerCase();
-        var style = type.var_15544 != null ? Std.string(type.var_15544) : "";
+        var style = type.var_15628 != null ? Std.string(type.var_15628) : "";
         if (name.indexOf("ps5") >= 0 || name.indexOf("dualsense") >= 0) return "dualsense";
         if (StringTools.startsWith(style, "PS")) return "dualshock";
         if (style == "SwitchPro") return "switch";

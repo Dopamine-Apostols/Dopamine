@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "run_id": "official_flags_input_keyboard_r1",
+  "timestamp": "2026-12-09T20:43:56Z",
+  "client": "official_flags",
+  "client_label": "Official macOS (-setfps 240 -triplebuffer -noeac, Rosetta 2)",
+  "launch_flags": [],
+  "scene": "input_keyboard",
+  "run_index": 1,
+  "host": {
+    "os": "Darwin",
+    "kernel": "27.0.0",
+    "arch": "arm64",
+    "cpu_count": 10,
+    "compositor": "Quartz",
+    "session_type": "aqua",
+    "os_pretty": "macOS 27.0.1 (26A434)",
+    "cpu_model": "Apple M1 Max",
+    "gpu": "Apple M1 Max",
+    "monitor": {
+      "name": "CGDisplay-1",
+      "width": 3456,
+      "height": 2234,
+      "refresh_hz": 120.0,
+      "scale": 2.0
+    }
+  },
+  "config": {
+    "fps_cap": 240,
+    "vsync": false,
+    "capture_monitor": "CGDisplay-1",
+    "capture_fps": 107.38,
+    "trials": 40
+  },
+  "metrics": {
+    "total_trials": 40,
+    "valid_trials": 39,
+    "dropped_trials": 1,
+    "mean_ms": 49.213,
+    "median_ms": 44.359,
+    "p95_ms": 110.497,
+    "p99_ms": 183.27,
+    "min_ms": 32.201,
+    "max_ms": 183.27,
+    "stddev_ms": 24.932,
+    "capture_fps": 107.38,
+    "monitor_hz": 120,
+    "capture_backend": "screencapturekit_scstream",
+    "captured_frames": 8973,
+    "device_type": "cgevent",
+    "input_action": "KEY_J",
+    "roi": {
+      "mode": "auto_grid",
+      "grid": "16x9",
+      "capture_box": {
+        "left": 0,
+        "top": 0,
+        "width": 3456,
+        "height": 2234
+      },
+      "selected_tile": [
+        3,
+        4
+      ]
+    }
+  },
+  "raw_files": {
+    "trials_csv": "official_flags_input_keyboard_r1.csv"
+  }
+}

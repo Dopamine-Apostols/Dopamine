@@ -118,12 +118,14 @@ python benchmarks/bench_suite.py net-loopback --duration 20 --out-dir benchmarks
 
 ## 4. Cross-OS Tool Matrix
 
-| Metric | Linux (Implemented) | Windows (Implemented) | macOS (Future) |
+| Metric | Linux (Implemented) | Windows (Implemented) | macOS (Implemented) |
 | --- | --- | --- | --- |
-| Frame Time / FPS | `MangoHud` (`log_interval=0`) | `PresentMonAPI2Loader.dll` / `PresentMonSharedService` (`MsBetweenPresents`) | `MTL_HUD_ENABLED=1` / Instruments Metal System Trace |
-| Input Latency | `evdev` (`UInput`) + `gpu-screen-recorder` KMS | `SendInput` / `ViGEmBus` (`vgamepad`) + `mss` BitBlt (`QueryPerformanceCounter`, `--roi auto_probe`) | `CGEvent` / IOHID + `screencapture` / external camera |
-| Network Impairment | `tc qdisc ... netem` + `tcpdump` / `_UdpImpairmentProxy` | `_UdpImpairmentProxy` (userspace UDP relay) | `dnctl` + `pfctl` + `tcpdump` |
-| Process RSS / CPU | `/proc/<pid>` tree sampler | `psutil` / Win32 Toolhelp32 process tree sampler | `proc_pid_rusage` / `ps` |
+| Frame Time / FPS | `MangoHud` (`log_interval=0`) | `PresentMonAPI2Loader.dll` / `PresentMonSharedService` (`MsBetweenPresents`) | `xcrun xctrace` (`Metal System Trace` / `display-surface-queue`) + `BenchDriver` |
+| Input Latency | `evdev` (`UInput`) + `gpu-screen-recorder` KMS | `SendInput` / `ViGEmBus` (`vgamepad`) + `mss` BitBlt (`QueryPerformanceCounter`, `--roi auto_probe`) | `CGEventPost` / `IOHIDManager` + `ScreenCaptureKit` (`sc_capture.m`, `CLOCK_UPTIME_RAW`) |
+| Network Impairment | `tc qdisc ... netem` + `tcpdump` / `_UdpImpairmentProxy` | `_UdpImpairmentProxy` (userspace UDP relay) | `_UdpImpairmentProxy` (userspace UDP relay; `dnctl`/`pfctl` requires `sudo`) |
+| Process RSS / CPU | `/proc/<pid>` tree sampler | `psutil` / Win32 Toolhelp32 process tree sampler | `libproc` (`proc_listpids`, `proc_pid_rusage`) tree sampler |
+
+*(macOS note: `CGEventPost` requires **Accessibility** permission and `ScreenCaptureKit` requires **Screen Recording** permission for the terminal/host app.)*
 
 ---
 

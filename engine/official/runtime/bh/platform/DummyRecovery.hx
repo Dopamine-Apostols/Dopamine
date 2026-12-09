@@ -103,7 +103,7 @@ class DummyRecovery {
                 knockedOut = true;
             }
             if (waiting && episode == LATE && dummy != null && brain.mCurrState != null) {
-                var target:Dynamic = brain.mCurrState.var_13012;
+                var target:Dynamic = brain.mCurrState.var_13080;
                 if (target != null && port.runtime.As3.toFloat(dummy.get_mPhysPosY()) > port.runtime.As3.toFloat(target.startY) + LATE_DROP) {
                     waiting = false;
                     setUp();
@@ -115,7 +115,7 @@ class DummyRecovery {
     static function start(core:Dynamic, b:Dynamic):Void {
         brain = b;
         level = port.runtime.As3.toUInt(b.mDifficulty);
-        kinds = port.runtime.As3.toUInt(b.var_13275);
+        kinds = port.runtime.As3.toUInt(b.var_13345);
         startedAt = port.runtime.As3.toUInt(core.mServerTimeLastTick);
         episode = mode == RANDOM
             ? (OnlineTraining.active ? cast (FULL + OnlineTraining.detRand(startedAt, 0xAE, 3)) : FULL + Std.int(Math.random() * 3))
@@ -128,13 +128,13 @@ class DummyRecovery {
 
     static function setUp():Void {
         brain.mDifficulty = CHOSEN;
-        brain.var_13275 = kinds | JUMPS;
+        brain.var_13345 = kinds | JUMPS;
     }
 
     static function end(core:Dynamic):Void {
         if (port.runtime.As3.toUInt(brain.mDifficulty) == CHOSEN) {
             brain.mDifficulty = level;
-            brain.var_13275 = kinds;
+            brain.var_13345 = kinds;
         }
         var dummy:Dynamic = OnlineTraining.findDummy(core);
         var nowTick:UInt = core != null ? port.runtime.As3.toUInt(core.mServerTimeLastTick) : startedAt;
@@ -154,7 +154,7 @@ class DummyRecovery {
         if (RemoteInput.bitsAt(state, time) != 0) {
             RemoteInput.feed(state, time, 0);
         }
-        state.var_14079 = port.runtime.As3.toUInt(0);
+        state.var_14156 = port.runtime.As3.toUInt(0);
         Hooks.inputSampled.fire3(state, time, port.runtime.As3.toUInt(0));
         return true;
     }

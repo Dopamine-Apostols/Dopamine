@@ -28,7 +28,7 @@ if str(ROOT) not in sys.path:
 
 from pipeline import hashlink_patch, paths, platforms, symbol_bridge, toolchain
 
-REF_VERSION = "11.01.36"
+REF_VERSION = "11.02.96325"
 TOTAL_STEPS = 8
 
 
@@ -222,7 +222,14 @@ def decompile_and_bridge(work: Path, ver: str, log: Path) -> dict[str, str]:
     local_vnames_path = work / "build" / "version-names" / f"10.11_to_{ver}.json"
     local_recovered_path = work / "build" / f"recovered-{ver}.json"
 
-    if ver == REF_VERSION:
+    def _input_sha(p: Path) -> str:
+        try:
+            return str(json.loads(p.read_text(encoding="utf-8")).get("input_sha256", ""))
+        except Exception:
+            return ""
+
+    ref_sha = _input_sha(ref_sym)
+    if ver == REF_VERSION and ref_sha and _input_sha(local_sym) == ref_sha:
         shutil.copy2(ref_recovered, local_recovered_path)
     else:
         # Join through original obfuscated identifiers

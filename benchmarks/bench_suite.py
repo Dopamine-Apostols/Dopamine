@@ -157,6 +157,56 @@ def collect_host_info() -> dict[str, Any]:
             pass
         return info
 
+    if sys.platform == "darwin":
+        import ctypes
+
+        info["compositor"] = "Quartz"
+        info["session_type"] = "aqua"
+        try:
+            ver = subprocess.check_output(["sw_vers", "-productVersion"], text=True, stderr=subprocess.DEVNULL).strip()
+            bld = subprocess.check_output(["sw_vers", "-buildVersion"], text=True, stderr=subprocess.DEVNULL).strip()
+            info["os_pretty"] = f"macOS {ver} ({bld})"
+        except Exception:
+            info["os_pretty"] = f"macOS {platform.release()}"
+        try:
+            cpu = subprocess.check_output(["sysctl", "-n", "machdep.cpu.brand_string"], text=True, stderr=subprocess.DEVNULL).strip()
+            if cpu:
+                info["cpu_model"] = cpu
+                info["gpu"] = cpu
+        except Exception:
+            pass
+        try:
+            cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+            cg.CGMainDisplayID.restype = ctypes.c_uint32
+            cg.CGDisplayCopyDisplayMode.argtypes = [ctypes.c_uint32]
+            cg.CGDisplayCopyDisplayMode.restype = ctypes.c_void_p
+            cg.CGDisplayModeGetPixelWidth.argtypes = [ctypes.c_void_p]
+            cg.CGDisplayModeGetPixelWidth.restype = ctypes.c_size_t
+            cg.CGDisplayModeGetPixelHeight.argtypes = [ctypes.c_void_p]
+            cg.CGDisplayModeGetPixelHeight.restype = ctypes.c_size_t
+            cg.CGDisplayModeGetRefreshRate.argtypes = [ctypes.c_void_p]
+            cg.CGDisplayModeGetRefreshRate.restype = ctypes.c_double
+            cg.CGDisplayPixelsWide.argtypes = [ctypes.c_uint32]
+            cg.CGDisplayPixelsWide.restype = ctypes.c_size_t
+            did = cg.CGMainDisplayID()
+            mode = cg.CGDisplayCopyDisplayMode(did)
+            if mode:
+                pw = int(cg.CGDisplayModeGetPixelWidth(mode))
+                ph = int(cg.CGDisplayModeGetPixelHeight(mode))
+                hz = float(cg.CGDisplayModeGetRefreshRate(mode))
+                lw = int(cg.CGDisplayPixelsWide(did))
+                scale = round(pw / lw, 2) if lw > 0 else 1.0
+                info["monitor"] = {
+                    "name": f"CGDisplay-{did}",
+                    "width": pw,
+                    "height": ph,
+                    "refresh_hz": round(hz, 2),
+                    "scale": scale,
+                }
+        except Exception:
+            pass
+        return info
+
     os_rel = Path("/etc/os-release")
     if os_rel.is_file():
         for line in os_rel.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -219,7 +269,7 @@ class ProcessTreeSampler:
         self.cpu_samples_pct: list[float] = []
 
     def start(self) -> None:
-        if sys.platform != "win32" and not Path("/proc").is_dir():
+        if sys.platform not in ("win32", "darwin") and not Path("/proc").is_dir():
             return
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
@@ -439,10 +489,131 @@ class ProcessTreeSampler:
         self._prev_cpu_s = cur_cpu_s
         self._prev_wall = now
 
+    def _sample_once_darwin(self) -> None:
+        import ctypes
+
+        libproc = getattr(self, "_darwin_libproc", None)
+        if libproc is None:
+            libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
+            libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+
+            class _MachTimebase(ctypes.Structure):
+                _fields_ = [("numer", ctypes.c_uint32), ("denom", ctypes.c_uint32)]
+
+            tb = _MachTimebase()
+            libc.mach_timebase_info(ctypes.byref(tb))
+            self._darwin_ns_per_tick = (tb.numer / tb.denom) if tb.denom else 1.0
+            self._darwin_libproc = libproc
+
+        class _ProcBsdShortInfo(ctypes.Structure):
+            _fields_ = [
+                ("pbsi_pid", ctypes.c_uint32),
+                ("pbsi_ppid", ctypes.c_uint32),
+                ("pbsi_pgid", ctypes.c_uint32),
+                ("pbsi_status", ctypes.c_uint32),
+                ("pbsi_comm", ctypes.c_char * 16),
+                ("pbsi_flags", ctypes.c_uint32),
+                ("pbsi_uid", ctypes.c_uint32),
+                ("pbsi_gid", ctypes.c_uint32),
+                ("pbsi_ruid", ctypes.c_uint32),
+                ("pbsi_rgid", ctypes.c_uint32),
+                ("pbsi_svuid", ctypes.c_uint32),
+                ("pbsi_svgid", ctypes.c_uint32),
+                ("pbsi_rfu", ctypes.c_uint32),
+            ]
+
+        class _RUsageInfoV2(ctypes.Structure):
+            _fields_ = [
+                ("ri_uuid", ctypes.c_uint8 * 16),
+                ("ri_user_time", ctypes.c_uint64),
+                ("ri_system_time", ctypes.c_uint64),
+                ("ri_pkg_idle_wkups", ctypes.c_uint64),
+                ("ri_interrupt_wkups", ctypes.c_uint64),
+                ("ri_pageins", ctypes.c_uint64),
+                ("ri_wired_size", ctypes.c_uint64),
+                ("ri_resident_size", ctypes.c_uint64),
+                ("ri_phys_footprint", ctypes.c_uint64),
+                ("ri_proc_start_abstime", ctypes.c_uint64),
+                ("ri_proc_exit_abstime", ctypes.c_uint64),
+                ("ri_child_user_time", ctypes.c_uint64),
+                ("ri_child_system_time", ctypes.c_uint64),
+                ("ri_child_pkg_idle_wkups", ctypes.c_uint64),
+                ("ri_child_interrupt_wkups", ctypes.c_uint64),
+                ("ri_child_pageins", ctypes.c_uint64),
+                ("ri_child_elapsed_abstime", ctypes.c_uint64),
+                ("ri_diskio_bytesread", ctypes.c_uint64),
+                ("ri_diskio_byteswritten", ctypes.c_uint64),
+            ]
+
+        buf = (ctypes.c_int * 4096)()
+        nbytes = libproc.proc_listpids(1, 0, buf, ctypes.sizeof(buf))
+        if nbytes <= 0:
+            return
+        own_pid = os.getpid()
+        count = nbytes // ctypes.sizeof(ctypes.c_int)
+        children: dict[int, list[int]] = {}
+        matched: set[int] = set()
+        all_pids: set[int] = set()
+        path_buf = ctypes.create_string_buffer(4096)
+        bsd = _ProcBsdShortInfo()
+        for i in range(count):
+            pid = int(buf[i])
+            if pid <= 0 or pid == own_pid:
+                continue
+            if libproc.proc_pidinfo(pid, 13, 0, ctypes.byref(bsd), ctypes.sizeof(bsd)) <= 0:
+                continue
+            all_pids.add(pid)
+            children.setdefault(int(bsd.pbsi_ppid), []).append(pid)
+            if self.match_names:
+                comm = bytes(bsd.pbsi_comm).split(b"\x00", 1)[0].decode("utf-8", errors="replace").lower()
+                plen = libproc.proc_pidpath(pid, path_buf, ctypes.sizeof(path_buf))
+                ppath = path_buf.value.decode("utf-8", errors="replace").lower() if plen > 0 else ""
+                if any(m in comm or m in ppath for m in self.match_names):
+                    matched.add(pid)
+
+        target_pids: set[int] = set(matched)
+        if self.root_pid is not None and self.root_pid in all_pids:
+            stack = [self.root_pid]
+            while stack:
+                cur = stack.pop()
+                if cur in target_pids:
+                    continue
+                target_pids.add(cur)
+                stack.extend(children.get(cur, ()))
+        if not target_pids:
+            return
+
+        now = time.monotonic()
+        total_rss_bytes = 0
+        cur_cpu_s: dict[int, float] = {}
+        ns_per_tick = float(getattr(self, "_darwin_ns_per_tick", 1.0))
+        ri = _RUsageInfoV2()
+        for pid in target_pids:
+            if libproc.proc_pid_rusage(pid, 2, ctypes.byref(ri)) == 0:
+                total_rss_bytes += int(ri.ri_resident_size)
+                cur_cpu_s[pid] = float(ri.ri_user_time + ri.ri_system_time) * ns_per_tick * 1e-9
+
+        if total_rss_bytes > 0:
+            self.rss_samples_mb.append(total_rss_bytes / (1024.0 * 1024.0))
+        if self._prev_wall is not None:
+            dt = now - self._prev_wall
+            if dt > 0.05:
+                d_cpu = 0.0
+                for pid, cpu_s in cur_cpu_s.items():
+                    prev = self._prev_cpu_s.get(pid)
+                    if prev is not None and cpu_s >= prev:
+                        d_cpu += cpu_s - prev
+                pct = 100.0 * d_cpu / (dt * self._cpu_count)
+                self.cpu_samples_pct.append(min(100.0, max(0.0, pct)))
+        self._prev_cpu_s = cur_cpu_s
+        self._prev_wall = now
+
     def _run(self) -> None:
         while not self._stop_ev.is_set():
             if sys.platform == "win32":
                 self._sample_once_win32()
+            elif sys.platform == "darwin":
+                self._sample_once_darwin()
             else:
                 self._sample_once()
             self._stop_ev.wait(self.interval_s)
@@ -1180,6 +1351,160 @@ def _run_official_windows(
     return 0
 
 
+def _run_official_macos(
+    args: argparse.Namespace,
+    info: Any,
+    launch_flags: list[str],
+    client_key: str,
+    client_label: str,
+    out_dir: Path,
+    raw_dir: Path,
+    host: dict[str, Any],
+) -> int:
+    if info is None:
+        raise FileNotFoundError("No macOS Brawlhalla.app installation found. Pass --game <path>.")
+    exe = info.root_dir / "Brawlhalla.app" / "Contents" / "MacOS" / "Brawlhalla"
+    if not exe.is_file():
+        exe = info.root_dir / "MacOS" / "Brawlhalla"
+    if not exe.is_file():
+        exe = info.root_dir.parent / "MacOS" / "Brawlhalla"
+    if not exe.is_file():
+        raise FileNotFoundError(f"Could not locate Official Brawlhalla binary near {info.root_dir}")
+
+    client_arch = "unknown"
+    try:
+        file_out = subprocess.check_output(["file", str(exe)], text=True, stderr=subprocess.DEVNULL)
+        if "arm64" in file_out and "x86_64" not in file_out:
+            client_arch = "arm64"
+        elif "x86_64" in file_out:
+            client_arch = "x86_64"
+    except Exception:
+        pass
+    rosetta = client_arch == "x86_64" and platform.machine() == "arm64"
+
+    env = dict(os.environ)
+    env["SteamAppId"] = "291550"
+    env["SteamGameId"] = "291550"
+
+    total_end = args.start_run_index + args.runs
+    attach_mode = args.launch_mode == "attach"
+    for run_idx in range(args.start_run_index, total_end):
+        run_id = f"{client_key}_{args.scene}_r{run_idx}"
+        trace_dir = raw_dir / f"{run_id}.trace"
+        xml_path = raw_dir / f"{run_id}_xctrace.xml"
+        for p in (trace_dir, xml_path):
+            if p.is_dir():
+                shutil.rmtree(p)
+            elif p.exists():
+                p.unlink()
+
+        if attach_mode:
+            pid_out = subprocess.check_output(["pgrep", "-x", "Brawlhalla"], text=True).strip()
+            target_pid = int(pid_out.splitlines()[0])
+            proc = None
+            print(f"[{run_idx}/{total_end - 1}] Attaching to Official macOS pid={target_pid} ({args.profile}, {args.scene})...", flush=True)
+        else:
+            subprocess.run(["pkill", "-9", "-x", "Brawlhalla"], stderr=subprocess.DEVNULL)
+            time.sleep(0.5)
+            print(f"[{run_idx}/{total_end - 1}] Launching Official macOS ({args.profile}, {args.scene}, arch={client_arch}, rosetta={rosetta})...", flush=True)
+            proc = subprocess.Popen([str(exe), *launch_flags], cwd=exe.parent, env=env, start_new_session=True)
+            target_pid = proc.pid
+
+        sampler = ProcessTreeSampler(target_pid, match_names=("brawlhalla",))
+        sampler.start()
+        xc_stats: dict[str, Any] | None = None
+        dst_csv = out_dir / f"{run_id}.csv"
+        try:
+            if not attach_mode and args.autostart_s > 0:
+                print(f"  waiting {args.autostart_s}s for scene setup/warmup...", flush=True)
+                time.sleep(args.autostart_s)
+            cap_s = max(5, int(math.ceil(args.duration + args.warmup)))
+            if shutil.which("xcrun"):
+                xc_cmd = [
+                    "xcrun", "xctrace", "record",
+                    "--template", "Metal System Trace",
+                    "--time-limit", f"{cap_s}s",
+                    "--output", str(trace_dir),
+                    "--attach", str(target_pid),
+                ]
+                print(f"  recording {cap_s}s via xctrace Metal System Trace...", flush=True)
+                xc_res = subprocess.run(xc_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                if trace_dir.exists():
+                    exp = subprocess.run(
+                        [
+                            "xcrun", "xctrace", "export",
+                            "--input", str(trace_dir),
+                            "--xpath", '/trace-toc/run[@number="1"]/data/table[@schema="display-surface-queue"]',
+                            "--output", str(xml_path),
+                        ],
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                    )
+                    if exp.returncode == 0 and xml_path.is_file():
+                        xc_stats, kept_ft = stats.parse_xctrace_xml(xml_path, warmup_s=args.warmup)
+                        with dst_csv.open("w", encoding="utf-8", newline="") as f:
+                            w = csv.writer(f)
+                            w.writerow(["frametime_ms"])
+                            for ft in kept_ft:
+                                w.writerow([f"{ft:.4f}"])
+                    else:
+                        print(f"  warning: xctrace export failed (rc={exp.returncode})", file=sys.stderr)
+                else:
+                    print(f"  warning: xctrace record produced no trace (rc={xc_res.returncode})", file=sys.stderr)
+            else:
+                time.sleep(cap_s)
+        finally:
+            if not attach_mode:
+                try:
+                    assert proc is not None
+                    proc.terminate()
+                    proc.wait(timeout=4.0)
+                except Exception:
+                    if proc is not None:
+                        proc.kill()
+                subprocess.run(["pkill", "-9", "-x", "Brawlhalla"], stderr=subprocess.DEVNULL)
+            proc_metrics = sampler.stop()
+            if trace_dir.is_dir():
+                shutil.rmtree(trace_dir, ignore_errors=True)
+            xml_path.unlink(missing_ok=True)
+
+        metrics: dict[str, Any] = {**proc_metrics}
+        raw_files: dict[str, str] = {}
+        if xc_stats is not None:
+            metrics["xctrace"] = xc_stats
+            raw_files["xctrace_csv"] = dst_csv.name
+
+        rec = stats.build_run_record(
+            run_id=run_id,
+            client=client_key,
+            client_label=client_label,
+            scene=args.scene,
+            run_index=run_idx,
+            launch_flags=launch_flags,
+            host=host,
+            config={
+                "fps_cap": 240 if args.profile == "flags" else 60,
+                "vsync": False,
+                "client_arch": client_arch,
+                "rosetta": rosetta,
+                "warmup_s": args.warmup,
+                "duration_s": args.duration,
+                "autostart_s": args.autostart_s,
+                "game_version": info.game_version if info else "unknown",
+            },
+            metrics=metrics,
+            raw_files=raw_files,
+        )
+        _write_json(out_dir / f"{run_id}.json", rec)
+        fps_str = str(xc_stats["avg_fps"]) if xc_stats else "--"
+        low1_str = str(xc_stats["one_percent_low_fps"]) if xc_stats else "--"
+        print(
+            f"  -> {fps_str} FPS avg | 1% low {low1_str} FPS | "
+            f"RSS {proc_metrics.get('proc_rss_avg_mb', '--')} MiB | CPU {proc_metrics.get('proc_cpu_avg_pct', '--')}%",
+            flush=True,
+        )
+    return 0
+
+
 def cmd_official(args: argparse.Namespace) -> int:
     installs = paths.find_installs(args.game)
     if not installs and args.launch_mode != "attach":
@@ -1199,6 +1524,12 @@ def cmd_official(args: argparse.Namespace) -> int:
             "Official Windows (Stock)" if args.profile == "stock" else "Official Windows (-setfps 240 -triplebuffer -noeac)"
         )
         return _run_official_windows(args, info, launch_flags, client_key, client_label, out_dir, raw_dir, host)
+
+    if sys.platform == "darwin":
+        client_label = args.label or (
+            "Official macOS (Stock, Rosetta 2)" if args.profile == "stock" else "Official macOS (-setfps 240 -triplebuffer -noeac, Rosetta 2)"
+        )
+        return _run_official_macos(args, info, launch_flags, client_key, client_label, out_dir, raw_dir, host)
 
     client_label = args.label or (
         "Official Proton (Stock)" if args.profile == "stock" else "Official Proton (-setfps 240 -triplebuffer -noeac)"
@@ -1321,13 +1652,15 @@ def cmd_official(args: argparse.Namespace) -> int:
 
 def _resolve_monitor_and_fps(monitor: str, capture_fps: int) -> tuple[str, int, int, int]:
     """Return (monitor_name, fps, width, height)."""
-    if sys.platform == "win32":
+    if sys.platform in ("win32", "darwin"):
         host = collect_host_info()
         mon = host.get("monitor") or {}
         w = int(mon.get("width") or 1920)
         h = int(mon.get("height") or 1080)
-        hz = capture_fps if capture_fps > 0 else max(60, int(round(float(mon.get("refresh_hz") or 60))))
-        return str(mon.get("name") or r"\\.\DISPLAY1"), hz, w, h
+        default_hz = 120 if sys.platform == "darwin" else 60
+        hz = capture_fps if capture_fps > 0 else max(60, int(round(float(mon.get("refresh_hz") or default_hz))))
+        default_name = "CGDisplay-main" if sys.platform == "darwin" else r"\\.\DISPLAY1"
+        return str(mon.get("name") or default_name), hz, w, h
     if shutil.which("hyprctl") and os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
         mons = json.loads(subprocess.check_output(["hyprctl", "monitors", "-j"], text=True))
         target = next((m for m in mons if monitor == "auto" and m.get("focused")), None)
@@ -2006,9 +2339,344 @@ def _run_input_latency_windows(args: argparse.Namespace) -> int:
     return 0
 
 
+def _macos_key_code(key_name: str) -> int:
+    name = key_name.upper().removeprefix("KEY_")
+    table = {
+        "SPACE": 0x31, "ENTER": 0x24, "RETURN": 0x24, "ESC": 0x35, "ESCAPE": 0x35,
+        "A": 0x00, "S": 0x01, "D": 0x02, "F": 0x03, "H": 0x04, "G": 0x05,
+        "Z": 0x06, "X": 0x07, "C": 0x08, "V": 0x09, "B": 0x0B, "Q": 0x0C,
+        "W": 0x0D, "E": 0x0E, "R": 0x0F, "Y": 0x10, "T": 0x11, "1": 0x12,
+        "2": 0x13, "3": 0x14, "4": 0x15, "6": 0x16, "5": 0x17, "9": 0x19,
+        "7": 0x1A, "8": 0x1C, "0": 0x1D, "O": 0x1F, "U": 0x20, "I": 0x22,
+        "P": 0x23, "L": 0x25, "J": 0x26, "K": 0x28, "N": 0x2D, "M": 0x2E,
+        "LEFT": 0x7B, "RIGHT": 0x7C, "DOWN": 0x7D, "UP": 0x7E,
+    }
+    if name in table:
+        return table[name]
+    raise ValueError(f"Unsupported macOS key '{key_name}'")
+
+
+def _macos_send_key(keycode: int, down: bool) -> None:
+    import ctypes
+
+    cg = getattr(_macos_send_key, "_cg", None)
+    if cg is None:
+        cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        cg.CGEventCreateKeyboardEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool]
+        cg.CGEventCreateKeyboardEvent.restype = ctypes.c_void_p
+        cg.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+        cg.CGEventPost.restype = None
+        cf.CFRelease.argtypes = [ctypes.c_void_p]
+        cf.CFRelease.restype = None
+        _macos_send_key._cg = cg
+        _macos_send_key._cf = cf
+    ev = cg.CGEventCreateKeyboardEvent(None, int(keycode), bool(down))
+    if not ev:
+        raise RuntimeError("CGEventCreateKeyboardEvent failed (grant Accessibility permission)")
+    try:
+        cg.CGEventPost(0, ev)
+    finally:
+        _macos_send_key._cf.CFRelease(ev)
+
+
+def _macos_wait_iohid_presses(trials: int) -> list[float]:
+    """Capture passive physical gamepad button-down timestamps via IOKit IOHIDManager."""
+    import ctypes
+
+    iokit = ctypes.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
+    cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+
+    kCFAllocatorDefault = None
+    kCFNumberIntType = 9
+    kCFStringEncodingUTF8 = 0x08000100
+
+    cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+    cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+    cf.CFNumberCreate.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
+    cf.CFNumberCreate.restype = ctypes.c_void_p
+    cf.CFDictionaryCreate.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p,
+    ]
+    cf.CFDictionaryCreate.restype = ctypes.c_void_p
+    cf.CFArrayCreate.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_long, ctypes.c_void_p]
+    cf.CFArrayCreate.restype = ctypes.c_void_p
+    cf.CFRelease.argtypes = [ctypes.c_void_p]
+    cf.CFRunLoopGetCurrent.restype = ctypes.c_void_p
+    cf.CFRunLoopRunInMode.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_bool]
+    cf.CFRunLoopRunInMode.restype = ctypes.c_int32
+    cf.CFRunLoopStop.argtypes = [ctypes.c_void_p]
+
+    iokit.IOHIDManagerCreate.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    iokit.IOHIDManagerCreate.restype = ctypes.c_void_p
+    iokit.IOHIDManagerSetDeviceMatchingMultiple.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    iokit.IOHIDManagerScheduleWithRunLoop.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+    iokit.IOHIDManagerOpen.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    iokit.IOHIDManagerOpen.restype = ctypes.c_int32
+    iokit.IOHIDManagerClose.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    iokit.IOHIDValueGetIntegerValue.argtypes = [ctypes.c_void_p]
+    iokit.IOHIDValueGetIntegerValue.restype = ctypes.c_long
+    iokit.IOHIDValueGetElement.argtypes = [ctypes.c_void_p]
+    iokit.IOHIDValueGetElement.restype = ctypes.c_void_p
+    iokit.IOHIDElementGetUsagePage.argtypes = [ctypes.c_void_p]
+    iokit.IOHIDElementGetUsagePage.restype = ctypes.c_uint32
+
+    CB_TYPE = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_int32, ctypes.c_void_p, ctypes.c_void_p)
+    iokit.IOHIDManagerRegisterInputValueCallback.argtypes = [ctypes.c_void_p, CB_TYPE, ctypes.c_void_p]
+
+    press_ts_us: list[float] = []
+    rl = cf.CFRunLoopGetCurrent()
+    default_mode = cf.CFStringCreateWithCString(kCFAllocatorDefault, b"kCFRunLoopDefaultMode", kCFStringEncodingUTF8)
+
+    def _on_val(_ctx: Any, _res: int, _sender: Any, value: Any) -> None:
+        if len(press_ts_us) >= trials:
+            return
+        elem = iokit.IOHIDValueGetElement(value)
+        if not elem:
+            return
+        usage_page = int(iokit.IOHIDElementGetUsagePage(elem))
+        val = int(iokit.IOHIDValueGetIntegerValue(value))
+        if usage_page == 0x09 and val == 1:
+            press_ts_us.append(time.monotonic_ns() / 1000.0)
+            print(f"  captured physical gamepad press {len(press_ts_us)}/{trials}", flush=True)
+            if len(press_ts_us) >= trials:
+                cf.CFRunLoopStop(rl)
+
+    cb = CB_TYPE(_on_val)
+    k_page = cf.CFStringCreateWithCString(kCFAllocatorDefault, b"DeviceUsagePage", kCFStringEncodingUTF8)
+    k_usage = cf.CFStringCreateWithCString(kCFAllocatorDefault, b"DeviceUsage", kCFStringEncodingUTF8)
+    page_gd = ctypes.c_int(1)
+    v_page = cf.CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, ctypes.byref(page_gd))
+    dicts = []
+    for gd_usage in (4, 5):
+        u_val = ctypes.c_int(gd_usage)
+        v_u = cf.CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, ctypes.byref(u_val))
+        ks = (ctypes.c_void_p * 2)(k_page, k_usage)
+        vs = (ctypes.c_void_p * 2)(v_page, v_u)
+        dicts.append(cf.CFDictionaryCreate(kCFAllocatorDefault, ks, vs, 2, None, None))
+    arr_items = (ctypes.c_void_p * len(dicts))(*dicts)
+    match_arr = cf.CFArrayCreate(kCFAllocatorDefault, arr_items, len(dicts), None)
+
+    mgr = iokit.IOHIDManagerCreate(kCFAllocatorDefault, 0)
+    if not mgr:
+        raise RuntimeError("IOHIDManagerCreate failed")
+    try:
+        iokit.IOHIDManagerSetDeviceMatchingMultiple(mgr, match_arr)
+        iokit.IOHIDManagerRegisterInputValueCallback(mgr, cb, None)
+        iokit.IOHIDManagerScheduleWithRunLoop(mgr, rl, default_mode)
+        rc = iokit.IOHIDManagerOpen(mgr, 0)
+        if rc != 0:
+            raise RuntimeError(f"IOHIDManagerOpen failed with IOReturn={rc}")
+        print("Tap target button on wired controller (presses >= 1.7s apart)...", flush=True)
+        while len(press_ts_us) < trials:
+            cf.CFRunLoopRunInMode(default_mode, 0.25, False)
+    finally:
+        iokit.IOHIDManagerClose(mgr, 0)
+        cf.CFRelease(mgr)
+    return press_ts_us
+
+
+def _ensure_sc_capture_bin() -> Path:
+    src = ROOT / "native" / "macos" / "sc_capture.m"
+    out_bin = ROOT / "build" / "bench" / "sc_capture"
+    if not src.is_file():
+        raise FileNotFoundError(f"Missing macOS capture helper source: {src}")
+    if out_bin.is_file() and out_bin.stat().st_mtime >= src.stat().st_mtime:
+        return out_bin
+    out_bin.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            "clang", "-O3", "-fobjc-arc",
+            "-framework", "Cocoa",
+            "-framework", "CoreMedia",
+            "-framework", "CoreVideo",
+            "-framework", "ImageIO",
+            "-framework", "ScreenCaptureKit",
+            "-framework", "UniformTypeIdentifiers",
+            str(src), "-o", str(out_bin),
+        ],
+        check=True,
+    )
+    return out_bin
+
+
+def _run_input_latency_macos(args: argparse.Namespace) -> int:
+    import numpy as np  # type: ignore
+
+    monitor, cap_fps, src_w, src_h = _resolve_monitor_and_fps(args.monitor, args.capture_fps)
+    out_dir = Path(args.out_dir).resolve()
+    raw_dir = out_dir / "raw"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    scene = "input_keyboard" if args.device_type == "keyboard" else "input_controller"
+    run_id = args.run_id or f"{args.client}_{scene}_r1"
+
+    sc_bin = _ensure_sc_capture_bin()
+    tmp_dir = ROOT / "build" / "bench" / "capture"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    diff_csv = tmp_dir / f"{run_id}_sc_diffs.csv"
+    verify_png = ROOT / "build" / "bench" / f"verify_{run_id}.png"
+    diff_csv.unlink(missing_ok=True)
+
+    roi_arg = args.roi.strip() if args.roi else ""
+    use_roi = False
+    roi_info: dict[str, Any] = {"mode": "auto_grid", "grid": "16x9", "capture_box": {"left": 0, "top": 0, "width": src_w, "height": src_h}}
+    sc_cmd = [str(sc_bin), "--fps", str(cap_fps), "--out", str(diff_csv), "--save-png", str(verify_png)]
+    if roi_arg and roi_arg.lower() != "auto_probe":
+        if not re.fullmatch(r"\d+x\d+\+\d+\+\d+", roi_arg):
+            raise ValueError(f"Invalid --roi '{args.roi}', expected WxH+X+Y")
+        sc_cmd.extend(["--roi", roi_arg])
+        roi_info = {"mode": "explicit", "roi": roi_arg}
+        use_roi = True
+
+    if args.device_type == "keyboard":
+        vk = _macos_key_code(args.key)
+        print(f"Waiting {args.settle_s:.1f}s for game window focus before CGEvent injection...", flush=True)
+        time.sleep(args.settle_s)
+    elif args.device_type in ("evdev", "iohid"):
+        print(f"Waiting {min(args.settle_s, 1.5):.1f}s before IOHID passive capture...", flush=True)
+        time.sleep(min(args.settle_s, 1.5))
+    else:
+        raise RuntimeError(
+            "macOS has no built-in unprivileged virtual gamepad driver; use a wired controller with "
+            "--device-type iohid (or --device-type evdev)."
+        )
+
+    print(f"Recording {monitor} @ {cap_fps} Hz via ScreenCaptureKit for {args.trials} trials...", flush=True)
+    sc_proc = subprocess.Popen(sc_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    press_ts_us: list[float] = []
+    try:
+        assert sc_proc.stdout is not None
+        ready_line = sc_proc.stdout.readline().strip()
+        if not ready_line.startswith("READY"):
+            err = sc_proc.stderr.read() if sc_proc.stderr else ""
+            raise RuntimeError(f"ScreenCaptureKit helper failed to start: {ready_line} {err}")
+        time.sleep(0.4)
+
+        if args.device_type == "keyboard":
+            rng = random.Random(20261207)
+            for i in range(1, args.trials + 1):
+                wait = max(0.35, args.interval + rng.uniform(-args.jitter, args.jitter))
+                time.sleep(wait)
+                t_ns = time.monotonic_ns()
+                _macos_send_key(vk, True)
+                press_ts_us.append(t_ns / 1000.0)
+                time.sleep(0.08)
+                _macos_send_key(vk, False)
+                if i % 10 == 0 or i == args.trials:
+                    print(f"  trial {i}/{args.trials}", flush=True)
+        else:
+            press_ts_us = _macos_wait_iohid_presses(args.trials)
+        time.sleep(0.4)
+    finally:
+        sc_proc.send_signal(signal.SIGINT)
+        try:
+            sc_proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            sc_proc.kill()
+            sc_proc.wait()
+
+    frame_ts_us: list[float] = []
+    diffs: list[float] = []
+    tile_rows: list[np.ndarray] = []
+    for ln in diff_csv.read_text(encoding="utf-8", errors="replace").splitlines():
+        parts = ln.strip().split(",")
+        if len(parts) < 2:
+            continue
+        try:
+            ts = float(parts[0])
+            vals = [float(x) for x in parts[1:]]
+        except ValueError:
+            continue
+        frame_ts_us.append(ts)
+        if use_roi:
+            diffs.append(vals[0])
+        elif len(vals) == 144:
+            tile_rows.append(np.asarray(vals, dtype=np.float32).reshape(9, 16))
+
+    if not use_roi:
+        n = min(len(frame_ts_us), len(tile_rows))
+        frame_ts_us = frame_ts_us[:n]
+        stack = np.stack(tile_rows[:n], axis=0)
+        ts_arr = np.asarray(frame_ts_us, dtype=np.float64)
+        resp_mask = np.zeros(n, dtype=bool)
+        base_mask = np.zeros(n, dtype=bool)
+        for t_p in press_ts_us:
+            resp_mask |= (ts_arr >= t_p + 4_000.0) & (ts_arr <= t_p + 180_000.0)
+            base_mask |= (ts_arr >= t_p - 150_000.0) & (ts_arr <= t_p)
+        resp_energy = stack[resp_mask].mean(axis=0) if resp_mask.any() else stack.mean(axis=0)
+        base_energy = stack[base_mask].mean(axis=0) if base_mask.any() else np.zeros((9, 16))
+        score = resp_energy - base_energy
+        interior = score[1:8, 1:15]
+        iy, ix = np.unravel_index(int(np.argmax(interior)), interior.shape)
+        by, bx = iy + 1, ix + 1
+        roi_info["selected_tile"] = [int(bx), int(by)]
+        y0, y1 = max(0, by - 1), min(9, by + 2)
+        x0, x1 = max(0, bx - 1), min(16, bx + 2)
+        diffs = [float(x) for x in stack[:, y0:y1, x0:x1].max(axis=(1, 2)).tolist()]
+
+    latency = stats.detect_input_latencies(frame_ts_us, diffs, press_ts_us)
+    dur_s = max(1e-6, (frame_ts_us[-1] - frame_ts_us[0]) / 1_000_000.0) if len(frame_ts_us) >= 2 else 1.0
+    actual_cap_fps = round(len(frame_ts_us) / dur_s, 2)
+
+    trial_csv = out_dir / f"{run_id}.csv"
+    with trial_csv.open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["trial", "press_ts_us", "response_ts_us", "latency_ms", "threshold", "peak_diff", "status"])
+        w.writeheader()
+        w.writerows(latency["trials"])
+
+    rep_dev = "cgevent" if args.device_type == "keyboard" else "iohid"
+    metrics: dict[str, Any] = {
+        **{k: v for k, v in latency.items() if k != "trials"},
+        "capture_fps": actual_cap_fps,
+        "monitor_hz": cap_fps,
+        "capture_backend": "screencapturekit_scstream",
+        "captured_frames": len(frame_ts_us),
+        "device_type": rep_dev,
+        "input_action": args.key if args.device_type == "keyboard" else args.button,
+        "roi": roi_info,
+    }
+    if args.boot_log and Path(args.boot_log).is_file():
+        metrics["internal_input_timing"] = stats.parse_input_timing_log(
+            Path(args.boot_log).read_text(encoding="utf-8", errors="replace")
+        )
+
+    rec = stats.build_run_record(
+        run_id=run_id,
+        client=args.client,
+        client_label=args.client_label or args.client,
+        scene=scene,
+        run_index=1,
+        launch_flags=[],
+        host=collect_host_info(),
+        config={
+            "fps_cap": args.fps_cap,
+            "vsync": False,
+            "capture_monitor": monitor,
+            "capture_fps": actual_cap_fps,
+            "trials": args.trials,
+        },
+        metrics=metrics,
+        raw_files={"trials_csv": trial_csv.name},
+    )
+    _write_json(out_dir / f"{run_id}.json", rec)
+    print(
+        f"input-latency ({args.client}, {rep_dev}, {actual_cap_fps} Hz cap): "
+        f"valid {latency['valid_trials']}/{latency['total_trials']} | "
+        f"median={latency['median_ms']} ms | mean={latency['mean_ms']} ms | p95={latency['p95_ms']} ms | max={latency['max_ms']} ms",
+        flush=True,
+    )
+    if not args.keep_video:
+        diff_csv.unlink(missing_ok=True)
+    return 0
+
+
 def cmd_input_latency(args: argparse.Namespace) -> int:
     if sys.platform == "win32":
         return _run_input_latency_windows(args)
+    if sys.platform == "darwin":
+        return _run_input_latency_macos(args)
     if not shutil.which("gpu-screen-recorder") or not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         raise RuntimeError("gpu-screen-recorder, ffmpeg, and ffprobe are required for input-latency capture")
 
@@ -2364,7 +3032,7 @@ def cmd_net_loopback(args: argparse.Namespace) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     raw_dir.mkdir(parents=True, exist_ok=True)
     host = collect_host_info()
-    boot_margin_s = 35.0 if sys.platform == "win32" else 20.0
+    boot_margin_s = 55.0 if sys.platform == "darwin" else (35.0 if sys.platform == "win32" else 20.0)
     total_seconds = float(args.duration) + boot_margin_s
 
     for idx, profile in enumerate(args.profiles, start=1):
@@ -2589,7 +3257,7 @@ def main(argv: list[str] | None = None) -> int:
     p_i = sub.add_parser("input-latency", help="Measure end-to-end keyboard/controller latency")
     p_i.add_argument("--client", required=True)
     p_i.add_argument("--client-label", default=None)
-    p_i.add_argument("--device-type", choices=("keyboard", "gamepad", "evdev", "xinput"), required=True)
+    p_i.add_argument("--device-type", choices=("keyboard", "gamepad", "evdev", "xinput", "iohid"), required=True)
     p_i.add_argument("--evdev-path", type=Path, default=None)
     p_i.add_argument("--vpad-port", type=int, default=None)
     p_i.add_argument("--key", default="KEY_SPACE")

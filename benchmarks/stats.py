@@ -169,6 +169,32 @@ def parse_dopamine_bench_csv(path: Path, *, warmup_s: float = 0.0) -> dict[str, 
     return stats
 
 
+def parse_xctrace_xml(xml_path: Path, *, warmup_s: float = 0.0) -> tuple[dict[str, Any], list[float]]:
+    """Parse `xctrace export --xpath` XML (`display-surface-queue` or `ca-client-present-request`) into frametime stats."""
+    import xml.etree.ElementTree as ET
+
+    root = ET.parse(xml_path).getroot()
+    ts_ns: list[int] = []
+    for row in root.iter("row"):
+        st = row.find("start-time")
+        if st is not None and st.text:
+            try:
+                ts_ns.append(int(st.text.strip()))
+            except ValueError:
+                continue
+    ts_ns.sort()
+    raw_ft: list[float] = []
+    for i in range(1, len(ts_ns)):
+        dt_ms = (ts_ns[i] - ts_ns[i - 1]) / 1_000_000.0
+        if 0.0 < dt_ms < 5000.0:
+            raw_ft.append(dt_ms)
+    kept_idx, trimmed = _trim_warmup(raw_ft, warmup_s)
+    kept_ft = [raw_ft[i] for i in kept_idx]
+    st_dict = compute_frametime_stats(kept_ft)
+    st_dict["warmup_trimmed_frames"] = trimmed
+    return st_dict, kept_ft
+
+
 def parse_presentmon_csv(path: Path, *, warmup_s: float = 0.0) -> dict[str, Any]:
     """Parse PresentMon CSV (`MsBetweenPresents` or `FrameTime`) for Windows compatibility."""
     with path.open("r", encoding="utf-8-sig", errors="replace", newline="") as f:
@@ -458,13 +484,16 @@ def summarize_runs(records: list[dict[str, Any]]) -> str:
             if r.get("scene") == scene:
                 by_client.setdefault(str(r.get("client_label") or r.get("client")), []).append(r)
         for label, grp in by_client.items():
-            # Prefer external MangoHud/PresentMon stats when recorded, fall back to built-in frametime metrics.
+            # Prefer external MangoHud/PresentMon/xctrace stats when recorded, fall back to built-in frametime metrics.
             has_mh = any(isinstance(r.get("metrics", {}).get("mangohud"), dict) for r in grp)
             has_pm = any(isinstance(r.get("metrics", {}).get("presentmon"), dict) for r in grp)
+            has_xc = any(isinstance(r.get("metrics", {}).get("xctrace"), dict) for r in grp)
             if has_mh:
                 src = ("metrics", "mangohud")
             elif has_pm:
                 src = ("metrics", "presentmon")
+            elif has_xc:
+                src = ("metrics", "xctrace")
             else:
                 src = ("metrics", "internal")
             avg_fps = _avg_num(grp, *src, "avg_fps")
@@ -487,11 +516,13 @@ def summarize_runs(records: list[dict[str, Any]]) -> str:
     lat_scenes = [s for s in ("input_keyboard", "input_controller") if any(r.get("scene") == s for r in records)]
     if lat_scenes:
         has_win = any((r.get("host") or {}).get("os") == "Windows" for r in records if r.get("scene") in lat_scenes)
-        lat_heading = (
-            "### End-to-End Input Latency (OS Injection to Frame Capture)\n"
-            if has_win
-            else "### End-to-End Input Latency (OS Injection to KMS Frame Capture)\n"
-        )
+        has_mac = any((r.get("host") or {}).get("os") == "Darwin" for r in records if r.get("scene") in lat_scenes)
+        if has_win:
+            lat_heading = "### End-to-End Input Latency (OS Injection to Frame Capture)\n"
+        elif has_mac:
+            lat_heading = "### End-to-End Input Latency (OS Injection to Screen Capture)\n"
+        else:
+            lat_heading = "### End-to-End Input Latency (OS Injection to KMS Frame Capture)\n"
         sections.append(lat_heading)
         sections.append(
             "| Input Type | Client | Trials (Valid/Total) | Median (ms) | Mean (ms) | p95 (ms) | Max (ms) | Stddev (ms) | Internal `InputTiming` p50/p95 (ms) |"
@@ -505,6 +536,9 @@ def summarize_runs(records: list[dict[str, Any]]) -> str:
             "sendinput": "Keyboard (SendInput)",
             "vgamepad": "Controller (ViGEmBus virtual Xbox 360)",
             "xinput": "Wired USB Controller (XInput)",
+            "cgevent": "Keyboard (CGEvent)",
+            "virtual_hid": "Controller (virtual HID)",
+            "iohid": "Wired USB Controller (IOHID)",
         }
         for scene in lat_scenes:
             for r in records:
@@ -512,11 +546,17 @@ def summarize_runs(records: list[dict[str, Any]]) -> str:
                     continue
                 m = r.get("metrics", {})
                 dev = str(m.get("device_type") or "")
-                is_win = (r.get("host") or {}).get("os") == "Windows"
-                if is_win and dev == "keyboard":
+                host_os = (r.get("host") or {}).get("os")
+                if host_os == "Windows" and dev == "keyboard":
                     kind = kind_map["sendinput"]
-                elif is_win and dev == "gamepad":
+                elif host_os == "Windows" and dev == "gamepad":
                     kind = kind_map["vgamepad"]
+                elif host_os == "Darwin" and dev == "keyboard":
+                    kind = kind_map["cgevent"]
+                elif host_os == "Darwin" and dev == "gamepad":
+                    kind = kind_map["virtual_hid"]
+                elif host_os == "Darwin" and dev in ("iohid", "evdev"):
+                    kind = kind_map["iohid"]
                 else:
                     kind = kind_map.get(dev, "Keyboard" if scene == "input_keyboard" else "Controller")
                 label = str(r.get("client_label") or r.get("client"))

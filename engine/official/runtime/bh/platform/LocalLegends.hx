@@ -5,7 +5,7 @@ import bh.platform.ProfileStats;
 /**
  * The local player's legend levels, from the game's own unlock data. The keyless v1 API leaves `level` and
  * `xp` out for some legends, even ones with thousands of games, so the Profile Analyzer would show them at
- * level 0. The game keeps one HeroUnlockInfo per legend (`mLevel`, `mXp`, and the hero ID in `var_12393`,
+ * level 0. The game keeps one HeroUnlockInfo per legend (`mLevel`, `mXp`, and the hero ID in `var_12455`,
  * the field HeroType uses for its ID) in `UnlockManager.mHeroUnlockData`.
  */
 class LocalLegends {
@@ -59,7 +59,7 @@ class LocalLegends {
             while (it.hasNext()) {
                 var info:Dynamic = it.next();
                 if (info == null || !Std.isOfType(info, HeroUnlockInfo)) continue;
-                var id = port.runtime.As3.toInt(info.var_12393);
+                var id = port.runtime.As3.toInt(info.var_12455);
                 var level = port.runtime.As3.toInt(info.mLevel);
                 if (id <= 0 || level <= 0) continue;
                 var xp = port.runtime.As3.toNumber(info.mXp);

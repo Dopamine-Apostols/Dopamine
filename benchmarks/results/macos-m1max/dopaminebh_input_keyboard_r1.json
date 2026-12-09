@@ -1,0 +1,292 @@
+{
+  "schema_version": 1,
+  "run_id": "dopaminebh_input_keyboard_r1",
+  "timestamp": "2026-12-09T20:25:34Z",
+  "client": "dopaminebh",
+  "client_label": "DopamineBH Native (metal)",
+  "launch_flags": [],
+  "scene": "input_keyboard",
+  "run_index": 1,
+  "host": {
+    "os": "Darwin",
+    "kernel": "27.0.0",
+    "arch": "arm64",
+    "cpu_count": 10,
+    "compositor": "Quartz",
+    "session_type": "aqua",
+    "os_pretty": "macOS 27.0.1 (26A434)",
+    "cpu_model": "Apple M1 Max",
+    "gpu": "Apple M1 Max",
+    "monitor": {
+      "name": "CGDisplay-1",
+      "width": 3456,
+      "height": 2234,
+      "refresh_hz": 120.0,
+      "scale": 2.0
+    }
+  },
+  "config": {
+    "fps_cap": 240,
+    "vsync": false,
+    "capture_monitor": "CGDisplay-1",
+    "capture_fps": 95.77,
+    "trials": 40
+  },
+  "metrics": {
+    "total_trials": 40,
+    "valid_trials": 38,
+    "dropped_trials": 2,
+    "mean_ms": 29.118,
+    "median_ms": 29.056,
+    "p95_ms": 44.228,
+    "p99_ms": 73.71,
+    "min_ms": 13.085,
+    "max_ms": 73.71,
+    "stddev_ms": 10.227,
+    "capture_fps": 95.77,
+    "monitor_hz": 120,
+    "capture_backend": "screencapturekit_scstream",
+    "captured_frames": 8006,
+    "device_type": "cgevent",
+    "input_action": "KEY_J",
+    "roi": {
+      "mode": "auto_grid",
+      "grid": "16x9",
+      "capture_box": {
+        "left": 0,
+        "top": 0,
+        "width": 3456,
+        "height": 2234
+      },
+      "selected_tile": [
+        3,
+        4
+      ]
+    },
+    "internal_input_timing": [
+      {
+        "vsync": false,
+        "key_presses": 1,
+        "pad_changes": 0,
+        "key_to_present_ms": {
+          "p50": 2.4,
+          "p95": 2.4,
+          "max": 2.4
+        },
+        "frames_ms": {
+          "p50": 4.1,
+          "p95": 8.4,
+          "max": 1185.9
+        },
+        "present_ms": {
+          "p50": 0.1,
+          "p95": 0.1,
+          "max": 46.4
+        }
+      },
+      {
+        "vsync": false,
+        "key_presses": 1,
+        "pad_changes": 0,
+        "key_to_present_ms": {
+          "p50": 0.6,
+          "p95": 0.6,
+          "max": 0.7
+        },
+        "frames_ms": {
+          "p50": 4.1,
+          "p95": 6.6,
+          "max": 36.0
+        },
+        "present_ms": {
+          "p50": 0.1,
+          "p95": 0.1,
+          "max": 27.3
+        }
+      },
+      {
+        "vsync": false,
+        "key_presses": 6,
+        "pad_changes": 0,
+        "key_to_present_ms": {
+          "p50": 2.1,
+          "p95": 4.9,
+          "max": 4.9
+        },
+        "frames_ms": {
+          "p50": 4.1,
+          "p95": 8.9,
+          "max": 1190.6
+        },
+        "present_ms": {
+          "p50": 0.1,
+          "p95": 0.1,
+          "max": 57.3
+        }
+      },
+      {
+        "vsync": false,
+        "key_presses": 1,
+        "pad_changes": 0,
+        "key_to_present_ms": {
+          "p50": 10.8,
+          "p95": 10.8,
+          "max": 10.8
+        },
+        "frames_ms": {
+          "p50": 4.1,
+          "p95": 9.1,
+          "max": 281.9
+        },
+        "present_ms": {
+          "p50": 0.1,
+          "p95": 0.1,
+          "max": 281.2
+        }
+      },
+      {
+        "vsync": false,
+        "key_presses": 1,
+        "pad_changes": 0,
+        "key_to_present_ms": {
+          "p50": 5.5,
+          "p95": 5.5,
+          "max": 5.5
+        },
+        "frames_ms": {
+          "p50": 4.1,
+          "p95": 8.1,
+          "max": 224.4
+        },
+        "present_ms": {
+          "p50": 0.1,
+          "p95": 0.1,
+          "max": 34.1
+        }
+      },
+      {
+        "vsync": false,
+        "key_presses": 13,
+        "pad_changes": 0,
+        "key_to_present_ms": {
+          "p50": 10.6,
+          "p95": 39.8,
+          "max": 39.8
+        },
+        "frames_ms": {
+          "p50": 4.1,
+          "p95": 8.9,
+          "max": 1210.6
+        },
+        "present_ms": {
+          "p50": 0.1,
+          "p95": 0.1,
+          "max": 37.4
+        }
+      },
+      {
+        "vsync": false,
+        "key_presses": 1,
+        "pad_changes": 0,
+        "key_to_present_ms": {
+          "p50": 92.1,
+          "p95": 92.1,
+          "max": 92.1
+        },
+        "frames_ms": {
+          "p50": 8.1,
+          "p95": 9.4,
+          "max": 301.0
+        },
+        "present_ms": {
+          "p50": 0.1,
+          "p95": 0.1,
+          "max": 36.3
+        }
+      },
+      {
+        "vsync": false,
+        "key_presses": 5,
+        "pad_changes": 0,
+        "key_to_present_ms": {
+          "p50": 1.6,
+          "p95": 12.9,
+          "max": 13.0
+        },
+        "frames_ms": {
+          "p50": 4.1,
+          "p95": 9.1,
+          "max": 1218.4
+        },
+        "present_ms": {
+          "p50": 0.1,
+          "p95": 0.1,
+          "max": 95.3
+        }
+      },
+      {
+        "vsync": false,
+        "key_presses": 29,
+        "pad_changes": 0,
+        "key_to_present_ms": {
+          "p50": 2.4,
+          "p95": 6.1,
+          "max": 7.5
+        },
+        "frames_ms": {
+          "p50": 4.1,
+          "p95": 4.1,
+          "max": 21.0
+        },
+        "present_ms": {
+          "p50": 0.1,
+          "p95": 0.1,
+          "max": 7.1
+        }
+      },
+      {
+        "vsync": false,
+        "key_presses": 7,
+        "pad_changes": 0,
+        "key_to_present_ms": {
+          "p50": 4.1,
+          "p95": 8.9,
+          "max": 8.9
+        },
+        "frames_ms": {
+          "p50": 4.1,
+          "p95": 4.1,
+          "max": 13.8
+        },
+        "present_ms": {
+          "p50": 0.1,
+          "p95": 0.1,
+          "max": 3.4
+        }
+      },
+      {
+        "vsync": false,
+        "key_presses": 27,
+        "pad_changes": 0,
+        "key_to_present_ms": {
+          "p50": 1.4,
+          "p95": 3.9,
+          "max": 6.1
+        },
+        "frames_ms": {
+          "p50": 4.1,
+          "p95": 4.1,
+          "max": 34.1
+        },
+        "present_ms": {
+          "p50": 0.1,
+          "p95": 0.1,
+          "max": 5.7
+        }
+      }
+    ]
+  },
+  "raw_files": {
+    "trials_csv": "dopaminebh_input_keyboard_r1.csv"
+  }
+}
