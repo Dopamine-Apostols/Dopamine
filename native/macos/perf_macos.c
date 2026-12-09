@@ -67,8 +67,9 @@ int dopamine_platform_boost_thread(int realtime_hint) {
         policy.computation = (uint32_t)ns_to_mach(1500000ULL);  /* 1.5ms budget */
         policy.constraint = (uint32_t)ns_to_mach(3500000ULL);   /* 3.5ms max deadline */
         policy.preemptible = TRUE;
-        thread_policy_set(mach_thread_self(), THREAD_TIME_CONSTRAINT_POLICY,
-                          (thread_policy_t)&policy, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+        kern_return_t kr = thread_policy_set(mach_thread_self(), THREAD_TIME_CONSTRAINT_POLICY,
+                                             (thread_policy_t)&policy, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+        if (kr == KERN_SUCCESS) return 1;
     }
     return rc == 0 ? 1 : 0;
 }

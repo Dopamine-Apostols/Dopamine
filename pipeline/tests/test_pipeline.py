@@ -4040,6 +4040,52 @@ class TestBenchmarkSuite(unittest.TestCase):
             proxy_res.stop()
             rx_ok.close()
 
+    def test_macos_helpers_and_summarizer(self) -> None:
+        from benchmarks import bench_suite, stats
+
+        self.assertEqual(bench_suite._macos_key_code("KEY_SPACE"), 0x31)
+        self.assertEqual(bench_suite._macos_key_code("KEY_J"), 0x26)
+        with self.assertRaises(ValueError):
+            bench_suite._macos_key_code("KEY_NONEXISTENT")
+
+        r_xc = stats.build_run_record(
+            run_id="xc_r1", client="official_flags", client_label="Official macOS (-setfps 240)",
+            scene="menu", run_index=1, launch_flags=["-setfps", "240"], host={"os": "Darwin"},
+            config={"fps_cap": 240, "vsync": False},
+            metrics={
+                "xctrace": {
+                    "avg_fps": 239.4, "one_percent_low_fps": 140.0, "point_one_percent_low_fps": 95.0,
+                    "frametime_avg_ms": 4.18, "frametime_p95_ms": 5.5, "frametime_p99_ms": 6.8,
+                },
+                "proc_rss_avg_mb": 1400.0, "proc_cpu_avg_pct": 8.0,
+            },
+        )
+        r_kbd = stats.build_run_record(
+            run_id="mac_k", client="dopaminebh", client_label="DopamineBH Native (metal)",
+            scene="input_keyboard", run_index=1, launch_flags=[], host={"os": "Darwin"},
+            config={"fps_cap": 240, "vsync": False},
+            metrics={"device_type": "keyboard", "valid_trials": 40, "total_trials": 40,
+                     "median_ms": 18.2, "mean_ms": 18.5, "p95_ms": 24.0, "max_ms": 26.5, "stddev_ms": 2.4},
+        )
+        r_pad = stats.build_run_record(
+            run_id="mac_p", client="dopaminebh", client_label="DopamineBH Native (metal)",
+            scene="input_controller", run_index=1, launch_flags=[], host={"os": "Darwin"},
+            config={"fps_cap": 240, "vsync": False},
+            metrics={"device_type": "iohid", "valid_trials": 38, "total_trials": 40,
+                     "median_ms": 19.1, "mean_ms": 19.4, "p95_ms": 25.2, "max_ms": 28.0, "stddev_ms": 2.7},
+        )
+        md = stats.summarize_runs([r_xc, r_kbd, r_pad])
+        self.assertIn("239.4", md)
+        self.assertIn("Keyboard (CGEvent)", md)
+        self.assertIn("Wired USB Controller (IOHID)", md)
+        self.assertIn("OS Injection to Screen Capture", md)
+
+        if sys.platform == "darwin":
+            host = bench_suite.collect_host_info()
+            self.assertEqual(host["compositor"], "Quartz")
+            self.assertTrue(host.get("cpu_model"))
+            self.assertGreater((host.get("monitor") or {}).get("refresh_hz", 0), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
