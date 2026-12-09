@@ -209,7 +209,7 @@ class InputDisplay {
     }
 
     static function onSample(state:Dynamic, time:UInt, bits:UInt):Void {
-        var device:UInt = port.runtime.As3.toUInt(state.var_8325);
+        var device:UInt = port.runtime.As3.toUInt(state.var_8366);
         var p = panelFor(state);
         if (p != null && device != 0 && p.device != device && (p.device == 2) != (device == 2)) {
             removePanel(p);
@@ -408,7 +408,7 @@ class InputDisplay {
         var name = "CONTROLLER";
         try {
             var ci:Dynamic = controllerInput(state);
-            var type:Dynamic = ci != null ? ci.method_7928() : null;
+            var type:Dynamic = ci != null ? ci.method_7958() : null;
             if (type != null && type.mDisplayName != null && Std.string(type.mDisplayName) != "") {
                 name = Std.string(type.mDisplayName).toUpperCase();
             }
@@ -454,12 +454,12 @@ class InputDisplay {
             } else {
                 name = "CONTROLLER";
                 var ci:Dynamic = controllerInput(state);
-                var type:Dynamic = ci != null ? ci.method_7928() : null;
+                var type:Dynamic = ci != null ? ci.method_7958() : null;
                 if (type != null && type.mDisplayName != null && Std.string(type.mDisplayName) != "") {
                     name = Std.string(type.mDisplayName).toUpperCase();
                 }
                 pad = ci != null ? ci.mController.mMapping : null;
-                playStation = type != null && type.var_15544 != null && StringTools.startsWith(Std.string(type.var_15544), "PS");
+                playStation = type != null && type.var_15628 != null && StringTools.startsWith(Std.string(type.var_15628), "PS");
             }
         } catch (_:Dynamic) {}
         p.title.text = slot + name;
@@ -473,7 +473,7 @@ class InputDisplay {
                 var names:Array<String> = [];
                 for (second in 0...2) {
                     try {
-                        var code = port.runtime.As3.toInt(map.method_944(k.actionId, profile, false, second == 1, false));
+                        var code = port.runtime.As3.toInt(map.method_950(k.actionId, profile, false, second == 1, false));
                         var name1 = code != 255 ? Std.string(map.GetReadableKey(code)) : "";
                         if (name1.length > 0 && name1 != "null" && names.indexOf(name1) < 0) {
                             names.push(name1);

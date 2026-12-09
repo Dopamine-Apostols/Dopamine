@@ -23,7 +23,7 @@ class PeerTraining {
     public static function myId():Int {
         var c = OnlineTraining.core();
         if (c != null) {
-            var uid = port.runtime.As3.toInt(c.mUncappedVelocityX);
+            var uid = port.runtime.As3.toInt(c.mUncappedVelocityY);
             if (uid > 0) return uid;
         }
         return offlineUserId > 0 ? offlineUserId : 1;
@@ -81,8 +81,8 @@ class PeerTraining {
 
     public static function levelId():Int {
         var c = OnlineTraining.core();
-        if (inMatch() && c != null && c.var_14909 != null && c.var_14909.mLevelType != null) {
-            var id = port.runtime.As3.toInt(c.var_14909.mLevelType.mLevelID);
+        if (inMatch() && c != null && c.var_14991 != null && c.var_14991.mLevelType != null) {
+            var id = port.runtime.As3.toInt(c.var_14991.mLevelType.mLevelID);
             if (id > 0) return id;
         }
         var def:Dynamic = defaultLevel();
@@ -91,10 +91,10 @@ class PeerTraining {
 
     public static function currentMap():String {
         var c = OnlineTraining.core();
-        if (c != null && c.var_14909 != null && c.var_14909.mLevelType != null) {
-            var name:String = port.runtime.As3.coerceString(c.var_14909.mLevelType.mDisplayName);
+        if (c != null && c.var_14991 != null && c.var_14991.mLevelType != null) {
+            var name:String = port.runtime.As3.coerceString(c.var_14991.mLevelType.mDisplayName);
             if (name != null && name != "") return name;
-            return port.runtime.As3.coerceString(c.var_14909.mLevelType.mLevelName);
+            return port.runtime.As3.coerceString(c.var_14991.mLevelType.mLevelName);
         }
         return "Brawlhaven";
     }
@@ -126,8 +126,8 @@ class PeerTraining {
 
     static function defaultHeroId():Int {
         try {
-            var h:Dynamic = port.runtime.As3.index(HeroType.var_10844, 0);
-            if (h != null) return port.runtime.As3.toInt(HeroType.method_5732(h, null));
+            var h:Dynamic = port.runtime.As3.index(HeroType.var_10900, 0);
+            if (h != null) return port.runtime.As3.toInt(HeroType.method_5755(h, null));
         } catch (_:Dynamic) {}
         return 3; // Bodvar
     }
@@ -143,7 +143,7 @@ class PeerTraining {
             try {
                 var h:Dynamic = GameUtil.GetRandomHeroTypeForBot(null, null);
                 if (h != null) {
-                    var packed = port.runtime.As3.toInt(HeroType.method_5732(h, null));
+                    var packed = port.runtime.As3.toInt(HeroType.method_5755(h, null));
                     if (isValidHeroId(packed)) return packed;
                 }
             } catch (_:Dynamic) {}
@@ -160,18 +160,18 @@ class PeerTraining {
             for (i in 0...len) {
                 var p:Dynamic = port.runtime.As3.index(players, i);
                 if (p == null) continue;
-                var kind = port.runtime.As3.toInt(p.var_12739);
+                var kind = port.runtime.As3.toInt(p.var_12804);
                 if (kind != 2 && kind != 3) continue;
                 var hd:Dynamic = p.mHeroData;
-                var rawHeroId = hd != null ? port.runtime.As3.toInt(hd.var_12052) : 0;
+                var rawHeroId = hd != null ? port.runtime.As3.toInt(hd.var_12111) : 0;
                 var validRaw = isValidHeroId(rawHeroId);
                 var heroId = resolveHeroId(rawHeroId, kind == 3);
                 var costumeId = (validRaw && hd != null) ? port.runtime.As3.toInt(hd.mCostumeID) : 0;
                 var colorId = port.runtime.As3.toInt(p.mColorID);
                 var weaponSkins = hd != null ? port.runtime.As3.toInt(hd.mWeaponSkinValues) : 0;
                 var rune = hd != null ? port.runtime.As3.toInt(hd.mRuneIndex) : 0;
-                var name:String = (p.var_6422 != null && p.var_6422.mCharName != null && p.var_6422.mCharName != "")
-                    ? port.runtime.As3.coerceString(p.var_6422.mCharName)
+                var name:String = (p.var_6450 != null && p.var_6450.mCharName != null && p.var_6450.mCharName != "")
+                    ? port.runtime.As3.coerceString(p.var_6450.mCharName)
                     : (fallbackName != null ? fallbackName : (kind == 3 ? "Dummy" : "Player"));
                 var team = kind == 3 ? 2 : 1;
                 out.push([kind, heroId, costumeId, colorId, weaponSkins, rune, name, team]);
@@ -247,7 +247,7 @@ class PeerTraining {
             var team:Int = r.length > 7 ? Std.int(r[7]) : (kind == 3 ? 2 : 1);
 
             var p = new CustomGamePlayer(c, name);
-            p.var_12739 = port.runtime.As3.toUInt(kind);
+            p.var_12804 = port.runtime.As3.toUInt(kind);
             p.mTeam = port.runtime.As3.toUInt(team);
             p.mColorID = port.runtime.As3.toUInt(colorId);
             if (kind == 2) {
@@ -257,7 +257,7 @@ class PeerTraining {
                 p.mBotDifficulty = 10;
             }
             if (p.mHeroData != null) {
-                p.mHeroData.var_12052 = port.runtime.As3.toUInt(heroId);
+                p.mHeroData.var_12111 = port.runtime.As3.toUInt(heroId);
                 p.mHeroData.mCostumeID = port.runtime.As3.toUInt(costumeId);
                 p.mHeroData.mWeaponSkinValues = port.runtime.As3.toUInt(weaponSkins);
                 p.mHeroData.mRuneIndex = port.runtime.As3.toUInt(rune);
@@ -314,17 +314,17 @@ class PeerTraining {
         } catch (_:Dynamic) {}
 
         if (remoteEnt != null) {
-            var rflags:UInt = port.runtime.As3.toUInt(remoteEnt.var_7849);
-            remoteEnt.var_7849 = rflags & ~Entity.LOCAL;
+            var rflags:UInt = port.runtime.As3.toUInt(remoteEnt.var_7882);
+            remoteEnt.var_7882 = rflags & ~Entity.LOCAL;
             if (remoteEnt.mPlayerInput != null) {
                 remoteEnt.mPlayerInput.mKeyboardInput = null;
-                remoteEnt.mPlayerInput.var_1225 = null;
+                remoteEnt.mPlayerInput.var_1230 = null;
             }
         }
 
         if (localEnt != null) {
-            var lflags:UInt = port.runtime.As3.toUInt(localEnt.var_7849);
-            localEnt.var_7849 = lflags | Entity.LOCAL;
+            var lflags:UInt = port.runtime.As3.toUInt(localEnt.var_7882);
+            localEnt.var_7882 = lflags | Entity.LOCAL;
             c.mClientEnt = localEnt;
             if (localEnt.mPlayerInput != null) {
                 if (c.mKeyboardInput != null) {
@@ -345,11 +345,11 @@ class PeerTraining {
         // Host (slot 0) is authoritative for the dummy bot's inputs; Guest receives bot inputs
         // over P2PSession so the dummy can never desync across OSes or rollbacks.
         if (dummyEnt != null) {
-            var dflags:UInt = port.runtime.As3.toUInt(dummyEnt.var_7849);
+            var dflags:UInt = port.runtime.As3.toUInt(dummyEnt.var_7882);
             if (slot == 0) {
-                dummyEnt.var_7849 = dflags | Entity.LOCAL;
+                dummyEnt.var_7882 = dflags | Entity.LOCAL;
             } else {
-                dummyEnt.var_7849 = dflags & ~Entity.LOCAL;
+                dummyEnt.var_7882 = dflags & ~Entity.LOCAL;
             }
         }
         Platform.log("peer training: bound slot=" + slot
@@ -362,29 +362,29 @@ class PeerTraining {
         try {
             var m:Dynamic = ScreenManager.screenTrainingMenu;
             if (m == null) return;
-            m.var_2835 = false; // item spawns OFF
-            m.var_2832 = false; // damage reset OFF
-            m.var_8125 = false; // position reset OFF
-            m.var_11913 = false; // reset mode Grounded
-            m.var_3054 = 0; // bot damage 0
+            m.var_2848 = false; // item spawns OFF
+            m.var_2845 = false; // damage reset OFF
+            m.var_8162 = false; // position reset OFF
+            m.var_11971 = false; // reset mode Grounded
+            m.var_3068 = 0; // bot damage 0
             m.mPlayerWeaponSetting = port.runtime.As3.toUInt(0);
             m.mEquipItemPlayerIdx = port.runtime.As3.toUInt(0);
-            m.var_10813 = port.runtime.As3.toUInt(0);
+            m.var_10869 = port.runtime.As3.toUInt(0);
             m.mEquipItemBotIdx = port.runtime.As3.toUInt(0);
-            m.var_1677 = port.runtime.As3.toUInt(0); // bot AI standing
-            m.var_12994 = port.runtime.As3.toUInt(0); // bot constraint
-            m.var_1075 = port.runtime.As3.toUInt(0); // bot dodge OFF
-            m.var_12755 = port.runtime.As3.toUInt(0); // bot jump OFF
-            m.var_10595 = port.runtime.As3.toUInt(0); // bot attack OFF
-            m.method_2645();
-            m.method_7839();
-            m.method_2221();
-            m.method_5021();
-            m.method_1044();
-            m.method_3663();
-            if (c != null && c.mItemManager != null) c.mItemManager.method_2259();
+            m.var_1685 = port.runtime.As3.toUInt(0); // bot AI standing
+            m.var_13060 = port.runtime.As3.toUInt(0); // bot constraint
+            m.var_1079 = port.runtime.As3.toUInt(0); // bot dodge OFF
+            m.var_12820 = port.runtime.As3.toUInt(0); // bot jump OFF
+            m.var_10648 = port.runtime.As3.toUInt(0); // bot attack OFF
+            m.method_2656();
+            m.method_7868();
+            m.method_2229();
+            m.method_5041();
+            m.method_1050();
+            m.method_3680();
+            if (c != null && c.mItemManager != null) c.mItemManager.method_2267();
             if (c != null && c.mTrainingManager != null) {
-                c.mTrainingManager.var_15255 = port.runtime.As3.toUInt(0);
+                c.mTrainingManager.var_15339 = port.runtime.As3.toUInt(0);
                 c.mTrainingManager.mbTrainingBotShouldJump = false;
                 c.mTrainingManager.mbTrainingBotShouldDodge = false;
                 c.mTrainingManager.mbTrainingBotShouldAttack = false;
@@ -399,7 +399,7 @@ class PeerTraining {
         if (c == null) return;
         try {
             if (port.runtime.As3.toBool(c.mbGameSteppingPaused)) {
-                c.method_6327(false);
+                c.method_6352(false);
             }
             var ms:UInt = port.runtime.As3.toUInt(c.mGameState);
             if ((ms & (32 | 2048)) != 0) {

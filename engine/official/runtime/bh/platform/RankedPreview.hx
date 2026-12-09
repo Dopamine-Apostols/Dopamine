@@ -122,10 +122,10 @@ class RankedPreview {
         var uid = port.runtime.As3.toInt(player.userID);
         if (uid <= 0) return false;
         try {
-            if (PlaylistType.PLAYLIST_RANKED1V1 != null && core.method_8457(PlaylistType.PLAYLIST_RANKED1V1, uid) != null) {
+            if (PlaylistType.PLAYLIST_RANKED1V1 != null && core.method_8490(PlaylistType.PLAYLIST_RANKED1V1, uid) != null) {
                 return true;
             }
-            if (PlaylistType.PLAYLIST_RANKED2V2 != null && core.method_8457(PlaylistType.PLAYLIST_RANKED2V2, uid) != null) {
+            if (PlaylistType.PLAYLIST_RANKED2V2 != null && core.method_8490(PlaylistType.PLAYLIST_RANKED2V2, uid) != null) {
                 return true;
             }
         } catch (_:Dynamic) {}

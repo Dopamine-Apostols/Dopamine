@@ -113,9 +113,9 @@ class TrainingMenu {
 
     static function registerNames():Void {
         try {
-            var loc:Dynamic = Class_262.var_6052;
-            if (loc == null || loc.var_15341 == null) return;
-            var table:haxe.ds.StringMap<Dynamic> = cast loc.var_15341;
+            var loc:Dynamic = Class_262.var_6082;
+            if (loc == null || loc.var_15426 == null) return;
+            var table:haxe.ds.StringMap<Dynamic> = cast loc.var_15426;
             for (d in defs()) {
                 table.set(labelKey(d), d.label);
                 for (i in 0...d.values.length) {
@@ -128,7 +128,7 @@ class TrainingMenu {
     }
 
     static function find(row:Dynamic):Null<RowDef> {
-        var e:Dynamic = row != null ? row.var_5193 : null;
+        var e:Dynamic = row != null ? row.var_5222 : null;
         if (e == null) return null;
         var idx = port.runtime.As3.toInt(e.index);
         if (idx < FIRST) return null;
@@ -144,10 +144,10 @@ class TrainingMenu {
             registerNames();
             for (d in defs()) {
                 if (d.enumValue == null) {
-                    d.enumValue = new Class_571(d.name, d.index, null);
+                    d.enumValue = new Class_573(d.name, d.index, null);
                 }
-                screen.method_6074(d.enumValue, labelKey(d), 4);
-                var list:Array<Dynamic> = screen.var_15288;
+                screen.method_6098(d.enumValue, labelKey(d), 4);
+                var list:Array<Dynamic> = screen.var_15372;
                 if (list != null && list.indexOf(d.enumValue) < 0) {
                     list.push(d.enumValue);
                 }
@@ -159,8 +159,8 @@ class TrainingMenu {
 
     static function state(screen:Dynamic, rowObj:Dynamic):Bool {
         if (find(rowObj) == null) return false;
-        var row:Class_704 = cast rowObj;
-        row.method_5161(true, false, false);
+        var row:Class_709 = cast rowObj;
+        row.method_5182(true, false, false);
         return true;
     }
 
@@ -169,8 +169,8 @@ class TrainingMenu {
         if (d == null) return false;
         var i = d.get();
         if (i < 0 || i >= d.values.length) i = 0;
-        var row:Class_704 = cast rowObj;
-        row.method_834(valueKey(d, i), null, null);
+        var row:Class_709 = cast rowObj;
+        row.method_840(valueKey(d, i), null, null);
         return true;
     }
 

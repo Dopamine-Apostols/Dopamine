@@ -25,7 +25,7 @@ class OnlineTraining {
 
     public static function isBot(ent:Dynamic):Bool {
         if (ent == null) return false;
-        return (port.runtime.As3.toUInt(ent.var_7849) & Entity.BOT) != 0 || ent.mAvatar != null;
+        return (port.runtime.As3.toUInt(ent.var_7882) & Entity.BOT) != 0 || ent.mAvatar != null;
     }
 
     public static function findDummy(c:Dynamic):Dynamic {

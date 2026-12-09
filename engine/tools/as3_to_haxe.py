@@ -11477,7 +11477,7 @@ def convert_type_tested_downcasts(span: str) -> str:
 
 
 TYPED_RETURN_HEAD_RE = re.compile(r"\bfunction\s+\w+\s*\([^)]*\)\s*:\s*(?P<type>[A-Z][\w.]*)\s*\{")
-LOCAL_RETURN_RE = re.compile(r"(?P<head>\breturn\s+)(?P<x>_loc\d+_)(?P<tail>\s*;)")
+LOCAL_RETURN_RE = re.compile(r"(?P<head>\breturn\s+)(?P<x>_loc\d+_(?:\.\w+)*)(?P<tail>\s*;)")
 
 
 def convert_type_tested_returns(span: str) -> str:
@@ -11495,10 +11495,13 @@ def convert_type_tested_returns(span: str) -> str:
 
         def rewrite(m: re.Match[str]) -> str:
             name = m.group("x")
-            declared = re.search(rf"\bvar\s+{name}\s*:\s*([\w.]+)", body)
+            if "." not in name:
+                declared = re.search(rf"\bvar\s+{name}\s*:\s*([\w.]+)", body)
+                if declared is None or declared.group(1) == returned:
+                    return m.group(0)
             tests = [body.find(f"{fn}({name}, {returned})") for fn in ("Std.isOfType", f"{AS3_HELPER}.isType")]
             tested = min((t for t in tests if t >= 0), default=-1)
-            if declared is None or declared.group(1) == returned or tested < 0 or tested > m.start():
+            if tested < 0 or tested > m.start():
                 return m.group(0)
             return f"{m.group('head')}cast {name}{m.group('tail')}"
 

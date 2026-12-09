@@ -137,30 +137,30 @@ class TrainingSync {
 
     static function readMenuField(m:Dynamic, idx:Int):Int {
         return switch (idx) {
-            case 12: port.runtime.As3.toBool(m.var_2835) ? 1 : 0;
-            case 18: port.runtime.As3.toInt(m.var_1677);
-            case 19: port.runtime.As3.toInt(m.var_12994);
-            case 20: port.runtime.As3.toInt(m.var_1075);
-            case 21: port.runtime.As3.toInt(m.var_12755);
-            case 22: port.runtime.As3.toInt(m.var_10595);
-            case 24: port.runtime.As3.toBool(m.var_2832) ? 1 : 0;
-            case 25: port.runtime.As3.toBool(m.var_8125) ? 1 : 0;
-            case 26: port.runtime.As3.toBool(m.var_11913) ? 1 : 0;
+            case 12: port.runtime.As3.toBool(m.var_2848) ? 1 : 0;
+            case 18: port.runtime.As3.toInt(m.var_1685);
+            case 19: port.runtime.As3.toInt(m.var_13060);
+            case 20: port.runtime.As3.toInt(m.var_1079);
+            case 21: port.runtime.As3.toInt(m.var_12820);
+            case 22: port.runtime.As3.toInt(m.var_10648);
+            case 24: port.runtime.As3.toBool(m.var_2845) ? 1 : 0;
+            case 25: port.runtime.As3.toBool(m.var_8162) ? 1 : 0;
+            case 26: port.runtime.As3.toBool(m.var_11971) ? 1 : 0;
             default: 0;
         };
     }
 
     static function writeMenuField(m:Dynamic, idx:Int, val:Int):Void {
         switch (idx) {
-            case 12: m.var_2835 = val != 0;
-            case 18: m.var_1677 = port.runtime.As3.toUInt(val);
-            case 19: m.var_12994 = port.runtime.As3.toUInt(val);
-            case 20: m.var_1075 = port.runtime.As3.toUInt(val);
-            case 21: m.var_12755 = port.runtime.As3.toUInt(val);
-            case 22: m.var_10595 = port.runtime.As3.toUInt(val);
-            case 24: m.var_2832 = val != 0;
-            case 25: m.var_8125 = val != 0;
-            case 26: m.var_11913 = val != 0;
+            case 12: m.var_2848 = val != 0;
+            case 18: m.var_1685 = port.runtime.As3.toUInt(val);
+            case 19: m.var_13060 = port.runtime.As3.toUInt(val);
+            case 20: m.var_1079 = port.runtime.As3.toUInt(val);
+            case 21: m.var_12820 = port.runtime.As3.toUInt(val);
+            case 22: m.var_10648 = port.runtime.As3.toUInt(val);
+            case 24: m.var_2845 = val != 0;
+            case 25: m.var_8162 = val != 0;
+            case 26: m.var_11971 = val != 0;
             default:
         }
     }
@@ -169,7 +169,7 @@ class TrainingSync {
         return try {
             switch (idx) {
                 case 18: port.runtime.As3.toInt(ScreenTrainingMenu.BOT_ATTACK_LABELS.length);
-                case 19: port.runtime.As3.toInt(ScreenTrainingMenu.var_3952.length);
+                case 19: port.runtime.As3.toInt(ScreenTrainingMenu.var_3973.length);
                 case 20: port.runtime.As3.toInt(ScreenTrainingMenu.BOT_CPU_LABELS.length);
                 case 21: port.runtime.As3.toInt(ScreenTrainingMenu.BOT_JUMP_LABELS.length);
                 case 22: port.runtime.As3.toInt(ScreenTrainingMenu.BOT_DODGE_LABELS.length);
@@ -201,7 +201,7 @@ class TrainingSync {
     // sees toggles/choices update right away without mutating live simulation state before P + 1.
     public static function onMenuRowValue(screen:Dynamic, rowObj:Dynamic):Bool {
         if (previewingUi || pendingMenuCount == 0 || !usable || screen == null) return false;
-        var e:Dynamic = rowObj != null ? rowObj.var_5193 : null;
+        var e:Dynamic = rowObj != null ? rowObj.var_5222 : null;
         if (e == null) return false;
         var idx = port.runtime.As3.toInt(e.index);
         if (!pendingMenuVal.exists(idx)) return false;
@@ -218,7 +218,7 @@ class TrainingSync {
     // Bot_ResetMode=26 depends on Bot_HealthResetToggle=24 and Bot_PositionResetToggle=25) while paused.
     public static function onMenuRowState(screen:Dynamic, rowObj:Dynamic):Bool {
         if (previewingUi || pendingMenuCount == 0 || !usable || screen == null) return false;
-        var e:Dynamic = rowObj != null ? rowObj.var_5193 : null;
+        var e:Dynamic = rowObj != null ? rowObj.var_5222 : null;
         if (e == null) return false;
         var idx = port.runtime.As3.toInt(e.index);
         if (idx != 19 && idx != 26) return false;
@@ -228,14 +228,14 @@ class TrainingSync {
         if (idx == 19) {
             var s18 = readMenuField(screen, 18);
             writeMenuField(screen, 18, pendingMenuVal.get(18));
-            try screen.method_7520(rowObj) catch (_:Dynamic) {}
+            try screen.method_7548(rowObj) catch (_:Dynamic) {}
             writeMenuField(screen, 18, s18);
         } else {
             var s24 = readMenuField(screen, 24);
             var s25 = readMenuField(screen, 25);
             if (pendingMenuVal.exists(24)) writeMenuField(screen, 24, pendingMenuVal.get(24));
             if (pendingMenuVal.exists(25)) writeMenuField(screen, 25, pendingMenuVal.get(25));
-            try screen.method_7520(rowObj) catch (_:Dynamic) {}
+            try screen.method_7548(rowObj) catch (_:Dynamic) {}
             writeMenuField(screen, 24, s24);
             writeMenuField(screen, 25, s25);
         }
@@ -270,7 +270,7 @@ class TrainingSync {
         if (core.mTrainingManager != null && (stepFrame % 5) == 1 && !(isRollback && stepFrame == snapFrame)) {
             var tm:Dynamic = core.mTrainingManager;
             tmSnapshots.set(stepFrame, {
-                resetTime: port.runtime.As3.toUInt(tm.var_15255),
+                resetTime: port.runtime.As3.toUInt(tm.var_15339),
                 shouldJump: port.runtime.As3.toBool(tm.mbTrainingBotShouldJump),
                 shouldDodge: port.runtime.As3.toBool(tm.mbTrainingBotShouldDodge),
                 shouldAttack: port.runtime.As3.toBool(tm.mbTrainingBotShouldAttack)
@@ -318,7 +318,7 @@ class TrainingSync {
         try {
             var hd:Dynamic = port.runtime.As3.index(ent.mHeroDataList, 0);
             if (hd != null) {
-                hd.var_12052 = hdId;
+                hd.var_12111 = hdId;
                 hd.mCostumeID = hdCostume;
                 hd.mRuneIndex = hdRune;
                 hd.mWeaponSkinValues = hdWepSkins;
@@ -336,7 +336,7 @@ class TrainingSync {
         if (c.mTrainingManager != null && tmSnapshots.exists(snapFrame)) {
             var tmSnap = tmSnapshots.get(snapFrame);
             var tm:Dynamic = c.mTrainingManager;
-            tm.var_15255 = tmSnap.resetTime;
+            tm.var_15339 = tmSnap.resetTime;
             tm.mbTrainingBotShouldJump = tmSnap.shouldJump;
             tm.mbTrainingBotShouldDodge = tmSnap.shouldDodge;
             tm.mbTrainingBotShouldAttack = tmSnap.shouldAttack;
@@ -369,21 +369,21 @@ class TrainingSync {
                 try {
                     var m:Dynamic = ScreenManager.screenTrainingMenu;
                     if (m != null) {
-                        m.var_2835 = firstSnap.itemsOn;
-                        m.var_3054 = firstSnap.botDmg;
-                        m.var_2832 = firstSnap.dmgReset;
-                        m.var_8125 = firstSnap.posReset;
-                        m.var_11913 = firstSnap.resetMode;
-                        m.var_1677 = firstSnap.botDiff;
-                        m.var_12994 = firstSnap.botConst;
-                        m.var_1075 = firstSnap.botDodge;
-                        m.var_12755 = firstSnap.botJump;
-                        m.var_10595 = firstSnap.botAtk;
-                        try m.method_7839() catch (_:Dynamic) {}
-                        try m.method_2221() catch (_:Dynamic) {}
-                        try m.method_5021() catch (_:Dynamic) {}
-                        try m.method_1044() catch (_:Dynamic) {}
-                        try m.method_3663() catch (_:Dynamic) {}
+                        m.var_2848 = firstSnap.itemsOn;
+                        m.var_3068 = firstSnap.botDmg;
+                        m.var_2845 = firstSnap.dmgReset;
+                        m.var_8162 = firstSnap.posReset;
+                        m.var_11971 = firstSnap.resetMode;
+                        m.var_1685 = firstSnap.botDiff;
+                        m.var_13060 = firstSnap.botConst;
+                        m.var_1079 = firstSnap.botDodge;
+                        m.var_12820 = firstSnap.botJump;
+                        m.var_10648 = firstSnap.botAtk;
+                        try m.method_7868() catch (_:Dynamic) {}
+                        try m.method_2229() catch (_:Dynamic) {}
+                        try m.method_5041() catch (_:Dynamic) {}
+                        try m.method_1050() catch (_:Dynamic) {}
+                        try m.method_3680() catch (_:Dynamic) {}
                     }
                     DummyDrift.mode = cast firstSnap.driftMode;
                     DummyRecovery.mode = cast firstSnap.recoveryMode;
@@ -404,16 +404,16 @@ class TrainingSync {
             execFrame: execFrame,
             senderSlot: senderSlot,
             seq: seq,
-            itemsOn: port.runtime.As3.toBool(m.var_2835),
-            botDmg: port.runtime.As3.toInt(m.var_3054),
-            dmgReset: port.runtime.As3.toBool(m.var_2832),
-            posReset: port.runtime.As3.toBool(m.var_8125),
-            resetMode: port.runtime.As3.toBool(m.var_11913),
-            botDiff: port.runtime.As3.toUInt(m.var_1677),
-            botConst: port.runtime.As3.toUInt(m.var_12994),
-            botDodge: port.runtime.As3.toUInt(m.var_1075),
-            botJump: port.runtime.As3.toUInt(m.var_12755),
-            botAtk: port.runtime.As3.toUInt(m.var_10595),
+            itemsOn: port.runtime.As3.toBool(m.var_2848),
+            botDmg: port.runtime.As3.toInt(m.var_3068),
+            dmgReset: port.runtime.As3.toBool(m.var_2845),
+            posReset: port.runtime.As3.toBool(m.var_8162),
+            resetMode: port.runtime.As3.toBool(m.var_11971),
+            botDiff: port.runtime.As3.toUInt(m.var_1685),
+            botConst: port.runtime.As3.toUInt(m.var_13060),
+            botDodge: port.runtime.As3.toUInt(m.var_1079),
+            botJump: port.runtime.As3.toUInt(m.var_12820),
+            botAtk: port.runtime.As3.toUInt(m.var_10648),
             driftMode: cast DummyDrift.mode,
             recoveryMode: cast DummyRecovery.mode,
             teamDamage: OnlineTraining.teamDamage
@@ -458,11 +458,11 @@ class TrainingSync {
         }
     }
 
-    // Intercept deterministic training setting changes in ScreenTrainingMenu.method_2960.
+    // Intercept deterministic training setting changes in ScreenTrainingMenu.method_2973.
     // Returns true if we took ownership (scheduled on both peers or blocked) and caller should skip local mutation.
     public static function onMenuChange(screen:Dynamic, rowObj:Dynamic, dir:Int):Bool {
         if (applyingRemote || !usable) return false;
-        var e:Dynamic = rowObj != null ? rowObj.var_5193 : null;
+        var e:Dynamic = rowObj != null ? rowObj.var_5222 : null;
         if (e == null) return false;
         var idx = port.runtime.As3.toInt(e.index);
         if (idx == 0) {
@@ -473,8 +473,8 @@ class TrainingSync {
             DummyDrift.show("Control Mode stays Player in 2v2 Online Training", 2500);
             return true;
         }
-        // Rows 4, 5, 16, 17, 23 only update their local menu selector in method_2960 and immediately
-        // call method_599, where onMenuAction intercepts BOTH left/right AND confirm presses with
+        // Rows 4, 5, 16, 17, 23 only update their local menu selector in method_2973 and immediately
+        // call method_602, where onMenuAction intercepts BOTH left/right AND confirm presses with
         // absolute values so peers can never drift.
         if (idx == 16 || idx == 17 || idx == 23) {
             return false;
@@ -500,12 +500,12 @@ class TrainingSync {
         return false;
     }
 
-    // Intercept immediate equip/damage actions in ScreenTrainingMenu.method_599
+    // Intercept immediate equip/damage actions in ScreenTrainingMenu.method_602
     // (Player_SpawnWeapon=4, Player_SpawnGadget=5, Bot_SpawnWeapon=16, Bot_SpawnGadget=17, Bot_SetDamage=23)
     // so both peers apply the exact absolute value at the same simulation frame inside onSimStep.
     public static function onMenuAction(screen:Dynamic, rowObj:Dynamic):Bool {
         if (applyingRemote || !usable) return false;
-        var e:Dynamic = rowObj != null ? rowObj.var_5193 : null;
+        var e:Dynamic = rowObj != null ? rowObj.var_5222 : null;
         if (e == null) return false;
         var idx = port.runtime.As3.toInt(e.index);
         if (idx == 4 || idx == 5) {
@@ -520,12 +520,12 @@ class TrainingSync {
             var isGadget = idx == 17 ? 1 : 0;
             var val = isGadget == 1
                 ? port.runtime.As3.toInt(screen.mEquipItemBotIdx)
-                : port.runtime.As3.toInt(screen.var_10813);
+                : port.runtime.As3.toInt(screen.var_10869);
             P2PSession.scheduleCommand(OnlineTraining.core(), CMD_PLAYER_EQUIP, (2 << 8) | isGadget, val, -1);
             return true;
         }
         if (idx == 23) {
-            var dmg = port.runtime.As3.toInt(screen.var_3054);
+            var dmg = port.runtime.As3.toInt(screen.var_3068);
             P2PSession.scheduleCommand(OnlineTraining.core(), CMD_SETTING, idx | SETTING_ABS_FLAG, dmg, -1);
             return true;
         }
@@ -544,22 +544,22 @@ class TrainingSync {
         }
     }
 
-    // Intercept pending hero/costume/color swaps when closing ScreenTrainingMenu (method_8833)
+    // Intercept pending hero/costume/color swaps when closing ScreenTrainingMenu (method_8867)
     // and broadcast them so both peers swap the exact entity, legend, costume, color, and stance together.
     public static function onMenuClose(m:Dynamic):Bool {
         if (applyingRemote || !usable || m == null) return false;
         var c = OnlineTraining.core();
         // Prevent mode/control switches from firing locally on close
-        m.var_14251 = m.var_2428;
-        m.var_2972 = m.var_1595;
+        m.var_14330 = m.var_2440;
+        m.var_2984 = m.var_1603;
 
-        var pHero = port.runtime.As3.toInt(m.var_1117);
-        var pCost = port.runtime.As3.toInt(m.var_3018);
-        var pCol = port.runtime.As3.toInt(m.var_15184);
-        var pHeroChanged = pHero != port.runtime.As3.toInt(m.var_4174);
+        var pHero = port.runtime.As3.toInt(m.var_1121);
+        var pCost = port.runtime.As3.toInt(m.var_3030);
+        var pCol = port.runtime.As3.toInt(m.var_15268);
+        var pHeroChanged = pHero != port.runtime.As3.toInt(m.var_4198);
         var pChanged = pHeroChanged
-            || pCost != port.runtime.As3.toInt(m.var_6884)
-            || pCol != port.runtime.As3.toInt(m.var_9145);
+            || pCost != port.runtime.As3.toInt(m.var_6914)
+            || pCol != port.runtime.As3.toInt(m.var_9191);
         if (pChanged) {
             if (pHero < 0) pHero = 0;
             if (pCost < 0) pCost = 0;
@@ -567,9 +567,9 @@ class TrainingSync {
             var rune = 0;
             try {
                 if (pHeroChanged) {
-                    var ht:Dynamic = port.runtime.As3.index(HeroType.var_10844, pHero);
+                    var ht:Dynamic = port.runtime.As3.index(HeroType.var_10900, pHero);
                     var prof:Dynamic = c.mProfileManager.GetProfileNameByInputIndex(0);
-                    var info:Dynamic = port.runtime.As3.imapGet(HeroType.var_2197, HeroType.method_5732(ht, null));
+                    var info:Dynamic = port.runtime.As3.imapGet(HeroType.var_2206, HeroType.method_5755(ht, null));
                     rune = port.runtime.As3.toInt(c.mProfileManager.GetRuneIndexForHeroAndScoringType(info, c.mGameSettings.mScoringType, prof));
                 } else {
                     var localEnt = OnlineTraining.findLocalHuman(c);
@@ -579,23 +579,23 @@ class TrainingSync {
             var a1 = ((rune & 0x0F) << 24) | ((OnlineTraining.localSlot & 0xFF) << 16) | (pHero & 0xFFFF);
             var a2 = ((pCost & 0xFFFF) << 16) | (safeCol & 0xFFFF);
             P2PSession.scheduleCommand(c, CMD_SWAP_HERO, a1, a2, -1);
-            m.var_4174 = pHero;
-            m.var_6884 = pCost;
-            m.var_9145 = pCol;
+            m.var_4198 = pHero;
+            m.var_6914 = pCost;
+            m.var_9191 = pCol;
         }
 
-        var bHero = port.runtime.As3.toInt(m.var_14948);
-        var bCost = port.runtime.As3.toInt(m.var_3717);
-        var bChanged = bHero != port.runtime.As3.toInt(m.var_7862)
-            || bCost != port.runtime.As3.toInt(m.var_15390);
+        var bHero = port.runtime.As3.toInt(m.var_15031);
+        var bCost = port.runtime.As3.toInt(m.var_3737);
+        var bChanged = bHero != port.runtime.As3.toInt(m.var_7895)
+            || bCost != port.runtime.As3.toInt(m.var_15474);
         if (bChanged) {
             if (bHero < 0) bHero = 0;
             if (bCost < 0) bCost = 0;
             var a1 = (2 << 16) | (bHero & 0xFFFF);
             var a2 = (bCost & 0xFFFF) << 16;
             P2PSession.scheduleCommand(c, CMD_SWAP_HERO, a1, a2, -1);
-            m.var_7862 = bHero;
-            m.var_15390 = bCost;
+            m.var_7895 = bHero;
+            m.var_15474 = bCost;
         }
         return false;
     }
@@ -632,7 +632,7 @@ class TrainingSync {
 
     static function findEnumByIndex(m:Dynamic, idx:Int):Dynamic {
         if (m == null) return null;
-        var enums:Array<Dynamic> = m.var_15288;
+        var enums:Array<Dynamic> = m.var_15372;
         if (enums != null) {
             for (e in enums) {
                 if (e != null && port.runtime.As3.toInt(e.index) == idx) return e;
@@ -643,27 +643,27 @@ class TrainingSync {
 
     static function findRowByIndex(m:Dynamic, idx:Int):{row:Dynamic, real:Bool} {
         if (m == null) return {row: null, real: false};
-        // Tabbed ScreenSettingsHub stores all rows in var_3096 (EnumValueMap) keyed by var_15288 enums;
-        // var_2341 is null for tabbed menus like ScreenTrainingMenu.
+        // Tabbed ScreenSettingsHub stores all rows in var_3110 (EnumValueMap) keyed by var_15372 enums;
+        // var_2352 is null for tabbed menus like ScreenTrainingMenu.
         var e = findEnumByIndex(m, idx);
-        if (e != null && m.var_3096 != null) {
-            var row:Dynamic = port.runtime.As3.imapGet(m.var_3096, e);
+        if (e != null && m.var_3110 != null) {
+            var row:Dynamic = port.runtime.As3.imapGet(m.var_3110, e);
             if (row != null) return {row: row, real: true};
         }
-        var rows:Dynamic = m.var_2341;
+        var rows:Dynamic = m.var_2352;
         if (rows != null) {
             var len = port.runtime.As3.toInt(rows.length);
             for (i in 0...len) {
                 var row:Dynamic = port.runtime.As3.index(rows, i);
-                var re:Dynamic = row != null ? row.var_5193 : null;
+                var re:Dynamic = row != null ? row.var_5222 : null;
                 if (re != null && port.runtime.As3.toInt(re.index) == idx) return {row: row, real: true};
             }
         }
-        // Remote peer has not opened ScreenTrainingMenu yet: pass a stub carrying var_5193 so
-        // method_2960 / method_599 still apply the gameplay state cleanly.
+        // Remote peer has not opened ScreenTrainingMenu yet: pass a stub carrying var_5222 so
+        // method_2973 / method_602 still apply the gameplay state cleanly.
         if (e != null) {
-            var stub = new Class_704();
-            stub.var_5193 = e;
+            var stub = new Class_709();
+            stub.var_5222 = e;
             return {row: stub, real: false};
         }
         return {row: null, real: false};
@@ -678,20 +678,20 @@ class TrainingSync {
                 case CMD_PAUSE:
                     var want = arg1 != 0;
                     paused = want;
-                    c.method_6327(want);
+                    c.method_6352(want);
                     c.mbGameIsStepping = false;
                 case CMD_STEP_FWD:
                     if (!paused) {
                         paused = true;
-                        c.method_6327(true);
+                        c.method_6352(true);
                     }
-                    c.var_11234 = 1;
+                    c.var_11291 = 1;
                 case CMD_STEP_BACK:
                     if (!paused) {
                         paused = true;
-                        c.method_6327(true);
+                        c.method_6352(true);
                     }
-                    c.var_11234 = -1;
+                    c.var_11291 = -1;
             }
         } catch (e:Dynamic) {
             Platform.log("training sync ctrl " + cmdId + ": " + Std.string(e));
@@ -756,10 +756,10 @@ class TrainingSync {
         if (hit.row == null) return;
 
         if (isAbs && idx == 23) {
-            m.var_3054 = arg2;
-            try m.method_599(hit.row) catch (_:Dynamic) {}
+            m.var_3068 = arg2;
+            try m.method_602(hit.row) catch (_:Dynamic) {}
         } else {
-            try m.method_2960(hit.row, arg2) catch (_:Dynamic) {}
+            try m.method_2973(hit.row, arg2) catch (_:Dynamic) {}
         }
 
         if (!isReplay) {
@@ -769,7 +769,7 @@ class TrainingSync {
 
         if (!isReplay && hit.real && port.runtime.As3.toBool(m.isActive)) {
             try m.UpdateValuesFromExternalSource(hit.row) catch (_:Dynamic) {}
-            try m.method_7520(hit.row) catch (_:Dynamic) {}
+            try m.method_7548(hit.row) catch (_:Dynamic) {}
             refreshMenu();
         }
     }
@@ -784,8 +784,8 @@ class TrainingSync {
             var hit = findRowByIndex(m, isGadget ? 17 : 16);
             if (hit.row == null) return;
             if (isGadget) m.mEquipItemBotIdx = port.runtime.As3.toUInt(val);
-            else m.var_10813 = port.runtime.As3.toUInt(val);
-            try m.method_599(hit.row) catch (_:Dynamic) {}
+            else m.var_10869 = port.runtime.As3.toUInt(val);
+            try m.method_602(hit.row) catch (_:Dynamic) {}
             if (!isReplay && hit.real && port.runtime.As3.toBool(m.isActive)) {
                 try m.UpdateValuesFromExternalSource(hit.row) catch (_:Dynamic) {}
                 refreshMenu();
@@ -806,7 +806,7 @@ class TrainingSync {
         c.mClientEnt = targetEnt;
         if (isGadget) m.mEquipItemPlayerIdx = port.runtime.As3.toUInt(val);
         else m.mPlayerWeaponSetting = port.runtime.As3.toUInt(val);
-        try m.method_599(hit.row) catch (_:Dynamic) {}
+        try m.method_602(hit.row) catch (_:Dynamic) {}
         c.mClientEnt = savedClient;
         if (slot != OnlineTraining.localSlot) {
             if (isGadget) m.mEquipItemPlayerIdx = savedVal;
@@ -869,16 +869,16 @@ class TrainingSync {
                     rec.newHdId, rec.newHdCostume, rec.newHdRune, rec.newHdWepSkins
                 );
                 if (rec.hasTransform && targetEnt.mCombatBroadcast != null) {
-                    targetEnt.mCombatBroadcast.var_10817 = port.runtime.As3.toUInt(1);
+                    targetEnt.mCombatBroadcast.var_10873 = port.runtime.As3.toUInt(1);
                 }
                 try targetEnt.ResetGfxType() catch (_:Dynamic) {}
                 return;
             }
         }
 
-        var heroCount = port.runtime.As3.toInt(HeroType.var_10844.length);
+        var heroCount = port.runtime.As3.toInt(HeroType.var_10900.length);
         if (heroIdx < 0 || heroIdx >= heroCount) heroIdx = 0;
-        var htCheck:Dynamic = port.runtime.As3.index(HeroType.var_10844, heroIdx);
+        var htCheck:Dynamic = port.runtime.As3.index(HeroType.var_10900, heroIdx);
         if (htCheck == null) return;
         var costCount = htCheck.mCostumes != null ? port.runtime.As3.toInt(htCheck.mCostumes.length) : 0;
         if (costCount <= 0 || costIdx < 0 || costIdx >= costCount) costIdx = 0;
@@ -897,7 +897,7 @@ class TrainingSync {
         try {
             var oldHd:Dynamic = port.runtime.As3.index(targetEnt.mHeroDataList, 0);
             if (oldHd != null) {
-                prevHdId = port.runtime.As3.toUInt(oldHd.var_12052);
+                prevHdId = port.runtime.As3.toUInt(oldHd.var_12111);
                 prevHdCostume = port.runtime.As3.toUInt(oldHd.mCostumeID);
                 prevHdRune = port.runtime.As3.toUInt(oldHd.mRuneIndex);
                 prevHdWepSkins = port.runtime.As3.toUInt(oldHd.mWeaponSkinValues);
@@ -909,67 +909,67 @@ class TrainingSync {
             if (prevHeroId > 0) prevHero = port.runtime.As3.index(HeroType.gHeroTypesByID, prevHeroId);
         } catch (_:Dynamic) {}
 
-        var newHeroId = port.runtime.As3.toInt(HeroType.method_5732(htCheck, null)) & 0xFFFF;
+        var newHeroId = port.runtime.As3.toInt(HeroType.method_5755(htCheck, null)) & 0xFFFF;
         var heroChanged = (Std.int(prevHdId) & 0xFFFF) != newHeroId;
-        var hasTransform = htCheck.var_7444 != null;
+        var hasTransform = htCheck.var_7475 != null;
 
-        // ScreenTrainingMenu.method_8833 calls LevelType.GetLevelByName(mPrevLevelName) right before
+        // ScreenTrainingMenu.method_8867 calls LevelType.GetLevelByName(mPrevLevelName) right before
         // reloading sound banks; if mPrevLevelName is null (never set outside Timed mode or on a peer
         // that never opened the menu), GetLevelByName throws Null access and leaves all banks unloaded.
         if (m.mPrevLevelName == null || port.runtime.As3.coerceString(m.mPrevLevelName) == "") {
             var lvName:String = null;
-            try lvName = port.runtime.As3.coerceString(c.var_14909.mLevelType.mLevelName) catch (_:Dynamic) {}
+            try lvName = port.runtime.As3.coerceString(c.var_14991.mLevelType.mLevelName) catch (_:Dynamic) {}
             m.mPrevLevelName = (lvName != null && lvName != "") ? lvName : "SmallBrawlhaven";
         }
 
         var savedClient = c.mClientEnt;
-        var sPH = m.var_1117; var sPC = m.var_3018; var sPCol = m.var_15184;
-        var sPOH = m.var_4174; var sPOC = m.var_6884; var sPOCol = m.var_9145;
-        var sBH = m.var_14948; var sBC = m.var_3717;
-        var sBOH = m.var_7862; var sBOC = m.var_15390;
+        var sPH = m.var_1121; var sPC = m.var_3030; var sPCol = m.var_15268;
+        var sPOH = m.var_4198; var sPOC = m.var_6914; var sPOCol = m.var_9191;
+        var sBH = m.var_15031; var sBC = m.var_3737;
+        var sBOH = m.var_7895; var sBOC = m.var_15474;
 
         // Guard mode/control diffs if the remote peer has never opened ScreenTrainingMenu yet
-        m.var_2428 = m.var_14251;
-        m.var_1595 = m.var_2972;
+        m.var_2440 = m.var_14330;
+        m.var_1603 = m.var_2984;
 
         if (target == 2) {
-            m.var_4174 = m.var_1117; m.var_6884 = m.var_3018; m.var_9145 = m.var_15184;
-            m.var_14948 = heroIdx; m.var_3717 = costIdx;
-            m.var_7862 = -1; m.var_15390 = -1;
+            m.var_4198 = m.var_1121; m.var_6914 = m.var_3030; m.var_9191 = m.var_15268;
+            m.var_15031 = heroIdx; m.var_3737 = costIdx;
+            m.var_7895 = -1; m.var_15474 = -1;
         } else {
             c.mClientEnt = targetEnt;
-            m.var_7862 = m.var_14948; m.var_15390 = m.var_3717;
-            m.var_1117 = heroIdx; m.var_3018 = costIdx; m.var_15184 = colId;
-            m.var_4174 = -1; m.var_6884 = -1; m.var_9145 = -1;
+            m.var_7895 = m.var_15031; m.var_15474 = m.var_3737;
+            m.var_1121 = heroIdx; m.var_3030 = costIdx; m.var_15268 = colId;
+            m.var_4198 = -1; m.var_6914 = -1; m.var_9191 = -1;
         }
 
         var swapFailed = false;
-        try m.method_8833() catch (e:Dynamic) {
+        try m.method_8867() catch (e:Dynamic) {
             swapFailed = true;
             Platform.log("training sync swap hero: " + Std.string(e) + haxe.CallStack.toString(haxe.CallStack.exceptionStack()));
         }
 
-        // Always guarantee sound banks are reloaded even if method_8833 threw partway through
+        // Always guarantee sound banks are reloaded even if method_8867 threw partway through
         if (swapFailed) {
             try {
                 var ents:Dynamic = c.mEntities;
                 var n = port.runtime.As3.toInt(ents.length);
                 for (i in 0...n) {
                     var ent:Dynamic = port.runtime.As3.index(ents, i);
-                    if (ent != null) ent.method_4745(false);
+                    if (ent != null) ent.method_4764(false);
                 }
             } catch (_:Dynamic) {}
         }
 
         // Enforce identical stance (rune), weapon clear, and transform/seq state on both peers
-        // regardless of local profile saved stances or partial method_8833 failures.
+        // regardless of local profile saved stances or partial method_8867 failures.
         if (heroChanged) {
             clearEquipped(targetEnt);
         }
         try {
             targetEnt.LoadHeroType(htCheck, port.runtime.As3.toUInt(rune));
             if (hasTransform && targetEnt.mCombatBroadcast != null) {
-                targetEnt.mCombatBroadcast.var_10817 = port.runtime.As3.toUInt(1);
+                targetEnt.mCombatBroadcast.var_10873 = port.runtime.As3.toUInt(1);
             }
             if (swapFailed) {
                 targetEnt.ResetGfxType();
@@ -978,7 +978,7 @@ class TrainingSync {
             }
             var hd:Dynamic = port.runtime.As3.index(targetEnt.mHeroDataList, 0);
             if (hd != null) {
-                hd.var_12052 = HeroType.method_2106(htCheck.var_12393, 0);
+                hd.var_12111 = HeroType.method_2114(htCheck.var_12455, 0);
                 hd.mRuneIndex = port.runtime.As3.toUInt(rune);
             }
         } catch (_:Dynamic) {}
@@ -990,7 +990,7 @@ class TrainingSync {
         try {
             var curHd:Dynamic = port.runtime.As3.index(targetEnt.mHeroDataList, 0);
             if (curHd != null) {
-                newHdId = port.runtime.As3.toUInt(curHd.var_12052);
+                newHdId = port.runtime.As3.toUInt(curHd.var_12111);
                 newHdCostume = port.runtime.As3.toUInt(curHd.mCostumeID);
                 newHdRune = port.runtime.As3.toUInt(curHd.mRuneIndex);
                 newHdWepSkins = port.runtime.As3.toUInt(curHd.mWeaponSkinValues);
@@ -1030,18 +1030,18 @@ class TrainingSync {
 
         c.mClientEnt = savedClient;
         if (target == 2) {
-            m.var_1117 = sPH; m.var_3018 = sPC; m.var_15184 = sPCol;
-            m.var_4174 = sPOH; m.var_6884 = sPOC; m.var_9145 = sPOCol;
-            m.var_14948 = heroIdx; m.var_3717 = costIdx;
-            m.var_7862 = heroIdx; m.var_15390 = costIdx;
+            m.var_1121 = sPH; m.var_3030 = sPC; m.var_15268 = sPCol;
+            m.var_4198 = sPOH; m.var_6914 = sPOC; m.var_9191 = sPOCol;
+            m.var_15031 = heroIdx; m.var_3737 = costIdx;
+            m.var_7895 = heroIdx; m.var_15474 = costIdx;
         } else if (target == OnlineTraining.localSlot) {
-            m.var_1117 = heroIdx; m.var_3018 = costIdx; m.var_15184 = colId;
-            m.var_4174 = heroIdx; m.var_6884 = costIdx; m.var_9145 = colId;
-            m.var_14948 = sBH; m.var_3717 = sBC; m.var_7862 = sBOH; m.var_15390 = sBOC;
+            m.var_1121 = heroIdx; m.var_3030 = costIdx; m.var_15268 = colId;
+            m.var_4198 = heroIdx; m.var_6914 = costIdx; m.var_9191 = colId;
+            m.var_15031 = sBH; m.var_3737 = sBC; m.var_7895 = sBOH; m.var_15474 = sBOC;
         } else {
-            m.var_1117 = sPH; m.var_3018 = sPC; m.var_15184 = sPCol;
-            m.var_4174 = sPOH; m.var_6884 = sPOC; m.var_9145 = sPOCol;
-            m.var_14948 = sBH; m.var_3717 = sBC; m.var_7862 = sBOH; m.var_15390 = sBOC;
+            m.var_1121 = sPH; m.var_3030 = sPC; m.var_15268 = sPCol;
+            m.var_4198 = sPOH; m.var_6914 = sPOC; m.var_9191 = sPOCol;
+            m.var_15031 = sBH; m.var_3737 = sBC; m.var_7895 = sBOH; m.var_15474 = sBOC;
         }
         refreshMenu();
     }

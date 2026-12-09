@@ -184,13 +184,13 @@ ENGINE_PATCHES = [
 PREVIEW_START = "      public function UpdatePlayerPreviews():Void\n      {\n"
 CLEAR_START = "      override public function OnClearScreen():Void\n      {\n"
 DESTROY_START = "      override public function OnDestroyScreen():Void\n      {\n"
-STATS_WRITE = ("      public function method_6586(param1:Dynamic, param2:String, param3:String = null, param4:Bool = false):Void\n"
+STATS_WRITE = ("      public function method_6611(param1:Dynamic, param2:String, param3:String = null, param4:Bool = false):Void\n"
                "      {\n")
 
 GAME_PATCHES = [
     ("HttpCall.hx",
-     "var_4823(var_12447.data,var_14604);",
-     "var_4823(port.runtime.AirCoerce.forCallee(var_4823, 0, var_12447.data),var_14604);"),
+     "var_4849(var_12511.data,var_14684);",
+     "var_4849(port.runtime.AirCoerce.forCallee(var_4849, 0, var_12511.data),var_14684);"),
     ("GameApp.hx", "         port.runtime.As3.nativeWindow(_loc4_).width = param1;\n"
      "         port.runtime.As3.nativeWindow(_loc4_).height = param2;\n",
      "         port.runtime.NcWindow.resize(param1,param2);\n"),
@@ -208,8 +208,8 @@ GAME_PATCHES = [
      "      public function onKeyDown(param1:KeyboardEvent):Void\n      {\n",
      "      public function onKeyDown(param1:KeyboardEvent):Void\n      {\n         if(bh.platform.Hooks.keyDown.fireUntilHandled1(param1)) return;\n"),
     ("GameCore.hx",
-     "      public function method_984():Bool\n      {\n",
-     "      public function method_984():Bool\n      {\n         bh.platform.Hooks.simulationFrame.fire1(this);\n"),
+     "      public function method_990():Bool\n      {\n",
+     "      public function method_990():Bool\n      {\n         bh.platform.Hooks.simulationFrame.fire1(this);\n"),
     ("Main.hx",
      "      public function onEnterFrame(param1:Event):Void\n      {\n",
      "      public function onEnterFrame(param1:Event):Void\n      {\n         bh.platform.Hooks.frameStarting.fire0();\n"),
@@ -223,29 +223,29 @@ GAME_PATCHES = [
      "               port.runtime.As3.setIndex(_loc8_.h, _loc6_, _loc7_);\n            }\n         }\n      }\n",
      "               port.runtime.As3.setIndex(_loc8_.h, _loc6_, _loc7_);\n            }\n         }\n         bh.platform.Hooks.stringsLoaded.fire1(this);\n      }\n"),
     ("PlayerInput.hx",
-     "      public function method_8299(param1:UInt):Void\n      {\n",
-     "      public function method_8299(param1:UInt):Void\n      {\n         if(bh.platform.Hooks.inputSampling.fireUntilHandled2(this,param1)) return;\n"),
+     "      public function method_8330(param1:UInt):Void\n      {\n",
+     "      public function method_8330(param1:UInt):Void\n      {\n         if(bh.platform.Hooks.inputSampling.fireUntilHandled2(this,param1)) return;\n"),
     ("PlayerInput.hx",
-     "            var_14079 = port.runtime.As3.toUInt(_loc7_);\n         }\n      }\n",
-     "            var_14079 = port.runtime.As3.toUInt(_loc7_);\n         }\n         bh.platform.Hooks.inputSampled.fire3(this,param1,var_14079);\n      }\n"),
+     "            var_14156 = port.runtime.As3.toUInt(_loc7_);\n         }\n      }\n",
+     "            var_14156 = port.runtime.As3.toUInt(_loc7_);\n         }\n         bh.platform.Hooks.inputSampled.fire3(this,param1,var_14156);\n      }\n"),
     ("ScreenTrainingMenu.hx",
-     "         method_6074(Class_571.Bot_ResetMode,\"UI_TrainingSettings_Bot_Reset_Mode\",4);\n      }\n",
-     "         method_6074(Class_571.Bot_ResetMode,\"UI_TrainingSettings_Bot_Reset_Mode\",4);\n         bh.platform.Hooks.trainingMenuBuilt.fire1(this);\n      }\n"),
+     "         method_6098(Class_573.Bot_ResetMode,\"UI_TrainingSettings_Bot_Reset_Mode\",4);\n      }\n",
+     "         method_6098(Class_573.Bot_ResetMode,\"UI_TrainingSettings_Bot_Reset_Mode\",4);\n         bh.platform.Hooks.trainingMenuBuilt.fire1(this);\n      }\n"),
     ("ScreenTrainingMenu.hx",
-     "      override public function method_7520(param1:Class_704):Void\n      {\n",
-     "      override public function method_7520(param1:Class_704):Void\n      {\n         if(bh.platform.Hooks.trainingRowState.fireUntilHandled2(this,param1)) return;\n"),
+     "      override public function method_7548(param1:Class_709):Void\n      {\n",
+     "      override public function method_7548(param1:Class_709):Void\n      {\n         if(bh.platform.Hooks.trainingRowState.fireUntilHandled2(this,param1)) return;\n"),
     ("ScreenTrainingMenu.hx",
-     "      override public function UpdateValuesFromExternalSource(param1:Class_704):Void\n      {\n",
-     "      override public function UpdateValuesFromExternalSource(param1:Class_704):Void\n      {\n         if(bh.platform.Hooks.trainingRowValue.fireUntilHandled2(this,param1)) return;\n"),
+     "      override public function UpdateValuesFromExternalSource(param1:Class_709):Void\n      {\n",
+     "      override public function UpdateValuesFromExternalSource(param1:Class_709):Void\n      {\n         if(bh.platform.Hooks.trainingRowValue.fireUntilHandled2(this,param1)) return;\n"),
     ("ScreenTrainingMenu.hx",
-     "      override public function method_2960(param1:Class_704, param2:Int):Bool\n      {\n",
-     "      override public function method_2960(param1:Class_704, param2:Int):Bool\n      {\n         if(bh.platform.Hooks.trainingRowChange.fireUntilHandled3(this,param1,param2)) return true;\n"),
+     "      override public function method_2973(param1:Class_709, param2:Int):Bool\n      {\n",
+     "      override public function method_2973(param1:Class_709, param2:Int):Bool\n      {\n         if(bh.platform.Hooks.trainingRowChange.fireUntilHandled3(this,param1,param2)) return true;\n"),
     ("ScreenTrainingMenu.hx",
-     "      override public function method_599(param1:Class_704):Void\n      {\n",
-     "      override public function method_599(param1:Class_704):Void\n      {\n         if(bh.platform.net.TrainingSync.onMenuAction(this,param1)) return;\n"),
+     "      override public function method_602(param1:Class_709):Void\n      {\n",
+     "      override public function method_602(param1:Class_709):Void\n      {\n         if(bh.platform.net.TrainingSync.onMenuAction(this,param1)) return;\n"),
     ("ScreenTrainingMenu.hx",
-     "      override public function method_8833():Void\n      {\n",
-     "      override public function method_8833():Void\n      {\n         if(bh.platform.net.TrainingSync.onMenuClose(this)) return;\n"),
+     "      override public function method_8867():Void\n      {\n",
+     "      override public function method_8867():Void\n      {\n         if(bh.platform.net.TrainingSync.onMenuClose(this)) return;\n"),
     ("ScreenTrainingMenu.hx",
      "                  if(!(!port.runtime.As3.toBool(_loc15_) && _loc7_))\n",
      "                  if(!(!port.runtime.As3.toBool(_loc15_) && _loc7_ && (!bh.platform.OnlineTraining.active || bh.platform.OnlineTraining.isBot(_loc14_))))\n"),
@@ -270,32 +270,32 @@ GAME_PATCHES = [
      DESTROY_START + "         bh.platform.Hooks.rankedPreviewCleared.fire1(this);\n"),
     # Online Training Mode (2v2 P2P rollback, shared pause/step, deterministic seed, multi-human bot check)
     ("GameCore.hx",
-     "         var_14909 = new Level(this);\n         if(param2 == null)\n         {\n",
-     "         var_14909 = new Level(this);\n         if(param2 == null) { param2 = bh.platform.net.PeerTraining.takeSeed(); }\n         if(param2 == null)\n         {\n"),
+     "         var_14991 = new Level(this);\n         if(param2 == null)\n         {\n",
+     "         var_14991 = new Level(this);\n         if(param2 == null) { param2 = bh.platform.net.PeerTraining.takeSeed(); }\n         if(param2 == null)\n         {\n"),
     ("GameCore.hx",
      "      public function BeginStatePause():Void\n      {\n",
      "      public function BeginStatePause():Void\n      {\n         if(bh.platform.Hooks.pauseMenuPausing.fireUntilHandled1(this)) return;\n"),
     ("GameCore.hx",
-     "      public function method_5055():Bool\n      {\n",
-     "      public function method_5055():Bool\n      {\n         if(ScreenManager.screenTrainingMenu != null && port.runtime.As3.toBool(ScreenManager.screenTrainingMenu.isActive)) return true;\n"),
+     "      public function method_5075():Bool\n      {\n",
+     "      public function method_5075():Bool\n      {\n         if(ScreenManager.screenTrainingMenu != null && port.runtime.As3.toBool(ScreenManager.screenTrainingMenu.isActive)) return true;\n"),
     ("GameCore.hx",
-     "         _loc4_ = (_loc2_) ? mServerTimeThisTick : mTimeThisTick;\n         _loc5_ = (_loc2_) ? mServerTimeLastTick : var_1192;\n",
-     "         bh.platform.Hooks.beforeSimulation.fire1(this);\n         _loc4_ = (_loc2_) ? mServerTimeThisTick : mTimeThisTick;\n         _loc5_ = (_loc2_) ? mServerTimeLastTick : var_1192;\n"),
+     "         _loc4_ = (_loc2_) ? mServerTimeThisTick : mTimeThisTick;\n         _loc5_ = (_loc2_) ? mServerTimeLastTick : var_1196;\n",
+     "         bh.platform.Hooks.beforeSimulation.fire1(this);\n         _loc4_ = (_loc2_) ? mServerTimeThisTick : mTimeThisTick;\n         _loc5_ = (_loc2_) ? mServerTimeLastTick : var_1196;\n"),
     ("GameCore.hx",
-     "                  _loc11_.mPlayerInput.method_8299(_loc7_);\n               }\n            }\n",
-     "                  _loc11_.mPlayerInput.method_8299(_loc7_);\n               }\n            }\n            bh.platform.Hooks.inputsFlushed.fire1(_loc7_);\n"),
+     "                  _loc11_.mPlayerInput.method_8330(_loc7_);\n               }\n            }\n",
+     "                  _loc11_.mPlayerInput.method_8330(_loc7_);\n               }\n            }\n            bh.platform.Hooks.inputsFlushed.fire1(_loc7_);\n"),
     ("GameCore.hx",
-     "            SoundManager.var_15487 = _loc17_;\n",
-     "            SoundManager.var_15487 = _loc17_;\n            bh.platform.net.TrainingSync.onSimStep(this,_loc17_);\n"),
+     "            SoundManager.var_15570 = _loc17_;\n",
+     "            SoundManager.var_15570 = _loc17_;\n            bh.platform.net.TrainingSync.onSimStep(this,_loc17_);\n"),
     ("GameCore.hx",
-     "               else if((method_3212()))\n               {\n                  return true;\n               }\n",
-     "               else if(bh.platform.net.TrainingSync.pauseKey(this,\"F7\",0))\n               {\n                  return true;\n               }\n               else if((method_3212()))\n               {\n                  return true;\n               }\n"),
+     "               else if((method_3227()))\n               {\n                  return true;\n               }\n",
+     "               else if(bh.platform.net.TrainingSync.pauseKey(this,\"F7\",0))\n               {\n                  return true;\n               }\n               else if((method_3227()))\n               {\n                  return true;\n               }\n"),
     ("GameCore.hx",
-     "            case 37:\n               if(method_2376(GetTimeHeld(param1,param2)))\n",
-     "            case 37:\n               if(bh.platform.net.TrainingSync.pauseKey(this,\"F6\",GetTimeHeld(param1,param2))) return true;\n               if(method_2376(GetTimeHeld(param1,param2)))\n"),
+     "            case 37:\n               if(method_2385(GetTimeHeld(param1,param2)))\n",
+     "            case 37:\n               if(bh.platform.net.TrainingSync.pauseKey(this,\"F6\",GetTimeHeld(param1,param2))) return true;\n               if(method_2385(GetTimeHeld(param1,param2)))\n"),
     ("GameCore.hx",
-     "            case 38:\n               if(method_2623(GetTimeHeld(param1,param2)))\n",
-     "            case 38:\n               if(bh.platform.net.TrainingSync.pauseKey(this,\"F5\",GetTimeHeld(param1,param2))) return true;\n               if(method_2623(GetTimeHeld(param1,param2)))\n"),
+     "            case 38:\n               if(method_2634(GetTimeHeld(param1,param2)))\n",
+     "            case 38:\n               if(bh.platform.net.TrainingSync.pauseKey(this,\"F5\",GetTimeHeld(param1,param2))) return true;\n               if(method_2634(GetTimeHeld(param1,param2)))\n"),
     ("TrainingManager.hx",
      "         if(param1 == owner.mClientEnt)\n         {\n            SetClientReactSettings(param1,param2);\n",
      "         if(param1 == owner.mClientEnt || !bh.platform.OnlineTraining.isBot(param1))\n         {\n            SetClientReactSettings(param1,param2);\n"),
@@ -303,8 +303,8 @@ GAME_PATCHES = [
      "         if(param1 == owner.mClientEnt)\n         {\n            return SetClientDeathSettings(param1,param2);\n",
      "         if(param1 == owner.mClientEnt || !bh.platform.OnlineTraining.isBot(param1))\n         {\n            return SetClientDeathSettings(param1,param2);\n"),
     ("TrainingManager.hx",
-     "         if(param1 == owner.mClientEnt)\n         {\n            method_6061(param1,param2);\n",
-     "         if(param1 == owner.mClientEnt || !bh.platform.OnlineTraining.isBot(param1))\n         {\n            method_6061(param1,param2);\n"),
+     "         if(param1 == owner.mClientEnt)\n         {\n            method_6085(param1,param2);\n",
+     "         if(param1 == owner.mClientEnt || !bh.platform.OnlineTraining.isBot(param1))\n         {\n            method_6085(param1,param2);\n"),
     # Profile Analyzer: dropdown hooks across HubScreenLobby, HubScreenFriends, HubScreenClan, ScreenParty + UI input hook
     ("HubScreenLobby.hx",
      "            mUpdateDropDown = true;\n            UpdateDropdownOptions();\n            mDropdownMenu.Show();\n",
@@ -342,9 +342,9 @@ GAME_PATCHES = [
      "         var _loc2_:Entity = mOwnerEnt;\n"
      "         bh.platform.CrossoverToggle.beginPower(_loc2_,_loc1_);\n"),
     ("ActivePower.hx",
-     "               _loc10_ = mOwnerEnt.mCosmetic_RotationOffsetY;\n"
+     "               _loc10_ = mOwnerEnt.mCostumeType;\n"
      "               _loc11_ = port.runtime.As3.coerceString(_loc8_.soundName);\n",
-     "               _loc10_ = bh.platform.CrossoverToggle.shouldRevertPower(mOwnerEnt,mPowerType) ? null : mOwnerEnt.mCosmetic_RotationOffsetY;\n"
+     "               _loc10_ = bh.platform.CrossoverToggle.shouldRevertPower(mOwnerEnt,mPowerType) ? null : mOwnerEnt.mCostumeType;\n"
      "               _loc11_ = port.runtime.As3.coerceString(_loc8_.soundName);\n"),
     ("PowerType.hx",
      "            if(param1 != null)\n"
@@ -369,8 +369,8 @@ GAME_PATCHES = [
      "               param3 = null;\n"
      "            }\n"),
     ("CombatState.hx",
-     "                  _loc24_ = cast(_loc10_.mCosmetic_RotationOffsetY);\n",
-     "                  _loc24_ = bh.platform.CrossoverToggle.shouldRevertPower(_loc10_,param2) ? null : cast(_loc10_.mCosmetic_RotationOffsetY);\n"),
+     "                  _loc28_ = cast(_loc12_.mCostumeType);\n",
+     "                  _loc28_ = bh.platform.CrossoverToggle.shouldRevertPower(_loc12_,param2) ? null : cast(_loc12_.mCostumeType);\n"),
     ("Entity.hx",
      "            if(port.runtime.As3.hasKey(StringMap.reserved, _loc5_))\n"
      "            {\n"
@@ -399,17 +399,15 @@ GAME_PATCHES = [
      "            _loc17_ = port.runtime.As3.toUInt(port.runtime.As3.numeric('+', _loc17_, 16));\n"
      "            bh.platform.GameReviewRecorder.onSimTick(this,_loc17_);\n"),
     ("Entity.hx",
-     "         mDodgeDuration = port.runtime.As3.toUInt(_loc16_.mDodgeID);\n",
-     "         mDodgeDuration = port.runtime.As3.toUInt(_loc16_.mDodgeID);\n"
+     "         mDodgeDuration = port.runtime.As3.toUInt(param2);\n",
+     "         mDodgeDuration = port.runtime.As3.toUInt(param2);\n"
      "         bh.platform.GameReviewRecorder.onDodge(this,param1,param2);\n"),
     ("Entity.hx",
      "            mbCosmetic_WasHitThisFrame = true;\n",
      "            mbCosmetic_WasHitThisFrame = true;\n"
      "            bh.platform.GameReviewRecorder.onDash(this,param1);\n"),
     ("Entity.hx",
-     "         mLastTimeDroppedThrough = port.runtime.As3.toUInt(0);\n"
      "         var _loc7_:Float = (param2) ? 0.86 : 1.0;\n",
-     "         mLastTimeDroppedThrough = port.runtime.As3.toUInt(0);\n"
      "         bh.platform.GameReviewRecorder.onJump(this,param1);\n"
      "         var _loc7_:Float = (param2) ? 0.86 : 1.0;\n"),
     ("Entity.hx",
@@ -423,21 +421,21 @@ GAME_PATCHES = [
      "         var _loc6_:Entity = (cast port.runtime.As3.imapGet(owner.mEntitiesHash, port.runtime.As3.toInt(param3.sourceEntID)) : Entity);\n"
      "         bh.platform.GameReviewRecorder.onClash(owner,param1,_loc5_,_loc6_);\n"),
     ("CombatManager.hx",
-     "         if(param3.mCombatBroadcast.mEquippedItem != null)\n"
+     "         if(param3.mCombatState.mEquippedItem != null)\n"
      "         {\n"
-     "            param3.mCombatBroadcast.mEquippedItem.mDamageTakenWhileEquipped += param4;\n"
+     "            param3.mCombatState.mEquippedItem.mDamageTakenWhileEquipped += param4;\n"
      "         }\n"
      "      }\n",
-     "         if(param3.mCombatBroadcast.mEquippedItem != null)\n"
+     "         if(param3.mCombatState.mEquippedItem != null)\n"
      "         {\n"
-     "            param3.mCombatBroadcast.mEquippedItem.mDamageTakenWhileEquipped += param4;\n"
+     "            param3.mCombatState.mEquippedItem.mDamageTakenWhileEquipped += param4;\n"
      "         }\n"
      "         bh.platform.GameReviewRecorder.onDamage(param1,param2,param3,param4,param5,param7);\n"
      "      }\n"),
     ("CombatState.hx",
-     "            if(!port.runtime.As3.toBool(_loc7_.mbIsTaunt) && !port.runtime.As3.toBool(_loc7_.mbIsThrow) && mActivePower != null && !port.runtime.As3.toBool(mActivePower.bBackgroundPower))\n"
+     "mActivePower != null && !port.runtime.As3.toBool(mActivePower.bBackgroundPower))\n"
      "            {\n",
-     "            if(!port.runtime.As3.toBool(_loc7_.mbIsTaunt) && !port.runtime.As3.toBool(_loc7_.mbIsThrow) && mActivePower != null && !port.runtime.As3.toBool(mActivePower.bBackgroundPower))\n"
+     "mActivePower != null && !port.runtime.As3.toBool(mActivePower.bBackgroundPower))\n"
      "            {\n"
      "               bh.platform.GameReviewRecorder.onPowerUsed(mActivePower.mOwnerEnt,param1,_loc7_,param2);\n"),
     ("CombatState.hx",

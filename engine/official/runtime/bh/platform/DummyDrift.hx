@@ -205,7 +205,7 @@ class DummyDrift {
         if (RemoteInput.bitsAt(state, time) != bits) {
             RemoteInput.feed(state, time, bits);
         }
-        state.var_14079 = bits;
+        state.var_14156 = bits;
         Hooks.inputSampled.fire3(state, time, bits);
         return true;
     }

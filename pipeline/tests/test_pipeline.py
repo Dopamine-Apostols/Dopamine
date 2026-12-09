@@ -509,10 +509,10 @@ class TestRankedPreviewHooks(unittest.TestCase):
                 "PlaylistType.hx": "class PlaylistType { public static var PLAYLIST_RANKED1V1:Dynamic = {mPlacementGames: 10}; public static var PLAYLIST_RANKED2V2:Dynamic = {mPlacementGames: 0}; }",
                 "RatingInfo.hx": 'class RatingInfo { public static var TIER_NAMES = ["Unranked","Tin","Bronze","Silver","Gold","Platinum","Diamond"]; public static var STAR_RATING_DIAMOND = 31; public static var STAR_RANKING = [0,200,720]; public static function CalculateStarRating(e:Int):Int return 20; public static function GetTierFromIndex(s:Int):String return s == 31 ? "Diamond" : (s >= 19 && s <= 24 ? "Gold" : (s >= 7 && s <= 12 ? "Bronze" : "Unranked")); public static function GetNotchFromIndex(s:Int):Int return (s - 1) % 6; }',
                 "UIRank.hx": "class UIRank { public static function ShouldHideNotches(s:Int):Bool return s >= 31; }",
-                "GameUtil.hx": "class GameUtil { public static function method_792(p:String, b:Bool):Dynamic return null; }",
+                "GameUtil.hx": "class GameUtil { public static function method_797(p:String, b:Bool):Dynamic return null; }",
                 "HeroType.hx": "class HeroType { public static var gHeroTypesByID:Array<Dynamic> = null; }",
-                "HeroData.hx": "class HeroData { public var var_12050:Int = 0; public function new(id:Int = 0) { var_12050 = id; } }",
-                "UIManager.hx": "class UIManager { public static var var_12390:haxe.ds.StringMap<Dynamic> = null; public static function LoadImage2D(f:String):Dynamic return null; public static function CreateUIObject(a:String, b:String):Dynamic return null; }",
+                "HeroData.hx": "class HeroData { public var var_12109:Int = 0; public function new(id:Int = 0) { var_12109 = id; } }",
+                "UIManager.hx": "class UIManager { public static var var_12452:haxe.ds.StringMap<Dynamic> = null; public static function LoadImage2D(f:String):Dynamic return null; public static function CreateUIObject(a:String, b:String):Dynamic return null; }",
                 "bh/platform/Platform.hx": "package bh.platform; class Platform { public static function log(s:String) {} }",
                 "TestRankedMain.hx": """
 import bh.platform.RankedLine;
@@ -593,8 +593,8 @@ class TestRankedMain {
         assertEq(tNew.complete(), true, "new duo complete");
 
         // 5. Unranked/private 1v1 hides Elo stake, ignores preview eloRating, and parses patch-proof fields
-        var coreStub:Dynamic = {method_7543: function(a:Dynamic, b:Bool) return a.mCharName, method_8457: function(p:Dynamic, u:Int) return null, mHeroRatingHash: null};
-        var pStub:Dynamic = {userID: 5156845, eloRating: 9999, clanName: {mCharName: "CLAN"}, var_6418: {mCharName: "Opp"}, var_2878: new HeroData(39)};
+        var coreStub:Dynamic = {method_7571: function(a:Dynamic, b:Bool) return a.mCharName, method_8490: function(p:Dynamic, u:Int) return null, mHeroRatingHash: null};
+        var pStub:Dynamic = {userID: 5156845, eloRating: 9999, clanName: {mCharName: "CLAN"}, var_6446: {mCharName: "Opp"}, var_2890: new HeroData(39)};
         var casual = RankedStats.fromPreview(coreStub, pStub, false);
         assertEq(casual.name, "Opp", "casual reads non-clan mCharName");
         assertEq(casual.legendId, 39, "casual reads HeroData var_* id");
@@ -610,28 +610,28 @@ class TestRankedMain {
         assertEq(RankedStats.teamCacheGet(2768493, 20000) != null, true, "team cache hit");
         assertEq(RankedStats.teamCacheGet(2768493, 91000), null, "team cache expired");
 
-        // 6. fromTeamPreview calls 3-arg method_4607 and falls back to mBestThreeTeams
+        // 6. fromTeamPreview calls 3-arg method_4626 and falls back to mBestThreeTeams
         var called3Args = false;
         var teamCoreStub:Dynamic = {
-            method_7543: function(a:Dynamic, b:Bool) return a.mCharName,
-            method_4607: function(a:Int, b:Int, c:Int) {
+            method_7571: function(a:Dynamic, b:Bool) return a.mCharName,
+            method_4626: function(a:Int, b:Int, c:Int) {
                 called3Args = true;
                 return {games: 40, bestRating: 2150, rank: 12, starRating: 31, eloRating: 2100, toString: function() return "Wins: 25"};
             },
             mBestThreeTeams: null
         };
-        var tp1:Dynamic = {userID: 100, var_6418: {mCharName: "Alice"}};
-        var tp2:Dynamic = {userID: 200, var_6418: {mCharName: "Bob"}};
+        var tp1:Dynamic = {userID: 100, var_6446: {mCharName: "Alice"}};
+        var tp2:Dynamic = {userID: 200, var_6446: {mCharName: "Bob"}};
         var localTeam = RankedStats.fromTeamPreview(teamCoreStub, tp1, tp2);
-        assertEq(called3Args, true, "fromTeamPreview calls 3-arg method_4607");
+        assertEq(called3Args, true, "fromTeamPreview calls 3-arg method_4626");
         assertEq(localTeam.elo, 2100, "local team elo");
         assertEq(localTeam.peak, 2150, "local team peak");
         assertEq(localTeam.wins, 25, "local team wins");
         assertEq(localTeam.games, 40, "local team games");
 
         var bestThreeCoreStub:Dynamic = {
-            method_7543: function(a:Dynamic, b:Bool) return a.mCharName,
-            method_4607: function(a:Int, b:Int, c:Int) return null,
+            method_7571: function(a:Dynamic, b:Bool) return a.mCharName,
+            method_4626: function(a:Int, b:Int, c:Int) return null,
             mBestThreeTeams: [
                 {userID: 200, userIDTwo: 100, games: 15, rank: 5, starRating: 31, eloRating: 2300, bestRating: 0, toString: function() return "Wins: 11"}
             ]
@@ -809,10 +809,10 @@ class TestProfileAnalyzer(unittest.TestCase):
                 "PlaylistType.hx": "class PlaylistType { public static var PLAYLIST_RANKED1V1:Dynamic = {mPlacementGames: 10}; public static var PLAYLIST_RANKED2V2:Dynamic = {mPlacementGames: 0}; }",
                 "RatingInfo.hx": 'class RatingInfo { public static var TIER_NAMES = ["Unranked","Tin","Bronze","Silver","Gold","Platinum","Diamond"]; public static var STAR_RATING_DIAMOND = 31; public static var STAR_RANKING = [0,200,720]; public static function CalculateStarRating(e:Int):Int return e >= 2000 ? 31 : (e >= 1680 ? 25 : 19); public static function GetTierFromIndex(s:Int):String return s == 31 ? "Diamond" : (s >= 25 ? "Platinum" : (s >= 19 ? "Gold" : "Unranked")); public static function GetNotchFromIndex(s:Int):Int return (s - 1) % 6; }',
                 "UIRank.hx": "class UIRank { public static function ShouldHideNotches(s:Int):Bool return s >= 31; }",
-                "GameUtil.hx": "class GameUtil { public static function method_792(p:String, b:Bool):Dynamic return null; }",
+                "GameUtil.hx": "class GameUtil { public static function method_797(p:String, b:Bool):Dynamic return null; }",
                 "HeroType.hx": 'class HeroType { public static var gHeroTypesByID:Array<Dynamic> = [null, null, null, {mDisplayName:"Bödvar", mPortrait:"a_Portrait_Bodvar", mBaseWeapon1:"Hammer", mBaseWeapon2:"Sword"}, {mDisplayName:"Cassidy", mPortrait:"a_Portrait_Cassidy", mBaseWeapon1:"Pistol", mBaseWeapon2:"Hammer"}]; }',
-                "HeroData.hx": "class HeroData { public var var_12050:Int = 0; public function new(id:Int = 0) { var_12050 = id; } }",
-                "UIManager.hx": "class UIManager { public static var var_12390:haxe.ds.StringMap<Dynamic> = null; public static function LoadImage2D(f:String):Dynamic return null; public static function CreateUIObject(a:String, b:String):Dynamic return null; }",
+                "HeroData.hx": "class HeroData { public var var_12109:Int = 0; public function new(id:Int = 0) { var_12109 = id; } }",
+                "UIManager.hx": "class UIManager { public static var var_12452:haxe.ds.StringMap<Dynamic> = null; public static function LoadImage2D(f:String):Dynamic return null; public static function CreateUIObject(a:String, b:String):Dynamic return null; }",
                 "bh/platform/Platform.hx": "package bh.platform; class Platform { public static function log(s:String) {} }",
                 "TestProfileMain.hx": """
 import bh.platform.ProfileStats;
@@ -2142,7 +2142,7 @@ class Hooks {
 """,
                 "ScreenTrainingMenu.hx": """class ScreenTrainingMenu {
     public static var BOT_ATTACK_LABELS:Array<Int> = [10,11,12,13,14,9,3,4,5,6,7,8];
-    public static var var_3952:Array<Int> = [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15];
+    public static var var_3973:Array<Int> = [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15];
     public static var BOT_CPU_LABELS:Array<Int> = [9999,0,1,8,2,4,9,10,6,5,8888];
     public static var BOT_JUMP_LABELS:Array<Int> = [9999,0,8,4,8888];
     public static var BOT_DODGE_LABELS:Array<Int> = [9999,1,2,3,11,7,8,8888];
@@ -2157,11 +2157,11 @@ class Hooks {
                 "ItemData.hx": """class ItemData {
     public static var sItemIdCounter:UInt = 0;
     public var mItemType:Dynamic;
-    public var var_12108:UInt;
+    public var var_12167:UInt;
     public var mOwnerEntityID:UInt;
     public function new(it:Dynamic, _t:UInt = 0, id:UInt = 0, own:UInt = 0) {
         mItemType = it;
-        var_12108 = id != 0 ? id : (++sItemIdCounter);
+        var_12167 = id != 0 ? id : (++sItemIdCounter);
         mOwnerEntityID = own;
     }
     public function DestroyItemData():Void {}
@@ -2173,11 +2173,11 @@ class Hooks {
 }
 """,
                 "HeroType.hx": """class HeroType {
-    public static var var_10844:Array<Dynamic> = [];
+    public static var var_10900:Array<Dynamic> = [];
     public static var gHeroTypesByID:Array<Dynamic> = [];
-    public static var var_2197:haxe.ds.IntMap<Dynamic> = new haxe.ds.IntMap();
-    public static function method_5732(h:Dynamic, _:Dynamic):Int return h.var_12393;
-    public static function method_2106(id:Int, _:Int):Int return id;
+    public static var var_2206:haxe.ds.IntMap<Dynamic> = new haxe.ds.IntMap();
+    public static function method_5755(h:Dynamic, _:Dynamic):Int return h.var_12455;
+    public static function method_2114(id:Int, _:Int):Int return id;
 }
 """,
                 "ColorSchemeType.hx": """class ColorSchemeType {
@@ -2185,8 +2185,8 @@ class Hooks {
     public static var gColorSchemeById:Array<Dynamic> = [{mColorSchemeID: 0}, {mColorSchemeID: 1}];
 }
 """,
-                "Class_704.hx": """class Class_704 {
-    public var var_5193:Dynamic;
+                "Class_709.hx": """class Class_709 {
+    public var var_5222:Dynamic;
     public function new() {}
 }
 """,
@@ -2221,15 +2221,15 @@ typedef SnapState = {
 };
 
 class SimEntity {
-    public var var_7849:UInt;
+    public var var_7882:UInt;
     public var mAvatar:Dynamic;
     public var mEntFlags:UInt;
-    public var var_14131:Dynamic; // HeroType
+    public var var_13101:Dynamic; // HeroType
     public var mRuneIndex:UInt = 0;
     public var mAnimSpeed:Float = 1.0;
     public var mCosmetic_RotationOffsetY:Dynamic;
-    public var var_6684:Dynamic;
-    public var var_14685:Dynamic;
+    public var var_6711:Dynamic;
+    public var var_14766:Dynamic;
     public var mWeaponSkin1:Dynamic;
     public var mWeaponSkin2:Dynamic;
     public var mAirFriction:Dynamic;
@@ -2242,21 +2242,21 @@ class SimEntity {
     public var velX:Float = 0.0;
     public var velY:Float = 0.0;
     public var mCurrHP:Int = 0;
-    public var var_2936:Int = 0;
+    public var var_2947:Int = 0;
     public var mCurrLives:Int = 3;
     public var mStunTimeStamp:Int = 0;
     public var speed:Float = 5.0;
 
     public function new(entId:UInt, isBot:Bool, hero:Dynamic, startX:Float) {
         mEntFlags = entId;
-        var_7849 = isBot ? Entity.BOT : Entity.LOCAL;
+        var_7882 = isBot ? Entity.BOT : Entity.LOCAL;
         mAvatar = isBot ? {} : null;
         posX = startX;
         mGfx = {mSeq: {mEnvironmentalRunScale: 1.0}};
         mCombatBroadcast = {
             mEquippedItem: null,
             mPickedUpItemTimestamp: (0 : UInt),
-            var_10817: (0 : UInt),
+            var_10873: (0 : UInt),
             EquipItem: function(t:UInt, item:ItemData):Void {
                 mCombatBroadcast.mEquippedItem = item;
                 mCombatBroadcast.mPickedUpItemTimestamp = t;
@@ -2264,15 +2264,15 @@ class SimEntity {
         };
         mPlayerInput = {
             mConfirmedInputs: ([new InputState(0, 0)] : Array<Dynamic>),
-            var_14079: (0 : UInt),
+            var_14156: (0 : UInt),
             mPlayerEnt: this,
             owner: null
         };
-        mHeroDataList = [{var_12052: hero.var_12393, mCostumeID: 0, mRuneIndex: (0 : UInt), mWeaponSkinValues: (0 : UInt)}];
+        mHeroDataList = [{var_12111: hero.var_12455, mCostumeID: 0, mRuneIndex: (0 : UInt), mWeaponSkinValues: (0 : UInt)}];
         LoadHeroType(hero, 0);
         mCosmetic_RotationOffsetY = hero.mCostumes[0];
-        var_6684 = mCosmetic_RotationOffsetY;
-        var_14685 = ColorSchemeType.gColorSchemeById[0];
+        var_6711 = mCosmetic_RotationOffsetY;
+        var_14766 = ColorSchemeType.gColorSchemeById[0];
     }
 
     public function get_mPhysPosX():Float return posX;
@@ -2281,7 +2281,7 @@ class SimEntity {
     public function get_mVelocityY():Float return velY;
 
     public function LoadHeroType(h:Dynamic, rune:UInt):Void {
-        var_14131 = h;
+        var_13101 = h;
         mRuneIndex = rune;
         speed = h.speed + rune * 0.5;
         mAnimSpeed = 1.0 + rune * 0.1;
@@ -2289,8 +2289,8 @@ class SimEntity {
     public function ResetGfxType():Void {
         mGfx.mSeq.mEnvironmentalRunScale = mAnimSpeed;
     }
-    public function method_4745(_:Bool = false):Void {}
-    public function method_5704(_t:UInt):Void {}
+    public function method_4764(_:Bool = false):Void {}
+    public function method_5727(_t:UInt):Void {}
 }
 
 class SimCore {
@@ -2305,17 +2305,17 @@ class SimCore {
     public var mServerTimeRollback:UInt = 0;
     public var mGameStartTime:UInt = 16;
     public var mInputDelay:UInt = 0;
-    public var var_883:Int = 0;
-    public var var_11234:Int = 0;
+    public var var_888:Int = 0;
+    public var var_11291:Int = 0;
     public var mGameSettings:Dynamic = {mFlags: (3 : UInt), mScoringType: 1};
     public var mTrainingManager:Dynamic = {
-        var_15255: (0 : UInt),
+        var_15339: (0 : UInt),
         mbTrainingBotShouldJump: false,
         mbTrainingBotShouldDodge: false,
         mbTrainingBotShouldAttack: false
     };
     public var mProfileManager:Dynamic;
-    public var var_14909:Dynamic = {mLevelType: {mLevelName: "SmallBrawlhaven"}};
+    public var var_14991:Dynamic = {mLevelType: {mLevelName: "SmallBrawlhaven"}};
     public var snapshots:IntMap<SnapState> = new IntMap();
     public var peerRunePref:Int;
 
@@ -2325,7 +2325,7 @@ class SimCore {
             GetProfileNameByInputIndex: function(_:Int):String return "p",
             GetRuneIndexForHeroAndScoringType: function(_i:Dynamic, _s:Dynamic, _p:Dynamic):Int return peerRunePref
         };
-        var h0 = HeroType.var_10844[0];
+        var h0 = HeroType.var_10900[0];
         mEntities = [
             new SimEntity(1, false, h0, 100.0),
             new SimEntity(2, false, h0, 200.0),
@@ -2335,7 +2335,7 @@ class SimCore {
         mClientEnt = mEntities[0];
     }
 
-    public function method_6327(p:Bool):Void { mbGameSteppingPaused = p; }
+    public function method_6352(p:Bool):Void { mbGameSteppingPaused = p; }
 
     public function CheckShouldRollback(t:UInt, force:Bool = false):Void {
         var f = Std.int(t) >> 4;
@@ -2354,15 +2354,15 @@ class SimCore {
             itemCounter: ItemData.sItemIdCounter,
             entPosX: [for (e in mEntities) e.posX],
             entPosY: [for (e in mEntities) e.posY],
-            entDmg: [for (e in mEntities) e.var_2936],
+            entDmg: [for (e in mEntities) e.var_2947],
             entEquipped: [for (e in mEntities) e.mCombatBroadcast.mEquippedItem != null ? e.mCombatBroadcast.mEquippedItem.mItemType : null],
-            entEquippedId: [for (e in mEntities) e.mCombatBroadcast.mEquippedItem != null ? e.mCombatBroadcast.mEquippedItem.var_12108 : (0 : UInt)],
+            entEquippedId: [for (e in mEntities) e.mCombatBroadcast.mEquippedItem != null ? e.mCombatBroadcast.mEquippedItem.var_12167 : (0 : UInt)],
             entPickupTime: [for (e in mEntities) e.mCombatBroadcast.mPickedUpItemTimestamp],
-            entTransform: [for (e in mEntities) e.mCombatBroadcast.var_10817]
+            entTransform: [for (e in mEntities) e.mCombatBroadcast.var_10873]
         });
     }
 
-    // Faithfully mirrors SavedEntityState.ReadState: calls ent.LoadHeroType(ent.var_14131, ent.mRuneIndex)
+    // Faithfully mirrors SavedEntityState.ReadState: calls ent.LoadHeroType(ent.var_13101, ent.mRuneIndex)
     // WITHOUT saving HeroType in the snapshot, and restores ItemData.sItemIdCounter + mEquippedItem.
     function loadSnap(frame:Int):Void {
         var s = snapshots.get(frame);
@@ -2370,12 +2370,12 @@ class SimCore {
         ItemData.sItemIdCounter = s.itemCounter;
         for (i in 0...mEntities.length) {
             var e = mEntities[i];
-            e.LoadHeroType(e.var_14131, e.mRuneIndex);
+            e.LoadHeroType(e.var_13101, e.mRuneIndex);
             e.posX = s.entPosX[i];
             e.posY = s.entPosY[i];
-            e.var_2936 = s.entDmg[i];
+            e.var_2947 = s.entDmg[i];
             e.mCombatBroadcast.mPickedUpItemTimestamp = s.entPickupTime[i];
-            e.mCombatBroadcast.var_10817 = s.entTransform[i];
+            e.mCombatBroadcast.var_10873 = s.entTransform[i];
             if (s.entEquipped[i] != null) {
                 e.mCombatBroadcast.mEquippedItem = new ItemData(s.entEquipped[i], 0, s.entEquippedId[i], e.mEntFlags);
             } else {
@@ -2398,12 +2398,12 @@ class SimCore {
             var sampleTime:UInt = cast (Std.int(curTime) + Std.int(mInputDelay));
             var localEnt = mEntities[localSlot];
             RemoteInput.feed(localEnt.mPlayerInput, sampleTime, localBits);
-            localEnt.mPlayerInput.var_14079 = localBits;
+            localEnt.mPlayerInput.var_14156 = localBits;
             bh.platform.Hooks.inputSampled.fire3(localEnt.mPlayerInput, sampleTime, localBits);
             if (localSlot == 0) {
                 var botEnt = mEntities[2];
                 RemoteInput.feed(botEnt.mPlayerInput, sampleTime, 0);
-                botEnt.mPlayerInput.var_14079 = 0;
+                botEnt.mPlayerInput.var_14156 = 0;
                 bh.platform.Hooks.inputSampled.fire3(botEnt.mPlayerInput, sampleTime, 0);
             }
             P2PSession.onInputsFlushed(sampleTime);
@@ -2441,39 +2441,39 @@ class FakeTrainingMenu {
     public var owner:SimCore;
     public var isActive:Bool = false;
     public var mPrevLevelName:String = "SmallBrawlhaven";
-    public var var_15288:Array<Dynamic> = [];
-    public var var_3096:haxe.ds.IntMap<Dynamic> = null;
-    public var var_2341:Array<Dynamic> = [];
-    public var var_14251:Int = 0; public var var_2428:Int = 0;
-    public var var_2972:Int = 0; public var var_1595:Int = 0;
-    public var var_1117:Int = 0; public var var_3018:Int = 0; public var var_15184:Int = 0;
-    public var var_4174:Int = 0; public var var_6884:Int = 0; public var var_9145:Int = 0;
-    public var var_14948:Int = 0; public var var_3717:Int = 0;
-    public var var_7862:Int = 0; public var var_15390:Int = 0;
+    public var var_15372:Array<Dynamic> = [];
+    public var var_3110:haxe.ds.IntMap<Dynamic> = null;
+    public var var_2352:Array<Dynamic> = [];
+    public var var_14330:Int = 0; public var var_2440:Int = 0;
+    public var var_2984:Int = 0; public var var_1603:Int = 0;
+    public var var_1121:Int = 0; public var var_3030:Int = 0; public var var_15268:Int = 0;
+    public var var_4198:Int = 0; public var var_6914:Int = 0; public var var_9191:Int = 0;
+    public var var_15031:Int = 0; public var var_3737:Int = 0;
+    public var var_7895:Int = 0; public var var_15474:Int = 0;
     public var mPlayerWeaponSetting:UInt = 0;
     public var mEquipItemPlayerIdx:UInt = 0;
-    public var var_10813:UInt = 0;
+    public var var_10869:UInt = 0;
     public var mEquipItemBotIdx:UInt = 0;
-    public var var_3054:Int = 0;
-    public var var_2835:Bool = false;
-    public var var_2832:Bool = false;
-    public var var_8125:Bool = false;
-    public var var_11913:Bool = false;
-    public var var_1677:UInt = 0;
-    public var var_12994:UInt = 0;
-    public var var_1075:UInt = 0;
-    public var var_12755:UInt = 0;
-    public var var_10595:UInt = 0;
+    public var var_3068:Int = 0;
+    public var var_2848:Bool = false;
+    public var var_2845:Bool = false;
+    public var var_8162:Bool = false;
+    public var var_11971:Bool = false;
+    public var var_1685:UInt = 0;
+    public var var_13060:UInt = 0;
+    public var var_1079:UInt = 0;
+    public var var_12820:UInt = 0;
+    public var var_10648:UInt = 0;
     public var fullSwapCalls:Int = 0;
 
     public function new(c:SimCore) {
         owner = c;
         for (i in 0...27) {
             var e = {index: i};
-            var_15288.push(e);
-            var row = new Class_704();
-            row.var_5193 = e;
-            var_2341.push(row);
+            var_15372.push(e);
+            var row = new Class_709();
+            row.var_5222 = e;
+            var_2352.push(row);
         }
     }
 
@@ -2481,52 +2481,52 @@ class FakeTrainingMenu {
     public var lastRowEnabled:haxe.ds.IntMap<Bool> = new haxe.ds.IntMap();
 
     public function ForceUpdate():Void {
-        for (r in var_2341) {
+        for (r in var_2352) {
             UpdateValuesFromExternalSource(r);
-            method_7520(r);
+            method_7548(r);
         }
     }
     public function Refresh():Void {}
-    public function UpdateValuesFromExternalSource(row:Class_704):Void {
+    public function UpdateValuesFromExternalSource(row:Class_709):Void {
         if (bh.platform.Hooks.trainingRowValue.fireUntilHandled2(this, row)) return;
-        var idx:Int = row.var_5193.index;
+        var idx:Int = row.var_5222.index;
         switch (idx) {
-            case 24: lastRenderedValue.set(24, var_2832 ? "UI_On" : "UI_Off");
-            case 25: lastRenderedValue.set(25, var_8125 ? "UI_On" : "UI_Off");
-            case 26: lastRenderedValue.set(26, var_11913 ? "Grounded" : "Timed");
+            case 24: lastRenderedValue.set(24, var_2845 ? "UI_On" : "UI_Off");
+            case 25: lastRenderedValue.set(25, var_8162 ? "UI_On" : "UI_Off");
+            case 26: lastRenderedValue.set(26, var_11971 ? "Grounded" : "Timed");
             default:
         }
     }
-    public function method_7520(row:Class_704):Void {
+    public function method_7548(row:Class_709):Void {
         if (bh.platform.Hooks.trainingRowState.fireUntilHandled2(this, row)) return;
-        var idx:Int = row.var_5193.index;
-        if (idx == 26) lastRowEnabled.set(26, var_2832 || var_8125);
+        var idx:Int = row.var_5222.index;
+        if (idx == 26) lastRowEnabled.set(26, var_2845 || var_8162);
     }
-    public function method_7839():Void {}
-    public function method_2221():Void {}
-    public function method_5021():Void {}
-    public function method_1044():Void {}
-    public function method_3663():Void {}
+    public function method_7868():Void {}
+    public function method_2229():Void {}
+    public function method_5041():Void {}
+    public function method_1050():Void {}
+    public function method_3680():Void {}
 
-    public function method_2960(row:Class_704, dir:Int):Bool {
+    public function method_2973(row:Class_709, dir:Int):Bool {
         if (TrainingSync.onMenuChange(this, row, dir)) {
             UpdateValuesFromExternalSource(row);
             return true;
         }
-        var idx:Int = row.var_5193.index;
+        var idx:Int = row.var_5222.index;
         switch (idx) {
             case 4:
                 mPlayerWeaponSetting = (mPlayerWeaponSetting == 0) ? 1 : 0;
-                method_599(row);
+                method_602(row);
             case 16:
-                var_10813 = (var_10813 == 0) ? 1 : 0;
-                method_599(row);
+                var_10869 = (var_10869 == 0) ? 1 : 0;
+                method_602(row);
             case 23:
-                var_3054 = (var_3054 + dir * 10);
-                if (var_3054 < 0) var_3054 = 0;
-                method_599(row);
+                var_3068 = (var_3068 + dir * 10);
+                if (var_3068 < 0) var_3068 = 0;
+                method_602(row);
             case 24:
-                var_2832 = !var_2832;
+                var_2845 = !var_2845;
                 ForceUpdate();
             default:
         }
@@ -2534,58 +2534,58 @@ class FakeTrainingMenu {
         return true;
     }
 
-    public function method_599(row:Class_704):Void {
+    public function method_602(row:Class_709):Void {
         if (TrainingSync.onMenuAction(this, row)) return;
         var t = owner.mServerTimeThisTick;
-        var idx:Int = row.var_5193.index;
+        var idx:Int = row.var_5222.index;
         switch (idx) {
             case 4:
                 var ent = owner.mClientEnt;
-                var wName = mPlayerWeaponSetting == 0 ? ent.var_14131.mBaseWeapon1 : ent.var_14131.mBaseWeapon2;
+                var wName = mPlayerWeaponSetting == 0 ? ent.var_13101.mBaseWeapon1 : ent.var_13101.mBaseWeapon2;
                 var item = new ItemData({mItemName: wName}, 0, 0, ent.mEntFlags);
                 ent.mCombatBroadcast.EquipItem(t, item);
-                ent.method_5704(t);
+                ent.method_5727(t);
             case 16:
                 var bot = owner.mEntities[2];
-                var wName = var_10813 == 0 ? bot.var_14131.mBaseWeapon1 : bot.var_14131.mBaseWeapon2;
+                var wName = var_10869 == 0 ? bot.var_13101.mBaseWeapon1 : bot.var_13101.mBaseWeapon2;
                 var item = new ItemData({mItemName: wName}, 0, 0, bot.mEntFlags);
                 bot.mCombatBroadcast.EquipItem(t, item);
-                bot.method_5704(t);
+                bot.method_5727(t);
             case 23:
-                owner.mEntities[2].var_2936 = var_3054;
+                owner.mEntities[2].var_2947 = var_3068;
             default:
         }
     }
 
-    public function method_8833():Void {
+    public function method_8867():Void {
         if (TrainingSync.onMenuClose(this)) return;
-        var pChanged = var_1117 != var_4174 || var_3018 != var_6884 || var_15184 != var_9145;
-        var bChanged = var_14948 != var_7862 || var_3717 != var_15390;
+        var pChanged = var_1121 != var_4198 || var_3030 != var_6914 || var_15268 != var_9191;
+        var bChanged = var_15031 != var_7895 || var_3737 != var_15474;
         if (!pChanged && !bChanged) return;
         fullSwapCalls++;
         if (pChanged) {
             var ent = owner.mClientEnt;
-            var ht = HeroType.var_10844[var_1117];
-            if (ent.mCombatBroadcast.mEquippedItem != null && ent.var_14131 != ht) {
+            var ht = HeroType.var_10900[var_1121];
+            if (ent.mCombatBroadcast.mEquippedItem != null && ent.var_13101 != ht) {
                 ent.mCombatBroadcast.mEquippedItem = null;
             }
             var localRune = owner.mProfileManager.GetRuneIndexForHeroAndScoringType(null, 1, "p");
             ent.LoadHeroType(ht, localRune);
-            if (ht.var_7444 != null) ent.mCombatBroadcast.var_10817 = 1;
+            if (ht.var_7475 != null) ent.mCombatBroadcast.var_10873 = 1;
             ent.ResetGfxType();
-            ent.mHeroDataList[0].var_12052 = ht.var_12393;
+            ent.mHeroDataList[0].var_12111 = ht.var_12455;
             ent.mHeroDataList[0].mRuneIndex = localRune;
         }
         if (bChanged) {
             var bot = owner.mEntities[2];
-            var ht = HeroType.var_10844[var_14948];
-            if (bot.mCombatBroadcast.mEquippedItem != null && bot.var_14131 != ht) {
+            var ht = HeroType.var_10900[var_15031];
+            if (bot.mCombatBroadcast.mEquippedItem != null && bot.var_13101 != ht) {
                 bot.mCombatBroadcast.mEquippedItem = null;
             }
             bot.LoadHeroType(ht, 0);
-            if (ht.var_7444 != null) bot.mCombatBroadcast.var_10817 = 1;
+            if (ht.var_7475 != null) bot.mCombatBroadcast.var_10873 = 1;
             bot.ResetGfxType();
-            bot.mHeroDataList[0].var_12052 = ht.var_12393;
+            bot.mHeroDataList[0].var_12111 = ht.var_12455;
         }
     }
 }
@@ -2596,21 +2596,21 @@ class TestOnlineTrainingMain {
     }
 
     static function initHeroes():Void {
-        HeroType.var_10844 = [
-            {var_12393: 1, mBaseWeapon1: "Sword", mBaseWeapon2: "Hammer", speed: 5.0, var_7444: null, mCostumes: [{mCostumeID: 10}]},
-            {var_12393: 2, mBaseWeapon1: "Scythe", mBaseWeapon2: "Gauntlets", speed: 9.0, var_7444: [1, 2], mCostumes: [{mCostumeID: 20}]},
-            {var_12393: 3, mBaseWeapon1: "Spear", mBaseWeapon2: "Katars", speed: 3.0, var_7444: null, mCostumes: [{mCostumeID: 30}]}
+        HeroType.var_10900 = [
+            {var_12455: 1, mBaseWeapon1: "Sword", mBaseWeapon2: "Hammer", speed: 5.0, var_7475: null, mCostumes: [{mCostumeID: 10}]},
+            {var_12455: 2, mBaseWeapon1: "Scythe", mBaseWeapon2: "Gauntlets", speed: 9.0, var_7475: [1, 2], mCostumes: [{mCostumeID: 20}]},
+            {var_12455: 3, mBaseWeapon1: "Spear", mBaseWeapon2: "Katars", speed: 3.0, var_7475: null, mCostumes: [{mCostumeID: 30}]}
         ];
-        HeroType.gHeroTypesByID = [null, HeroType.var_10844[0], HeroType.var_10844[1], HeroType.var_10844[2]];
+        HeroType.gHeroTypesByID = [null, HeroType.var_10900[0], HeroType.var_10900[1], HeroType.var_10900[2]];
     }
 
     static function stateSummary(c:SimCore):String {
         var parts = [for (e in c.mEntities)
-            Std.string(e.posX) + ":" + e.var_14131.var_12393 + ":" + e.mRuneIndex
+            Std.string(e.posX) + ":" + e.var_13101.var_12455 + ":" + e.mRuneIndex
             + ":" + (e.mCombatBroadcast.mEquippedItem != null ? e.mCombatBroadcast.mEquippedItem.mItemType.mItemName : "none")
             + ":" + e.mCombatBroadcast.mPickedUpItemTimestamp
-            + ":" + e.mCombatBroadcast.var_10817
-            + ":" + e.var_2936
+            + ":" + e.mCombatBroadcast.var_10873
+            + ":" + e.var_2947
         ];
         return parts.join("|") + "#ic=" + ItemData.sItemIdCounter;
     }
@@ -2669,19 +2669,19 @@ class TestOnlineTrainingMain {
                 TrainingSync.pauseKey(hostCore, "F7", 0);
             }
             if (TrainingSync.paused && curF == 21 && unpauseAtTick < 0) {
-                // Click Give Weapon twice (Sword -> Hammer -> Sword), Bot Give Weapon via direct confirm (method_599), and Bot Damage
-                hostMenu.method_2960(hostMenu.var_2341[4], 1);
-                hostMenu.method_2960(hostMenu.var_2341[4], 1);
-                hostMenu.var_10813 = 1;
-                hostMenu.method_599(hostMenu.var_2341[16]); // direct confirm press!
-                hostMenu.var_3054 = 70;
-                hostMenu.method_599(hostMenu.var_2341[23]); // direct confirm press!
+                // Click Give Weapon twice (Sword -> Hammer -> Sword), Bot Give Weapon via direct confirm (method_602), and Bot Damage
+                hostMenu.method_2973(hostMenu.var_2352[4], 1);
+                hostMenu.method_2973(hostMenu.var_2352[4], 1);
+                hostMenu.var_10869 = 1;
+                hostMenu.method_602(hostMenu.var_2352[16]); // direct confirm press!
+                hostMenu.var_3068 = 70;
+                hostMenu.method_602(hostMenu.var_2352[23]); // direct confirm press!
                 // Toggle Damage Reset (idx 24) while paused: UI must reflect UI_On and enable Reset Mode (idx 26)
-                // immediately while live var_2832 stays false until P + 1!
-                hostMenu.method_2960(hostMenu.var_2341[24], 1);
+                // immediately while live var_2845 stays false until P + 1!
+                hostMenu.method_2973(hostMenu.var_2352[24], 1);
                 assertEq(hostMenu.lastRenderedValue.get(24), "UI_On", "Damage Reset displays UI_On immediately while paused");
                 assertEq(hostMenu.lastRowEnabled.get(26), true, "Reset Mode enables immediately while paused");
-                assertEq(hostMenu.var_2832, false, "live var_2832 stays untouched until P + 1");
+                assertEq(hostMenu.var_2845, false, "live var_2845 stays untouched until P + 1");
                 TrainingSync.setDrift(2);
                 assertEq(TrainingSync.displayDrift(), 2, "drift preview updates immediately while paused");
                 assertEq(bh.platform.DummyDrift.mode, 0, "live drift stays untouched until P + 1");
@@ -2694,9 +2694,9 @@ class TestOnlineTrainingMain {
                 TrainingSync.pauseKey(hostCore, "F7", 0);
             }
             if (TrainingSync.paused && curF == 43 && unpauseAtTick < 0) {
-                hostMenu.var_1117 = 1; // Scythe/Gauntlets, speed 9, transforming hero!
-                hostMenu.var_14948 = 2; // Spear/Katars, speed 3!
-                hostMenu.method_8833(); // closes menu -> schedules CMD_SWAP_HERO
+                hostMenu.var_1121 = 1; // Scythe/Gauntlets, speed 9, transforming hero!
+                hostMenu.var_15031 = 2; // Spear/Katars, speed 3!
+                hostMenu.method_8867(); // closes menu -> schedules CMD_SWAP_HERO
                 unpauseAtTick = hostTicks + 1;
             }
 
@@ -2721,12 +2721,12 @@ class TestOnlineTrainingMain {
         hostCore.stepTick(0, hostInput(100));
         var hostFinal = stateSummary(hostCore);
         var hostFullSwaps = hostMenu.fullSwapCalls;
-        assertEq(hostCore.mEntities[0].var_14131.var_12393, 2, "host swapped P0 hero");
+        assertEq(hostCore.mEntities[0].var_13101.var_12455, 2, "host swapped P0 hero");
         assertEq(hostCore.mEntities[0].mRuneIndex, 2, "host P0 rune");
         assertEq(hostCore.mEntities[0].mCombatBroadcast.mEquippedItem, null, "host P0 weapon cleared on hero swap");
-        assertEq(hostCore.mEntities[0].mCombatBroadcast.var_10817, 1, "host P0 transform state");
-        assertEq(hostCore.mEntities[2].var_14131.var_12393, 3, "host swapped Bot hero");
-        assertEq(hostCore.mEntities[2].var_2936, 70, "host bot damage");
+        assertEq(hostCore.mEntities[0].mCombatBroadcast.var_10873, 1, "host P0 transform state");
+        assertEq(hostCore.mEntities[2].var_13101.var_12455, 3, "host swapped Bot hero");
+        assertEq(hostCore.mEntities[2].var_2947, 70, "host bot damage");
         assertEq(P2PSession.rollbackCount > 0, true, "host experienced rollbacks");
 
         // --- PASS 2: Run Guest (slot 1, DIFFERENT local rune preference = 0!) ---
@@ -2777,7 +2777,7 @@ class TestOnlineTrainingMain {
 
         assertEq(P2PSession.desyncCount, 0, "zero desyncs between Host and Guest");
         assertEq(guestFinal, hostFinal, "bit-for-bit identical final state across Host and Guest");
-        assertEq(guestMenu.var_2832, true, "guest applied synced Damage Reset at P + 1");
+        assertEq(guestMenu.var_2845, true, "guest applied synced Damage Reset at P + 1");
         assertEq(bh.platform.DummyDrift.mode, 2, "guest applied synced drift at P + 1");
         assertEq(guestMenu.fullSwapCalls, 2, "guest ran full hero swap once per swap (replays skipped sound reload)");
         assertEq(hostFullSwaps, 2, "host ran full hero swap once per swap");
@@ -2827,7 +2827,7 @@ class TestOnlineTrainingMain {
                 TrainingSync.pauseKey(hCore2, "F7", 0);
             }
             if (TrainingSync.paused && cf == 20 && unpause2 < 0) {
-                hMenu2.method_2960(hMenu2.var_2341[4], 1); // Sword -> Hammer on frame 21!
+                hMenu2.method_2973(hMenu2.var_2352[4], 1); // Sword -> Hammer on frame 21!
                 unpause2 = t2 + 1;
             }
             // Scheduling pause at cf=40 pauses at frame 45 -> hero swap at 46 (46%5==1)!
@@ -2836,8 +2836,8 @@ class TestOnlineTrainingMain {
                 TrainingSync.pauseKey(hCore2, "F7", 0);
             }
             if (TrainingSync.paused && cf == 45 && unpause2 < 0) {
-                hMenu2.var_1117 = 1;
-                hMenu2.method_8833();
+                hMenu2.var_1121 = 1;
+                hMenu2.method_8867();
                 unpause2 = t2 + 1;
             }
             if (unpause2 == t2) {
@@ -2959,10 +2959,10 @@ class TestOnlineTrainingMain {
                 var hBits = hostInput4(fSample);
                 var bBits = botInput4(fSample);
                 RemoteInput.feed(hCore4.mEntities[0].mPlayerInput, curT4, hBits);
-                hCore4.mEntities[0].mPlayerInput.var_14079 = hBits;
+                hCore4.mEntities[0].mPlayerInput.var_14156 = hBits;
                 bh.platform.Hooks.inputSampled.fire3(hCore4.mEntities[0].mPlayerInput, curT4, hBits);
                 RemoteInput.feed(hCore4.mEntities[2].mPlayerInput, curT4, bBits);
-                hCore4.mEntities[2].mPlayerInput.var_14079 = bBits;
+                hCore4.mEntities[2].mPlayerInput.var_14156 = bBits;
                 bh.platform.Hooks.inputSampled.fire3(hCore4.mEntities[2].mPlayerInput, curT4, bBits);
                 P2PSession.onInputsFlushed(curT4);
             }
@@ -3161,9 +3161,9 @@ class TestOnlineTrainingMain {
             assertEq(hitchFramesSent.exists(f), true, "18-frame hitch transmitted frame " + f + " (no frames dropped past REDUNDANCY=12)");
         }
 
-        // --- PASS 5: TrainingManager bot reset timer (var_15255) & reaction flags survive rollback ---
-        // Reproduces the exact bug where one peer predicts across a bot reset (clearing var_15255 = 0)
-        // or predicts a late hit (pushing var_15255 forward), then rolls back: without TrainingManager
+        // --- PASS 5: TrainingManager bot reset timer (var_15339) & reaction flags survive rollback ---
+        // Reproduces the exact bug where one peer predicts across a bot reset (clearing var_15339 = 0)
+        // or predicts a late hit (pushing var_15339 forward), then rolls back: without TrainingManager
         // snapshotting in TrainingSync, the bot resets on different frames on Host vs Guest.
         function runBotResetRollbackSim(withLagAndRollback:Bool):String {
             ItemData.sItemIdCounter = 0;
@@ -3191,9 +3191,9 @@ class TestOnlineTrainingMain {
             }
 
             // Step 35 frames: with lag=4f, Guest predicts frames 18..21 as bits=0, so at frame 20
-            // Guest's bot RESETS (clearing var_15255=0 and resetting posX=300, dmg=0)! Then at tick 22
+            // Guest's bot RESETS (clearing var_15339=0 and resetting posX=300, dmg=0)! Then at tick 22
             // Host's frame 18 (bits=1) arrives, rolling Guest back to snap frame 16: TrainingSync MUST
-            // restore var_15255=320 so frame 18's hit re-pushes var_15255=448 and resets at frame 28!
+            // restore var_15339=320 so frame 18's hit re-pushes var_15339=448 and resets at frame 28!
             for (tick in 0...36) {
                 if (!withLagAndRollback) {
                     feedFrame(tick);
@@ -3225,14 +3225,14 @@ class TestOnlineTrainingMain {
                     if (hBits == 1) {
                         // Simulate a hit on the dummy: knocks it back, adds damage, sets reset timer +160ms
                         bot.posX += 40.0;
-                        bot.var_2936 += 25;
-                        tm.var_15255 = cast (Std.int(simT) + 160);
+                        bot.var_2947 += 25;
+                        tm.var_15339 = cast (Std.int(simT) + 160);
                         tm.mbTrainingBotShouldDodge = true;
-                    } else if (tm.var_15255 != 0 && simT >= tm.var_15255) {
-                        // Simulate TrainingManager.method_2077 bot damage & position reset
+                    } else if (tm.var_15339 != 0 && simT >= tm.var_15339) {
+                        // Simulate TrainingManager.method_2085 bot damage & position reset
                         bot.posX = 300.0;
-                        bot.var_2936 = 0;
-                        tm.var_15255 = 0;
+                        bot.var_2947 = 0;
+                        tm.var_15339 = 0;
                         tm.mbTrainingBotShouldDodge = false;
                     }
                 }
@@ -3243,7 +3243,7 @@ class TestOnlineTrainingMain {
                 c.mbGameSteppingPaused = true;
                 c.stepTick(1, 0);
             }
-            return stateSummary(c) + "|tm=" + c.mTrainingManager.var_15255 + ":" + c.mTrainingManager.mbTrainingBotShouldDodge;
+            return stateSummary(c) + "|tm=" + c.mTrainingManager.var_15339 + ":" + c.mTrainingManager.mbTrainingBotShouldDodge;
         }
         var tmRef = runBotResetRollbackSim(false);
         var tmRollback = runBotResetRollbackSim(true);
@@ -3277,8 +3277,8 @@ class TestOnlineTrainingMain {
 
         gamecore_patches = [new for rel, _old, new in nc_layer.GAME_PATCHES if rel == "GameCore.hx"]
         self.assertTrue(
-            any("method_5055" in p and "ScreenManager.screenTrainingMenu.isActive" in p for p in gamecore_patches),
-            "GameCore.method_5055 must route keyboard/controller input to UI when ScreenTrainingMenu is active",
+            any("method_5075" in p and "ScreenManager.screenTrainingMenu.isActive" in p for p in gamecore_patches),
+            "GameCore.method_5075 must route keyboard/controller input to UI when ScreenTrainingMenu is active",
         )
 
     def test_dummy_drift_and_recovery_emit_input_sampled(self) -> None:
@@ -3287,7 +3287,7 @@ class TestOnlineTrainingMain {
             "engine/official/runtime/bh/platform/DummyRecovery.hx",
         ):
             src = (ROOT / rel).read_text(encoding="utf-8")
-            self.assertIn("state.var_14079 =", src, f"{rel} must keep PlayerInput.var_14079 in sync")
+            self.assertIn("state.var_14156 =", src, f"{rel} must keep PlayerInput.var_14156 in sync")
             self.assertIn("Hooks.inputSampled.fire3", src, f"{rel} must emit Hooks.inputSampled so P2PSession syncs dummy inputs")
 
 

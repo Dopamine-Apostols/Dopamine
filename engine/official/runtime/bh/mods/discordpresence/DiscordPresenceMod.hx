@@ -62,7 +62,7 @@ class DiscordPresenceMod {
         onSettingsAttached(GameApp.savedGameData);
         enabled = readPreference(PREF_ENABLED, true);
         Hooks.stringsLoaded.add(addStrings);
-        if (Class_262.var_6052 != null) addStrings(Class_262.var_6052);
+        if (Class_262.var_6082 != null) addStrings(Class_262.var_6082);
         Hooks.screenCreated.add(addSettings);
         Hooks.matchStarted.add(function():Void {
             matchStartedAt = now();
@@ -101,8 +101,8 @@ class DiscordPresenceMod {
     }
 
     static function addStrings(language:Dynamic):Void {
-        if (language == null || language.var_15341 == null) return;
-        var strings:haxe.ds.StringMap<Dynamic> = cast language.var_15341;
+        if (language == null || language.var_15426 == null) return;
+        var strings:haxe.ds.StringMap<Dynamic> = cast language.var_15426;
         strings.set("UI_Bifrost_DiscordPresence", "Discord Rich Presence");
         strings.set("UI_Bifrost_DiscordPresence_Tooltip", "Show what you are playing on your Discord profile.");
         strings.set("UI_Dopamine_InputDisplay", "Input Display");
@@ -134,25 +134,25 @@ class DiscordPresenceMod {
     static function addSettings(screenObj:Dynamic):Void {
         if (!Std.isOfType(screenObj, ScreenSystemSettings)) return;
         var screen:ScreenSystemSettings = cast screenObj;
-        if (Class_262.var_6052 != null) addStrings(Class_262.var_6052);
-        var list:Class_722 = screen.var_4901;
+        if (Class_262.var_6082 != null) addStrings(Class_262.var_6082);
+        var list:Class_727 = screen.var_4928;
         if (list == null) return;
 
         // Options -> PREFERENCES: Discord Rich Presence (on by default)
-        list.method_8036(
+        list.method_8066(
             "UI_Bifrost_DiscordPresence",
             function(e:MouseEvent, index:UInt, change:Int):Void {
                 setEnabled(!enabled);
                 screen.UpdateTooltips(index);
             },
             screen.OverButton,
-            function(index:UInt):Void list.method_796(index, enabled ? "UI_On" : "UI_Off", 0.0),
+            function(index:UInt):Void list.method_801(index, enabled ? "UI_On" : "UI_Off", 0.0),
             "a_SocialHubBtnArrows",
             false
         );
 
         // Options -> PREFERENCES: Input Display controls
-        list.method_8036(
+        list.method_8066(
             "UI_Dopamine_InputDisplay",
             function(e:MouseEvent, index:UInt, change:Int):Void {
                 var dir = change == 0 ? 1 : change;
@@ -161,12 +161,12 @@ class DiscordPresenceMod {
                 screen.UpdateTooltips(index);
             },
             screen.OverButton,
-            function(index:UInt):Void list.method_796(index, "UI_Dopamine_IDPos_" + InputDisplay.position, 0.0),
+            function(index:UInt):Void list.method_801(index, "UI_Dopamine_IDPos_" + InputDisplay.position, 0.0),
             "a_SocialHubBtnArrows",
             false
         );
 
-        list.method_8036(
+        list.method_8066(
             "UI_Dopamine_InputDisplaySize",
             function(e:MouseEvent, index:UInt, change:Int):Void {
                 var dir = change == 0 ? 1 : change;
@@ -179,13 +179,13 @@ class DiscordPresenceMod {
             screen.OverButton,
             function(index:UInt):Void {
                 var idx = InputDisplay.SIZES.indexOf(InputDisplay.size);
-                list.method_796(index, "UI_Dopamine_IDSize_" + (idx >= 0 ? idx : 1), 0.0);
+                list.method_801(index, "UI_Dopamine_IDSize_" + (idx >= 0 ? idx : 1), 0.0);
             },
             "a_SocialHubBtnArrows",
             false
         );
 
-        list.method_8036(
+        list.method_8066(
             "UI_Dopamine_InputDisplayOthers",
             function(e:MouseEvent, index:UInt, change:Int):Void {
                 var dir = change == 0 ? 1 : change;
@@ -194,26 +194,26 @@ class DiscordPresenceMod {
                 screen.UpdateTooltips(index);
             },
             screen.OverButton,
-            function(index:UInt):Void list.method_796(index, "UI_Dopamine_IDOthers_" + InputDisplay.others, 0.0),
+            function(index:UInt):Void list.method_801(index, "UI_Dopamine_IDOthers_" + InputDisplay.others, 0.0),
             "a_SocialHubBtnArrows",
             false
         );
 
         // Options -> PREFERENCES: Ranked 1v1 loading-screen stats (on by default)
-        list.method_8036(
+        list.method_8066(
             "UI_Dopamine_RankedPreview",
             function(e:MouseEvent, index:UInt, change:Int):Void {
                 RankedPreview.enabled = !RankedPreview.enabled;
                 screen.UpdateTooltips(index);
             },
             screen.OverButton,
-            function(index:UInt):Void list.method_796(index, RankedPreview.enabled ? "UI_On" : "UI_Off", 0.0),
+            function(index:UInt):Void list.method_801(index, RankedPreview.enabled ? "UI_On" : "UI_Off", 0.0),
             "a_SocialHubBtnArrows",
             false
         );
 
         // Options -> PREFERENCES: Crossover & Epic/Mythic signature animations (Original by default)
-        list.method_8036(
+        list.method_8066(
             "UI_Dopamine_CrossoverAnims",
             function(e:MouseEvent, index:UInt, change:Int):Void {
                 var dir = change == 0 ? 1 : change;
@@ -222,19 +222,19 @@ class DiscordPresenceMod {
                 screen.UpdateTooltips(index);
             },
             screen.OverButton,
-            function(index:UInt):Void list.method_796(index, "UI_Dopamine_CrossoverAnims_" + CrossoverToggle.mode, 0.0),
+            function(index:UInt):Void list.method_801(index, "UI_Dopamine_CrossoverAnims_" + CrossoverToggle.mode, 0.0),
             "a_SocialHubBtnArrows",
             false
         );
 
-        list.method_5453();
-        var tip = screen.var_10783;
-        if (list.var_5148 != null) {
+        list.method_5475();
+        var tip = screen.var_10839;
+        if (list.var_5177 != null) {
             var tipH = tip != null ? tip.height : 0.0;
-            var totalH = list.var_2881 + tipH;
+            var totalH = list.var_2893 + tipH;
             var sc = 1.0;
-            if (list.var_5148.y + totalH > 748.0) {
-                list.var_5148.y = 24.0;
+            if (list.var_5177.y + totalH > 748.0) {
+                list.var_5177.y = 24.0;
                 if (24.0 + totalH > 748.0 && totalH > 0.0) {
                     sc = (748.0 - 24.0) / totalH;
                     list.SetScale(sc, sc);
@@ -243,8 +243,8 @@ class DiscordPresenceMod {
             if (tip != null) {
                 tip.scaleX = sc;
                 tip.scaleY = sc;
-                tip.x = list.var_5148.x;
-                tip.y = list.var_5148.y + list.var_2881 * sc;
+                tip.x = list.var_5177.x;
+                tip.y = list.var_5177.y + list.var_2893 * sc;
             }
         }
     }
@@ -264,7 +264,7 @@ class DiscordPresenceMod {
             var inMatch = Platform.live(core);
             var spectating = port.runtime.As3.toUInt(lobby.mSocialState) == 1
                 || (inMatch && (port.runtime.As3.toUInt(core.mGameState) & (262144 | 524288)) != 0);
-            var inLobby = lobby.method_5242() != null || spectating || inMatch;
+            var inLobby = lobby.method_5263() != null || spectating || inMatch;
             if (!inLobby) return activity;
 
             var lobbyName = modeName(core, lobby);
@@ -316,7 +316,7 @@ class DiscordPresenceMod {
             if (legend != "") {
                 var hero:Dynamic = currentHero(core, lobby, inMatch, searching);
                 assets.small_image = hero != null
-                    ? artKey("legend", port.runtime.As3.toUInt(hero.var_12393), legendUrl(hero))
+                    ? artKey("legend", port.runtime.As3.toUInt(hero.var_12455), legendUrl(hero))
                     : "legend_placeholder";
                 assets.small_text = shorten(legend);
                 hasAssets = true;
@@ -342,8 +342,8 @@ class DiscordPresenceMod {
     }
 
     static function modeName(core:Dynamic, lobby:Dynamic):String {
-        if (lobby.var_2432 != null) {
-            var localized = Class_262.method_1369(Std.string(lobby.var_2432.mDisplayNameKey));
+        if (lobby.var_2444 != null) {
+            var localized = Class_262.method_1376(Std.string(lobby.var_2444.mDisplayNameKey));
             if (localized != null && localized != "") return localized;
         }
         return switch (port.runtime.As3.toUInt(lobby.mScreenMode)) {
@@ -359,7 +359,7 @@ class DiscordPresenceMod {
     static function participantNames(core:Dynamic, lobby:Dynamic, teammates:Bool):Array<String> {
         var result:Array<String> = [];
         try {
-            var local:Dynamic = lobby.method_5242();
+            var local:Dynamic = lobby.method_5263();
             if (local == null) return result;
             var teamGame = (port.runtime.As3.toUInt(core.mGameSettings.mFlags) & 1) != 0;
             var members:Dynamic = lobby.mPlayers;
@@ -368,13 +368,13 @@ class DiscordPresenceMod {
             for (i in 0...count) {
                 var member:Dynamic = port.runtime.As3.index(members, i);
                 if (member == null || member == local) continue;
-                var st = port.runtime.As3.toUInt(member.var_12739);
+                var st = port.runtime.As3.toUInt(member.var_12804);
                 if (st == 0 || st == 1) continue;
                 var localTeam = port.runtime.As3.toUInt(local.mTeam);
                 var sameTeam = teamGame && localTeam != 0 && port.runtime.As3.toUInt(member.mTeam) == localTeam;
                 if (sameTeam == teammates) {
-                    var cname = member.var_6422 != null && member.var_6422.mCharName != null && Std.string(member.var_6422.mCharName) != ""
-                        ? Std.string(member.var_6422.mCharName)
+                    var cname = member.var_6450 != null && member.var_6450.mCharName != null && Std.string(member.var_6450.mCharName) != ""
+                        ? Std.string(member.var_6450.mCharName)
                         : "Player";
                     if (result.indexOf(cname) < 0) result.push(cname);
                 }
@@ -388,11 +388,11 @@ class DiscordPresenceMod {
             if (inMatch && !searching && core.mClientEnt != null && core.mClientEnt.mHeroType != null) {
                 return Std.string(core.mClientEnt.mHeroType.mDisplayName);
             }
-            var member:Dynamic = lobby.method_5242();
+            var member:Dynamic = lobby.method_5263();
             if (member == null) return "";
-            if (port.runtime.As3.toUInt(member.var_6725) == 0 && !searching) return "";
+            if (port.runtime.As3.toUInt(member.var_6754) == 0 && !searching) return "";
             if (member.mHeroData != null && port.runtime.As3.toBool(member.mHeroData.mbRandom)) return "Random";
-            var hero:Dynamic = member.method_4841();
+            var hero:Dynamic = member.method_4860();
             return hero != null && hero.mDisplayName != null ? Std.string(hero.mDisplayName) : "";
         } catch (_:Dynamic) {}
         return "";
@@ -403,9 +403,9 @@ class DiscordPresenceMod {
             if (inMatch && !searching && core.mClientEnt != null && core.mClientEnt.mHeroType != null) {
                 return core.mClientEnt.mHeroType;
             }
-            var member:Dynamic = lobby.method_5242();
+            var member:Dynamic = lobby.method_5263();
             if (member == null || (member.mHeroData != null && port.runtime.As3.toBool(member.mHeroData.mbRandom))) return null;
-            return member.method_4841();
+            return member.method_4860();
         } catch (_:Dynamic) {}
         return null;
     }
@@ -422,12 +422,12 @@ class DiscordPresenceMod {
         if (cached != null) return cached;
         var url = "map_placeholder";
         try {
-            var desc:Dynamic = Class_256.method_3514(cast map);
+            var desc:Dynamic = Class_256.method_3531(cast map);
             var it:Dynamic = desc != null ? desc.elements() : null;
             while (it != null && it.hasNext()) {
                 var el:Dynamic = it.next();
                 if (el.nodeName == "Background" && el.exists("AssetName")) {
-                    url = ART_URL + "maps/asset?dir=Backgrounds&name=" + StringTools.urlEncode(Std.string(el.method_5042("AssetName")));
+                    url = ART_URL + "maps/asset?dir=Backgrounds&name=" + StringTools.urlEncode(Std.string(el.method_5062("AssetName")));
                     break;
                 }
             }
@@ -439,15 +439,15 @@ class DiscordPresenceMod {
     static function legendUrl(hero:Dynamic):String {
         var portrait = hero.mPortrait != null ? Std.string(hero.mPortrait) : "";
         if (portrait == "") return "legend_placeholder";
-        var swf = hero.var_6446 != null && Std.string(hero.var_6446) != "" ? Std.string(hero.var_6446) : "UI_Icons";
+        var swf = hero.var_6473 != null && Std.string(hero.var_6473) != "" ? Std.string(hero.var_6473) : "UI_Icons";
         var swfBase = ~/\.swf$/i.replace(swf, "");
         return ART_URL + "getGfx/" + StringTools.urlEncode(swfBase) + "/" + StringTools.urlEncode(portrait + "M") + "?format=png";
     }
 
     static function currentMap(core:Dynamic, lobby:Dynamic, inMatch:Bool):Dynamic {
         try {
-            if (inMatch && core.var_14909 != null && core.var_14909.mLevelType != null) {
-                return core.var_14909.mLevelType;
+            if (inMatch && core.var_14991 != null && core.var_14991.mLevelType != null) {
+                return core.var_14991.mLevelType;
             }
             return lobby.mTargetLevelType;
         } catch (_:Dynamic) {}
@@ -463,7 +463,7 @@ class DiscordPresenceMod {
             for (i in 0...len) {
                 var member:Dynamic = port.runtime.As3.index(members, i);
                 if (member != null) {
-                    var st = port.runtime.As3.toUInt(member.var_12739);
+                    var st = port.runtime.As3.toUInt(member.var_12804);
                     if (st != 0 && st != 1) count++;
                 }
             }

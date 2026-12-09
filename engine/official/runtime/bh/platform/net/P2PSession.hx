@@ -639,7 +639,7 @@ class P2PSession {
                     try {
                         if (e.mHeroDataList != null) {
                             var hd:Dynamic = port.runtime.As3.index(e.mHeroDataList, 0);
-                            if (hd != null) heroId = port.runtime.As3.toInt(hd.var_12052) & 0xFFFF;
+                            if (hd != null) heroId = port.runtime.As3.toInt(hd.var_12111) & 0xFFFF;
                         }
                     } catch (_:Dynamic) {}
                     parts.push("e" + i + "=(" + Std.int(port.runtime.As3.toFloat(e.get_mPhysPosX()))
@@ -671,7 +671,7 @@ class P2PSession {
             history.pop();
         }
         var lastBits:UInt = history.length > 0 ? port.runtime.As3.toUInt(history[history.length - 1].mInputData) : 0;
-        playerInput.var_14079 = lastBits;
+        playerInput.var_14156 = lastBits;
     }
 
     static function trimIntMapAfter(map:IntMap<UInt>, maxFrame:Int):Void {
@@ -872,7 +872,7 @@ class P2PSession {
                 var targetLead = halfRttFrames - inputDelay + 1;
                 if (targetLead < 1) targetLead = 1;
                 if (curFrame > remoteConfirmedFrame + targetLead) {
-                    core.var_883 = -1;
+                    core.var_888 = -1;
                 }
             }
         }
