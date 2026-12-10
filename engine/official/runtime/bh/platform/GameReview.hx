@@ -232,9 +232,13 @@ class GameReview {
                 case 187, 107: // = / Numpad +
                     panel.cycleRightPlayer(1);
                 case 37: // Left
-                    if (panel.hasMultiPlayers() && panel.activeTab != 1) panel.cycleLeftPlayer(-1) else panel.prevTab();
+                    if (panel.activeTab == 1 && panel.hasMoments()) panel.stepMoment(-1)
+                    else if (panel.hasMultiPlayers() && panel.activeTab != 1) panel.cycleLeftPlayer(-1)
+                    else panel.prevTab();
                 case 39: // Right
-                    if (panel.hasMultiPlayers() && panel.activeTab != 1) panel.cycleRightPlayer(1) else panel.nextTab();
+                    if (panel.activeTab == 1 && panel.hasMoments()) panel.stepMoment(1)
+                    else if (panel.hasMultiPlayers() && panel.activeTab != 1) panel.cycleRightPlayer(1)
+                    else panel.nextTab();
                 case 38: // Up
                     panel.scrollAttacks(-2, 0);
                 case 40: // Down
@@ -271,9 +275,13 @@ class GameReview {
                 case 25, 27, 57: // RB / R1
                     panel.nextTab();
                 case 1: // D-Pad Left
-                    if (panel.hasMultiPlayers() && panel.activeTab != 1) panel.cycleLeftPlayer(-1) else panel.prevTab();
+                    if (panel.activeTab == 1 && panel.hasMoments()) panel.stepMoment(-1)
+                    else if (panel.hasMultiPlayers() && panel.activeTab != 1) panel.cycleLeftPlayer(-1)
+                    else panel.prevTab();
                 case 2: // D-Pad Right
-                    if (panel.hasMultiPlayers() && panel.activeTab != 1) panel.cycleRightPlayer(1) else panel.nextTab();
+                    if (panel.activeTab == 1 && panel.hasMoments()) panel.stepMoment(1)
+                    else if (panel.hasMultiPlayers() && panel.activeTab != 1) panel.cycleRightPlayer(1)
+                    else panel.nextTab();
                 case 4: // D-Pad Up
                     panel.scrollAttacks(-2, 0);
                 case 5: // D-Pad Down

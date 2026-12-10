@@ -115,7 +115,7 @@ class GameReviewPlayer {
 }
 
 class GameReviewMatch {
-    public static inline var VERSION:Int = 1;
+    public static inline var VERSION:Int = 2;
 
     public var version:Int;
     public var mode:String;
@@ -125,6 +125,7 @@ class GameReviewMatch {
     public var savedAt:Float;
     public var replayFile:String;
     public var players:Array<GameReviewPlayer>;
+    public var events:Array<GameReviewEvent>;
 
     public function new() {
         version = VERSION;
@@ -135,6 +136,7 @@ class GameReviewMatch {
         savedAt = 0;
         replayFile = "";
         players = [];
+        events = [];
     }
 }
 
@@ -382,6 +384,24 @@ class GameReviewData {
                 attacks: atks
             });
         }
+        var evList:Array<Dynamic> = [];
+        if (match.events != null) {
+            for (ev in match.events) {
+                if (ev.kind == EV_INPUT) continue;
+                var o:Dynamic = {k: ev.kind, t: ev.tick, a: ev.entA};
+                if (ev.entB != 0) o.b = ev.entB;
+                if (ev.dirMask != 0) o.m = ev.dirMask;
+                if (ev.airborne) o.air = 1;
+                if (ev.wasStunned) o.st = 1;
+                if (ev.damage != 0) o.d = Math.round(ev.damage * 10) / 10;
+                if (ev.seq != 0) o.s = ev.seq;
+                if (ev.isThrow) o.th = 1;
+                if (ev.atkKey != null && ev.atkKey != "") o.ak = ev.atkKey;
+                if (ev.atkName != null && ev.atkName != "") o.an = ev.atkName;
+                if (ev.weaponKey != null && ev.weaponKey != "") o.wk = ev.weaponKey;
+                evList.push(o);
+            }
+        }
         return Json.stringify({
             version: match.version,
             mode: match.mode,
@@ -390,7 +410,8 @@ class GameReviewData {
             isTeams: match.isTeams,
             savedAt: match.savedAt,
             replayFile: match.replayFile,
-            players: pList
+            players: pList,
+            events: evList
         });
     }
 
@@ -403,7 +424,7 @@ class GameReviewData {
             if (!Std.isOfType(arr, Array) || arr.length == 0) return null;
 
             var m = new GameReviewMatch();
-            m.version = asInt(obj.version, GameReviewMatch.VERSION);
+            m.version = asInt(obj.version, 1);
             m.mode = asStr(obj.mode, "STOCK");
             m.mapName = asStr(obj.mapName, "");
             m.durationMs = asInt(obj.durationMs, 0);
@@ -482,6 +503,27 @@ class GameReviewData {
                     }
                 }
                 m.players.push(p);
+            }
+            if (obj.events != null && Std.isOfType(obj.events, Array)) {
+                var eArr:Array<Dynamic> = cast obj.events;
+                for (eo in eArr) {
+                    if (eo == null) continue;
+                    m.events.push({
+                        kind: asInt(eo.k, 0),
+                        tick: asInt(eo.t, 0),
+                        entA: asInt(eo.a, 0),
+                        entB: asInt(eo.b, 0),
+                        dirMask: asInt(eo.m, 0),
+                        airborne: eo.air == 1 || eo.air == true,
+                        wasStunned: eo.st == 1 || eo.st == true,
+                        damage: asFloat(eo.d, 0.0),
+                        seq: asInt(eo.s, 0),
+                        isThrow: eo.th == 1 || eo.th == true,
+                        atkKey: asStr(eo.ak, ""),
+                        atkName: asStr(eo.an, ""),
+                        weaponKey: asStr(eo.wk, "")
+                    });
+                }
             }
             return m.players.length > 0 ? m : null;
         } catch (_:Dynamic) {
@@ -871,6 +913,23 @@ class GameReviewFold {
 
         for (ev in events) {
             var relMs = ev.tick > t0 ? (ev.tick - t0) : 0;
+            if (ev.kind != GameReviewData.EV_INPUT) {
+                match.events.push({
+                    kind: ev.kind,
+                    tick: relMs,
+                    entA: ev.entA,
+                    entB: ev.entB,
+                    dirMask: ev.dirMask,
+                    airborne: ev.airborne,
+                    wasStunned: ev.wasStunned,
+                    damage: ev.damage,
+                    seq: ev.seq,
+                    isThrow: ev.isThrow,
+                    atkKey: ev.atkKey,
+                    atkName: ev.atkName,
+                    weaponKey: ev.weaponKey
+                });
+            }
             switch (ev.kind) {
                 case GameReviewData.EV_DODGE:
                     var acc = accByEnt.get(ev.entA);
