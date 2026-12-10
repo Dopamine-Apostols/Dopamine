@@ -75,6 +75,9 @@ python3 dopamine.py updater
 
 # 8. Run C, Python, and Rust test suites
 python3 dopamine.py test
+
+# 9. Simulate a saved .replay headlessly and export Game Review v2 JSON (or .jsonl)
+python3 dopamine.py replay-sim path/to/match.replay out.json
 ```
 
 ---
@@ -86,6 +89,16 @@ When a Ranked 1v1, Ranked 2v2, unranked 1v1, or private/custom online 1v1 match 
 - Local player/team records come directly from the game's ranked info; opponent records are fetched from the keyless official Brawlhalla v1 API (`/v1/player/stats?mode=ranked_1v1` and `/v1/player/teams`) with an in-memory client cache — no API key or backend required.
 - In unranked/private matches, panels only appear for 2-player human online matches (automatically skipped for bots, Training, tutorials, offline/couch, and 3+ player lobbies).
 - The Elo at stake follows Brawlhalla's Elo update: K = 32 up to 2400 Elo, 10 above, ×3 during placement matches, rounded, never below 200.
+
+---
+
+## Game Review & Offline Replay Analysis
+
+Press **G** (or click **GAME REVIEW**) on the post-game scoreboard or in **Replays** to open the Match Stats modal (`SUMMARY`, `DAMAGE`, `ATTACKS`):
+
+- **Interactive Match Timeline (`DAMAGE` tab)**: Overlays key moments (`KO`, `EARLY KO`, `TRUE COMBO`, `DMG SWING`, `MISSED KO`) onto the damage curves. Click any marker/pill or use **Left/Right** (keyboard or D-Pad) to inspect each moment's timestamp, involved players (`actor -> target`), and explanation.
+- **v2 Sidecars (`game-reviews/`)**: Live matches save per-event timelines (`VERSION = 2`) alongside aggregated stats, damage curves, and per-attack breakdowns while still loading legacy v1 sidecars (using `damageCurve` KOs as fallback moments).
+- **Offline Replay Simulation**: Run `python3 dopamine.py replay-sim <replay.replay> <out.json>` (or `.jsonl`) after `build` to simulate a saved replay headlessly through the same `GameReviewRecorder` and `GameReviewMoments` pipeline.
 
 ---
 

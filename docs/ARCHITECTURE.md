@@ -13,12 +13,13 @@ Inspired by and built on top of the MIT-licensed tooling from [Saorax/bifrost](h
 - **Non-Destructive Runtime Mod Loader (`docs/MODS.md`, `ModManager.hx`, `SwfSymbols.hx`, `SwfTimeline.hx`)**: Loads enabled mods from `DOPAMINE_MODS_DIR` (`build/mods-active/`) without touching Steam files — supporting loose asset/SWZ overrides, symbol-level SWF overlaying, BrawlhallaModLoader `.bmod` containers (`FWS`/`CWS` tag 77 metadata + tag 87 `DefineBinaryData` and ZIP `.bmod`), and per-bank Wwise `.bnk`/`.wem` proxying with deterministic ordering and conflict logging.
 - **DopamineBH Studio (`launcher/`)**: Per-OS native Rust + `eframe`/`egui` desktop launchers (`launcher/linux/`, `launcher/macos/`, `launcher/windows/` sharing `launcher/core/`) with tailored per-OS aesthetics, OS-exclusive settings (Linux Wayland/X11 SDL driver, Feral GameMode, Wine/Proton overrides; macOS Apple Metal HUD & P-Core QoS; Windows Direct3D 11 & GC worker priority), Steam install discovery, one-click native build with live step progress, non-destructive symlink/junction mod manager (folders and `.bmod` files with metadata summaries), area-chart telemetry, self-updates (`launcher/updater/`), and diagnostics.
 - **Official Steam Online Login (`docs/STEAM_ONLINE.md`)**: Reproduces the official `EncryptedAppTicket` from the installed game's SHA-256 attestation (7-file `e m` on macOS; 9-file `e W` + MAC on Linux and Windows), keeps the manifest in sync automatically during `build`, and verifies the Steam library exports (`libsteam_api.dylib`, `steamclient.so`, `steam_api64.dll`) before compiling — `python3 dopamine.py online --ticket` proves the ticket path on any machine.
+- **Game Review & Headless Replay Analysis (`GameReview*.hx`, `ReplaySimMain.hx`)**: Records live match events by `mEntID`, resolves `PowerType` names dynamically, detects key moments (`GameReviewMoments`), renders an interactive timeline in `GameReviewPanel`, and exposes `python3 dopamine.py replay-sim <replay> <out>` to run saved `.replay` files headlessly through `GameReviewRecorder`.
 
 ## Repository Layout
 
 ```text
 DopamineBH/
-  dopamine.py            # Unified OS-agnostic CLI (doctor, setup, build, run, bench, test, launcher, installer, updater, clean)
+  dopamine.py            # Unified OS-agnostic CLI (doctor, setup, build, run, bench, replay-sim, test, launcher, installer, updater, clean)
   docs/                  # Setup, architecture, mods, benchmarks, and Steam Online documentation
   native/
     common/              # OS-agnostic C core: bhfre.h, dopamine_ipc.h, FRE shim, pacer/UDP core, HL ANE glue
