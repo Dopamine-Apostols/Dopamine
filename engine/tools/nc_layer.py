@@ -479,7 +479,7 @@ GAME_PATCHES = [
     ("SubScreenReplays.hx",
      "            PreviewFile(_loc4_.mFile.name,_loc8_);\n",
      "            PreviewFile(_loc4_.mFile.name,_loc8_);\n"
-     "            bh.platform.GameReview.onReplayPreviewed(_loc4_.mFile.name);\n"),
+     "            bh.platform.GameReview.onReplayPreviewed(_loc4_.mFile.name, _loc4_.mFile.nativePath);\n"),
     ("SubScreenReplays.hx",
      "         RenderFolderPreview();\n",
      "         RenderFolderPreview();\n"

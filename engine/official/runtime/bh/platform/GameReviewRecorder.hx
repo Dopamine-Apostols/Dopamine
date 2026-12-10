@@ -16,6 +16,8 @@ class GameReviewRecorder {
     static inline var INPUT_PRESS_MASK:Int = 0x3FDF;
 
     public static var lastMatchReview:Null<GameReviewMatch> = null;
+    public static var lastReplayPath:Null<String> = null;
+    public static var allowReplayRecording:Bool = false;
 
     static var fold:GameReviewFold = new GameReviewFold();
     static var roster:Array<GameReviewRosterEntry> = [];
@@ -30,6 +32,11 @@ class GameReviewRecorder {
     static var matchIsTeams:Bool = false;
     static var finalized:Null<GameReviewMatch> = null;
     static var savedReplayPath:Null<String> = null;
+    static var stageMinX:Float = 0.0;
+    static var stageMaxX:Float = 0.0;
+    static var stageMaxY:Float = 0.0;
+    static var stageBoundsInit:Bool = false;
+    static var entStates:Map<Int, {x:Float, y:Float, air:Bool, wall:Bool, swinging:Bool, team:Int}> = new Map();
 
     static var powerIndex:Null<Map<String, {weaponKey:String, slotName:String}>> = null;
     static var powerNameField:Null<String> = null;
@@ -373,6 +380,39 @@ class GameReviewRecorder {
         matchIsTeams = false;
         finalized = null;
         savedReplayPath = null;
+        stageBoundsInit = false;
+        stageMinX = 0.0;
+        stageMaxX = 0.0;
+        stageMaxY = 0.0;
+        entStates = new Map();
+    }
+
+    static function readEntityPos(ent:Dynamic):{x:Float, y:Float} {
+        var px = 0.0;
+        var py = 0.0;
+        try px = port.runtime.As3.toFloat(ent.get_mPhysPosX()) catch (_:Dynamic) {}
+        try py = port.runtime.As3.toFloat(ent.get_mPhysPosY()) catch (_:Dynamic) {}
+        return {x: px, y: py};
+    }
+
+    static function isOffStagePos(px:Float, py:Float, air:Bool, wall:Bool):Bool {
+        if (wall) return true;
+        if (!air || !stageBoundsInit) return false;
+        return px < stageMinX - 80.0 || px > stageMaxX + 80.0 || py > stageMaxY + 60.0;
+    }
+
+    static function hasNearbyThreat(entId:Int, px:Float, py:Float):Bool {
+        var me = rosterByEnt.get(entId);
+        var myTeam = me != null ? me.team : 0;
+        for (oid => st in entStates) {
+            if (oid == entId) continue;
+            if (matchIsTeams && myTeam != 0 && st.team == myTeam) continue;
+            var dx = st.x - px;
+            var dy = st.y - py;
+            var d2 = dx * dx + dy * dy;
+            if (d2 <= 300.0 * 300.0 || (st.swinging && d2 <= 580.0 * 580.0)) return true;
+        }
+        return false;
     }
 
     public static function onSimTick(core:Dynamic, tickTime:UInt):Void {
@@ -406,12 +446,37 @@ class GameReviewRecorder {
             var nf = port.runtime.As3.toUInt(ent.mNameFloater);
             if (nf == 0 || nf == 5 || nf == 6) {
                 activeMask |= bit;
-                if (port.runtime.As3.toBool(ent.mbAirborne())) {
-                    airMask |= bit;
+                var air = port.runtime.As3.toBool(ent.mbAirborne());
+                var wall = port.runtime.As3.toUInt(ent.mWallSliding) != 0;
+                if (air) airMask |= bit;
+                if (wall) wallMask |= bit;
+
+                var pos = readEntityPos(ent);
+                if (!air && !wall && (pos.x != 0.0 || pos.y != 0.0)) {
+                    if (!stageBoundsInit) {
+                        stageBoundsInit = true;
+                        stageMinX = pos.x;
+                        stageMaxX = pos.x;
+                        stageMaxY = pos.y;
+                    } else {
+                        if (pos.x < stageMinX) stageMinX = pos.x;
+                        if (pos.x > stageMaxX) stageMaxX = pos.x;
+                        if (pos.y > stageMaxY) stageMaxY = pos.y;
+                    }
                 }
-                if (port.runtime.As3.toUInt(ent.mWallSliding) != 0) {
-                    wallMask |= bit;
-                }
+                var swinging = false;
+                try swinging = ent.mCombatState != null && ent.mCombatState.mActivePower != null catch (_:Dynamic) {}
+                var rEntry = rosterByEnt.get(entId);
+                entStates.set(entId, {
+                    x: pos.x,
+                    y: pos.y,
+                    air: air,
+                    wall: wall,
+                    swinging: swinging,
+                    team: rEntry != null ? rEntry.team : 0
+                });
+            } else {
+                entStates.remove(entId);
             }
 
             try {
@@ -581,11 +646,22 @@ class GameReviewRecorder {
         if (!recording || ent == null || !isRecordableCore(ent.owner)) return;
         var entId = port.runtime.As3.toInt(ent.mEntID);
         if (!rosterByEnt.exists(entId)) return;
+        var air = false;
+        try air = port.runtime.As3.toBool(ent.mbAirborne()) catch (_:Dynamic) {}
+        var wall = false;
+        try wall = port.runtime.As3.toUInt(ent.mWallSliding) != 0 catch (_:Dynamic) {}
+        var pos = readEntityPos(ent);
+        var off = isOffStagePos(pos.x, pos.y, air, wall);
+        var thr = hasNearbyThreat(entId, pos.x, pos.y);
         fold.recordDodge(
             port.runtime.As3.toInt(tickTime),
             entId,
             port.runtime.As3.toInt(dirMask),
-            port.runtime.As3.toBool(ent.mbAirborne())
+            air,
+            Math.round(pos.x),
+            Math.round(pos.y),
+            off,
+            thr
         );
     }
 
@@ -621,7 +697,17 @@ class GameReviewRecorder {
         attackSeqByEnt.set(entId, seq);
 
         var info = resolvePowerType(powerType, port.runtime.As3.toInt(slotIdx));
-        fold.recordPowerUse(port.runtime.As3.toInt(tickTime), entId, info.key, info.name, info.weaponKey, seq);
+        var air = false;
+        try air = port.runtime.As3.toBool(ent.mbAirborne()) catch (_:Dynamic) {}
+        var wall = false;
+        try wall = port.runtime.As3.toUInt(ent.mWallSliding) != 0 catch (_:Dynamic) {}
+        var pos = readEntityPos(ent);
+        var off = isOffStagePos(pos.x, pos.y, air, wall);
+        var thr = hasNearbyThreat(entId, pos.x, pos.y);
+        fold.recordPowerUse(
+            port.runtime.As3.toInt(tickTime), entId, info.key, info.name, info.weaponKey, seq, false,
+            Math.round(pos.x), Math.round(pos.y), off, thr
+        );
     }
 
     public static function onThrowUsed(core:Dynamic, tickTime:UInt, entIdRaw:UInt, itemType:Dynamic):Void {
@@ -643,7 +729,15 @@ class GameReviewRecorder {
             } catch (_:Dynamic) {}
         }
         var info = resolveLabel("", parentItem, 0, true, false);
-        fold.recordPowerUse(port.runtime.As3.toInt(tickTime), entId, info.key, info.name, info.weaponKey, seq);
+        var st = entStates.get(entId);
+        var px = st != null ? st.x : 0.0;
+        var py = st != null ? st.y : 0.0;
+        var off = st != null ? isOffStagePos(px, py, st.air, st.wall) : false;
+        var thr = st != null ? hasNearbyThreat(entId, px, py) : false;
+        fold.recordPowerUse(
+            port.runtime.As3.toInt(tickTime), entId, info.key, info.name, info.weaponKey, seq, true,
+            Math.round(px), Math.round(py), off, thr
+        );
     }
 
     public static function onDamage(
@@ -666,7 +760,7 @@ class GameReviewRecorder {
 
         var effPower = powerType;
         if (originPower != null && effPower != null) {
-            var pName = effPower.powerName != null ? Std.string(effPower.powerName) : "";
+            var pName = readPowerName(effPower);
             if (pName.indexOf("Clash") == 0) {
                 effPower = originPower;
             }
@@ -678,6 +772,13 @@ class GameReviewRecorder {
             ? (throwSeqByEnt.exists(atkId) ? throwSeqByEnt.get(atkId) : 0)
             : (attackSeqByEnt.exists(atkId) ? attackSeqByEnt.get(atkId) : 0);
 
+        var vAir = false;
+        try vAir = port.runtime.As3.toBool(victim.mbAirborne()) catch (_:Dynamic) {}
+        var vWall = false;
+        try vWall = port.runtime.As3.toUInt(victim.mWallSliding) != 0 catch (_:Dynamic) {}
+        var vPos = readEntityPos(victim);
+        var vOff = isOffStagePos(vPos.x, vPos.y, vAir, vWall);
+
         fold.recordHit(
             port.runtime.As3.toInt(tickTime),
             atkId,
@@ -688,7 +789,10 @@ class GameReviewRecorder {
             info.name,
             info.weaponKey,
             seq,
-            isThrow
+            isThrow,
+            Math.round(vPos.x),
+            Math.round(vPos.y),
+            vOff
         );
     }
 
@@ -697,7 +801,8 @@ class GameReviewRecorder {
         var vicId = port.runtime.As3.toInt(victim.mEntID);
         if (!rosterByEnt.exists(vicId)) return;
         var killerId = killer != null ? port.runtime.As3.toInt(killer.mEntID) : 0;
-        fold.recordKill(port.runtime.As3.toInt(tickTime), vicId, killerId);
+        var vPos = readEntityPos(victim);
+        fold.recordKill(port.runtime.As3.toInt(tickTime), vicId, killerId, Math.round(vPos.x), Math.round(vPos.y), true);
     }
 
     public static function finalize(core:Dynamic = null, scorecards:Dynamic = null):Null<GameReviewMatch> {
@@ -737,6 +842,7 @@ class GameReviewRecorder {
     public static function onReplaySaved(replayPath:String):Void {
         if (replayPath == null || replayPath == "") return;
         savedReplayPath = replayPath;
+        lastReplayPath = replayPath;
         if (finalized == null) finalize();
         if (finalized != null) {
             finalized.replayFile = haxe.io.Path.withoutDirectory(replayPath);

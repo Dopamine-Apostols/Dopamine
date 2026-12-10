@@ -3544,7 +3544,16 @@ class TestGameReview(unittest.TestCase):
                 self.assertNotIn("method_", new, f"FFDec method_ in GameReview replacement for {rel}")
         platform = (ROOT / "engine" / "official" / "runtime" / "bh" / "platform" / "Platform.hx").read_text(encoding="utf-8")
         self.assertIn("GameReview.init", platform)
-        for fname in ("GameReviewData.hx", "GameReviewMoments.hx", "GameReviewRecorder.hx", "GameReviewPanel.hx", "GameReview.hx"):
+        for fname in (
+            "GameReviewData.hx",
+            "GameReviewMoments.hx",
+            "GameReviewAnalyzer.hx",
+            "CoachWidget.hx",
+            "ReplayCoachOverlay.hx",
+            "GameReviewRecorder.hx",
+            "GameReviewPanel.hx",
+            "GameReview.hx",
+        ):
             text = (ROOT / "engine" / "official" / "runtime" / "bh" / "platform" / fname).read_text(encoding="utf-8")
             self.assertNotIn("var_", text, f"FFDec var_ leaked into {fname}")
             self.assertNotIn("method_", text, f"FFDec method_ leaked into {fname}")
@@ -3565,6 +3574,7 @@ class TestGameReview(unittest.TestCase):
                 "TestGameReviewMain.hx": f"""
 import bh.platform.GameReviewData;
 import bh.platform.GameReviewMoments;
+import bh.platform.GameReviewAnalyzer;
 import bh.platform.GameReviewRecorder;
 
 class TestGameReviewMain {{
@@ -3802,12 +3812,12 @@ class TestGameReviewMain {{
         var plain = new GameReviewDamagePoint(5, 10, false);
         assertEq(plain.killerEnt, -1, "non-KO point has unknown killer");
 
-        // 7. v2 event serialization + v1 backward-compatibility + <200 KB 1v1 size
-        assertEq(loaded.version, 2, "v2 sidecar version");
-        assertEq(loaded.events.length > 0, true, "v2 sidecar preserves events");
+        // 7. v3 event serialization + v1/v2 backward-compatibility + <200 KB 1v1 size
+        assertEq(loaded.version, GameReviewMatch.VERSION, "v3 sidecar version");
+        assertEq(loaded.events.length > 0, true, "v3 sidecar preserves events");
         var hasInputEv = false;
         for (ev in loaded.events) if (ev.kind == GameReviewData.EV_INPUT) hasInputEv = true;
-        assertEq(hasInputEv, false, "EV_INPUT excluded from v2 events");
+        assertEq(hasInputEv, false, "EV_INPUT excluded from v3 events");
 
         var v1Json = '{{"version":1,"mode":"STOCK","mapName":"Brawlhaven","durationMs":60000,"isTeams":false,"savedAt":0,"replayFile":"old.replay","players":[{{"entId":1,"userId":101,"name":"Scarlet","team":1,"isLocal":true,"damageCurve":[{{"t":0,"d":0,"k":false}},{{"t":30000,"d":120,"k":true,"ke":2,"a":"Bow Dlight"}}],"attacks":[]}},{{"entId":2,"userId":202,"name":"Ember","team":2,"isLocal":false,"damageCurve":[{{"t":0,"d":0,"k":false}},{{"t":60000,"d":0,"k":false}}],"attacks":[]}}]}}';
         var v1Loaded = GameReviewData.fromJson(v1Json);
@@ -3868,6 +3878,75 @@ class TestGameReviewMain {{
         assertEq(hasCombo, true, "detected longest combo");
         assertEq(hasSwing, true, "detected damage swing");
         assertEq(hasMissed, true, "detected missed KO");
+
+        // 9. Chess.com-style GameReviewAnalyzer (ratings, Opening, 2v2 blackhole, accuracy & Elo)
+        var am = new GameReviewMatch();
+        am.isTeams = false;
+        am.durationMs = 45000;
+        var p1 = new GameReviewPlayer(); p1.entId = 1; p1.name = "Alpha"; p1.team = 1; p1.kos = 2;
+        var p2 = new GameReviewPlayer(); p2.entId = 2; p2.name = "Beta"; p2.team = 2; p2.selfKos = 1;
+        am.players = [p1, p2];
+        am.events = [
+            // Opening wasted dodge by Beta (no threat) -> INACCURACY
+            {{kind: GameReviewData.EV_DODGE, tick: 1500, entA: 2, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", threat: false, offStage: false}},
+            // Alpha neutral win -> EXCELLENT
+            {{kind: GameReviewData.EV_HIT, tick: 4000, entA: 1, entB: 2, dirMask: 0, airborne: false, wasStunned: false, damage: 26.0, seq: 1, isThrow: false, atkKey: "S1", atkName: "Sword Side Light", weaponKey: "Sword"}},
+            // Beta dodge read by Alpha -> BRILLIANT
+            {{kind: GameReviewData.EV_DODGE, tick: 7000, entA: 2, entB: 0, dirMask: 4, airborne: true, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", threat: true, offStage: false}},
+            {{kind: GameReviewData.EV_HIT, tick: 7350, entA: 1, entB: 2, dirMask: 0, airborne: true, wasStunned: false, damage: 24.0, seq: 2, isThrow: false, atkKey: "S2", atkName: "Sword Neutral Air", weaponKey: "Sword"}},
+            // Beta useless weapon throw -> BLUNDER
+            {{kind: GameReviewData.EV_POWER_USE, tick: 12000, entA: 2, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 1, isThrow: true, atkKey: "T1", atkName: "Throw", weaponKey: "Bow", threat: false, offStage: false, hitLanded: false}},
+            // Alpha whiffs in threat range, Beta gets sub-optimal 10 dmg punish -> GOOD
+            {{kind: GameReviewData.EV_POWER_USE, tick: 18000, entA: 1, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 3, isThrow: false, atkKey: "S3", atkName: "Sword Down Light", weaponKey: "Sword", threat: true, offStage: false, hitLanded: false}},
+            {{kind: GameReviewData.EV_HIT, tick: 18300, entA: 2, entB: 1, dirMask: 0, airborne: false, wasStunned: false, damage: 10.0, seq: 2, isThrow: false, atkKey: "B1", atkName: "Bow Neutral Light", weaponKey: "Bow"}},
+            // Alpha KO at 120 dmg -> BEST
+            {{kind: GameReviewData.EV_HIT, tick: 25000, entA: 1, entB: 2, dirMask: 0, airborne: false, wasStunned: false, damage: 80.0, seq: 4, isThrow: false, atkKey: "S4", atkName: "Sword Side Heavy", weaponKey: "Sword"}},
+            {{kind: GameReviewData.EV_KILL, tick: 25500, entA: 2, entB: 1, dirMask: 0, airborne: true, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", offStage: false}},
+            // Beta SD -> BLUNDER
+            {{kind: GameReviewData.EV_KILL, tick: 35000, entA: 2, entB: 0, dirMask: 0, airborne: true, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", offStage: true}}
+        ];
+        var rep = GameReviewAnalyzer.analyze(am, "Lin Fei");
+        assertEq(rep.actions.length >= 6, true, "analyzer rated actions");
+        var seenRules = new Map<String, Bool>();
+        var anyOpening = false;
+        for (a in rep.actions) {{
+            seenRules.set(a.rule, true);
+            if (a.isOpening) anyOpening = true;
+            assertEq(a.coachLine != "", true, "action has coachLine");
+        }}
+        assertEq(anyOpening, true, "opening tagged");
+        assertEq(seenRules.exists("wasted_dodge"), true, "detected wasted_dodge");
+        assertEq(seenRules.exists("dodge_read"), true, "detected dodge_read");
+        assertEq(seenRules.exists("useless_throw"), true, "detected useless_throw");
+        assertEq(seenRules.exists("suboptimal_punish"), true, "detected suboptimal_punish");
+        assertEq(seenRules.exists("self_destruct"), true, "detected self_destruct");
+        var s1 = rep.byEnt.get(1);
+        var s2 = rep.byEnt.get(2);
+        assertEq(s1.accuracy > s2.accuracy, true, "winner accuracy higher");
+        assertEq(s1.estElo > s2.estElo, true, "winner estElo higher");
+
+        // 2v2 Team Combo & Blackhole test
+        var tMatch = new GameReviewMatch();
+        tMatch.isTeams = true;
+        tMatch.durationMs = 20000;
+        var t1 = new GameReviewPlayer(); t1.entId = 1; t1.name = "P1"; t1.team = 1;
+        var t2 = new GameReviewPlayer(); t2.entId = 2; t2.name = "P2"; t2.team = 1;
+        var t3 = new GameReviewPlayer(); t3.entId = 3; t3.name = "Opp"; t3.team = 2;
+        tMatch.players = [t1, t2, t3];
+        tMatch.events = [
+            {{kind: GameReviewData.EV_HIT, tick: 2000, entA: 1, entB: 3, dirMask: 0, airborne: false, wasStunned: false, damage: 20.0, seq: 1, isThrow: false, atkKey: "A", atkName: "Spear Slight", weaponKey: "Spear"}},
+            {{kind: GameReviewData.EV_HIT, tick: 2400, entA: 2, entB: 3, dirMask: 0, airborne: false, wasStunned: true, damage: 20.0, seq: 1, isThrow: false, atkKey: "B", atkName: "Sword Nlight", weaponKey: "Sword"}},
+            {{kind: GameReviewData.EV_HIT, tick: 2800, entA: 1, entB: 3, dirMask: 0, airborne: false, wasStunned: true, damage: 20.0, seq: 2, isThrow: false, atkKey: "C", atkName: "Spear Dlight", weaponKey: "Spear"}},
+            {{kind: GameReviewData.EV_HIT, tick: 3200, entA: 2, entB: 3, dirMask: 0, airborne: false, wasStunned: true, damage: 25.0, seq: 2, isThrow: false, atkKey: "D", atkName: "Sword Sair", weaponKey: "Sword"}}
+        ];
+        var tRep = GameReviewAnalyzer.analyze(tMatch, "Lin Fei");
+        var sawTeam = false;
+        var sawBlackhole = false;
+        for (a in tRep.actions) {{
+            if (a.rule == "team_combo") sawTeam = true;
+            if (a.rule == "blackhole") sawBlackhole = true;
+        }}
+        assertEq(sawTeam || sawBlackhole, true, "2v2 team combo / blackhole detected");
     }}
 }}
 """,
