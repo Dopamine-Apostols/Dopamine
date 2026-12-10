@@ -21,7 +21,8 @@ class NcWindow {
     }
 
     public static function resize(width:Int, height:Int):Void {
-        hxd.Window.getInstance().resize(width, height);
+        var w = hxd.Window.getInstance();
+        if (w != null) w.resize(width, height);
     }
 
     public static function focus(on:Bool):Void {
@@ -106,7 +107,8 @@ class NcWindow {
         events.addEventListener(type, listener);
         if (type == flash.events.Event.CLOSING && !hooked) {
             hooked = true;
-            hxd.Window.getInstance().onClose = closing;
+            var w = hxd.Window.getInstance();
+            if (w != null) w.onClose = closing;
         }
     }
 

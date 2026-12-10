@@ -759,3 +759,95 @@ def build_all(
     (out / "build-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(f"DopamineBH native build complete in {time.monotonic() - started:.1f}s -> {bin_path}", flush=True)
     return bin_path
+
+
+def build_replay_sim(
+    work_dir: Path | None = None,
+    out_dir: Path | None = None,
+    force: bool = False,
+) -> Path:
+    """Build headless ReplaySimMain native binary reusing the staged client build tree."""
+    work = (work_dir or (ROOT / "build" / "work")).resolve()
+    out = (out_dir or (ROOT / "build" / "client")).resolve()
+    base_hxml = out / "dopamine-hlc.hxml"
+    if not base_hxml.exists():
+        raise BuildError(f"Client build not staged yet ({base_hxml} missing). Run: python3 dopamine.py build")
+
+    plat = platforms.current()
+    exe_suffix = ".exe" if plat.name == "windows" else ""
+    bin_path = out / ("replay-sim" + exe_suffix)
+
+    src_sim = ROOT / "engine" / "port" / "engine-heaps" / "src" / "port" / "engine" / "ReplaySimMain.hx"
+    src_ncwin = ROOT / "engine" / "official" / "runtime" / "port" / "runtime" / "NcWindow.hx"
+    review_files = sorted((ROOT / "engine" / "official" / "runtime" / "bh" / "platform").glob("GameReview*.hx"))
+    deps = [base_hxml, src_sim, src_ncwin, *review_files]
+    if not force and bin_path.exists():
+        bin_mtime = bin_path.stat().st_mtime
+        if all(p.stat().st_mtime <= bin_mtime for p in deps):
+            return bin_path
+
+    log = work / "dopamine-replay-sim-build.log"
+    sim_overlay = work / "build" / "replay-sim-overlay"
+    shutil.rmtree(sim_overlay, ignore_errors=True)
+    (sim_overlay / "port" / "engine").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src_sim, sim_overlay / "port" / "engine" / "ReplaySimMain.hx")
+    (sim_overlay / "port" / "runtime").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src_ncwin, sim_overlay / "port" / "runtime" / "NcWindow.hx")
+    (sim_overlay / "bh" / "platform").mkdir(parents=True, exist_ok=True)
+    for rf in review_files:
+        shutil.copy2(rf, sim_overlay / "bh" / "platform" / rf.name)
+
+    hlc_dir = out / "c-sim"
+    shutil.rmtree(hlc_dir, ignore_errors=True)
+    hlc_dir.mkdir(parents=True, exist_ok=True)
+
+    lines = []
+    for raw in base_hxml.read_text(encoding="utf-8").splitlines():
+        if raw.strip() == "--main port.engine.HeapsMain":
+            lines.append("--main port.engine.ReplaySimMain")
+            lines.append("-D replay_sim")
+        elif raw.strip().startswith("--hl "):
+            lines.append(f"--hl {(hlc_dir / 'main.c').as_posix()}")
+        else:
+            lines.append(raw)
+    lines.append(f"--class-path {sim_overlay.as_posix()}")
+
+    sim_hxml = out / "replay-sim-hlc.hxml"
+    sim_hxml.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    step(1, "Compiling ReplaySimMain to HL/C AOT source")
+    toolchain.ensure_haxelib_shim()
+    hl_patched, libhl, libhl_libs = ensure_hashlink_libs()
+    run_cmd([str(toolchain.haxe_bin()), str(sim_hxml)], cwd=work, env=toolchain.haxe_env(), log=log)
+
+    step(2, f"Compiling native replay-sim binary ({plat.c_compiler()} -O3)")
+    cc = plat.c_compiler()
+    native_dir = ROOT / "native"
+    obj_dir = out / "obj"
+    obj_dir.mkdir(parents=True, exist_ok=True)
+    common_flags = plat.native_compile_flags(hl_patched, native_dir)
+    native_objs: list[Path] = []
+    for src_path in plat.native_c_sources(native_dir):
+        obj = obj_dir / (src_path.stem + ".o")
+        if not obj.exists():
+            extra_flags = ["-fobjc-arc"] if src_path.suffix == ".m" else []
+            run_cmd([cc, *common_flags, *extra_flags, "-c", str(src_path), "-o", str(obj)], cwd=ROOT, log=log)
+        native_objs.append(obj)
+
+    hlc_obj = obj_dir / "hlc_replay_sim.o"
+    hlc_flags = plat.hlc_compile_flags(hlc_dir, hl_patched, cc)
+    run_cmd([cc, *hlc_flags, "-c", str(hlc_dir / "main.c"), "-o", str(hlc_obj)], cwd=ROOT, log=log)
+
+    link_cmd = [
+        cc,
+        *plat.link_prefix_flags(),
+        str(hlc_obj),
+        *[str(o) for o in native_objs],
+        str(libhl_libs),
+        str(libhl),
+        "-o", str(bin_path),
+        *plat.link_flags(out),
+    ]
+    run_cmd(link_cmd, cwd=ROOT, log=log)
+    print(f"  | Built replay-sim -> {bin_path}", flush=True)
+    return bin_path
