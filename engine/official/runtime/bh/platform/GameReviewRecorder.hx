@@ -32,6 +32,8 @@ class GameReviewRecorder {
     static var savedReplayPath:Null<String> = null;
 
     static var powerIndex:Null<Map<String, {weaponKey:String, slotName:String}>> = null;
+    static var powerNameField:Null<String> = null;
+    static var powerNameFieldChecked:Bool = false;
     static var costumeToHero:Null<Map<Int, Dynamic>> = null;
     static var heroPortraitSwfField:Null<String> = null;
     static var heroPortraitSwfChecked:Bool = false;
@@ -213,6 +215,7 @@ class GameReviewRecorder {
                         var ps = StringTools.trim(Std.string(pName));
                         if (ps == "" || !SLOT_NAMES.exists(slot)) continue;
                         idx.set(ps, {weaponKey: wk, slotName: SLOT_NAMES.get(slot)});
+                        detectPowerNameField(ps);
                     }
                 }
             }
@@ -265,6 +268,35 @@ class GameReviewRecorder {
         if (s != "") idx.set(s, {weaponKey: wk, slotName: slotName});
     }
 
+    static function detectPowerNameField(sampleName:String):Void {
+        if (powerNameFieldChecked || sampleName == null || sampleName == "") return;
+        try {
+            var pt:Dynamic = PowerType.GetPowerByName(sampleName);
+            if (pt == null) return;
+            powerNameFieldChecked = true;
+            var cls = Type.getClass(pt);
+            var fields = cls != null ? Type.getInstanceFields(cls) : Reflect.fields(pt);
+            for (f in fields) {
+                var val:Dynamic = Reflect.field(pt, f);
+                if (Std.isOfType(val, String) && (val : String) == sampleName) {
+                    powerNameField = f;
+                    return;
+                }
+            }
+        } catch (_:Dynamic) {}
+    }
+
+    static function readPowerName(power:Dynamic):String {
+        if (power == null) return "";
+        if (powerNameField != null) {
+            try {
+                var val:Dynamic = Reflect.field(power, powerNameField);
+                if (Std.isOfType(val, String)) return (val : String);
+            } catch (_:Dynamic) {}
+        }
+        return power.powerName != null && Std.isOfType(power.powerName, String) ? Std.string(power.powerName) : "";
+    }
+
     static function rootOriginPower(power:Dynamic):Dynamic {
         var cur = power;
         for (_ in 0...4) {
@@ -288,8 +320,12 @@ class GameReviewRecorder {
         if (power == null) return {key: "Unknown", name: "Attack", weaponKey: ""};
         ensurePowerIndex();
         var root = rootOriginPower(power);
-        var pName = root.powerName != null ? Std.string(root.powerName) : "";
-        var parentItem = root.parentItem != null ? Std.string(root.parentItem) : "";
+        var pName = readPowerName(root);
+        if (pName == "") pName = readPowerName(power);
+        var parentItem = "";
+        if (root.parentItem != null && Std.isOfType(root.parentItem, String)) {
+            parentItem = Std.string(root.parentItem);
+        }
         var isThrow = port.runtime.As3.toBool(power.mbOriginatesFromThrownItem)
             || port.runtime.As3.toInt(power.targetMethod) == 11
             || port.runtime.As3.toBool(root.mbOriginatesFromThrownItem)
@@ -298,8 +334,9 @@ class GameReviewRecorder {
 
         if (!isThrow && powerIndex != null && pName != "") {
             var hit = powerIndex.get(pName);
-            if (hit == null && power.powerName != null) {
-                hit = powerIndex.get(Std.string(power.powerName));
+            if (hit == null) {
+                var directName = readPowerName(power);
+                if (directName != "") hit = powerIndex.get(directName);
             }
             if (hit != null) {
                 var disp = weaponDisplay(hit.weaponKey);
@@ -357,7 +394,7 @@ class GameReviewRecorder {
         for (i in 0...len) {
             var ent:Dynamic = port.runtime.As3.index(ents, i);
             if (ent == null || ent.mGameStats == null) continue;
-            var entId = port.runtime.As3.toInt(ent.mEntFlags);
+            var entId = port.runtime.As3.toInt(ent.mEntID);
             if (entId <= 0) continue;
 
             if (!rosterByEnt.exists(entId)) {
@@ -418,7 +455,7 @@ class GameReviewRecorder {
         ensurePowerIndex();
         var userId = port.runtime.As3.toInt(ent.mUncappedVelocityY);
         var team = port.runtime.As3.toInt(ent.mTeam);
-        var isLocal = (ent == core.mClientEnt) || ((port.runtime.As3.toUInt(ent.mEntFlags) > 0) && core.mClientEnt != null && ent == core.mClientEnt);
+        var isLocal = (ent == core.mClientEnt) || ((port.runtime.As3.toUInt(ent.mEntID) > 0) && core.mClientEnt != null && ent == core.mClientEnt);
         var name = extractCharName(ent);
         if (name == "") {
             try {
@@ -542,7 +579,7 @@ class GameReviewRecorder {
 
     public static function onDodge(ent:Dynamic, tickTime:UInt, dirMask:UInt):Void {
         if (!recording || ent == null || !isRecordableCore(ent.owner)) return;
-        var entId = port.runtime.As3.toInt(ent.mEntFlags);
+        var entId = port.runtime.As3.toInt(ent.mEntID);
         if (!rosterByEnt.exists(entId)) return;
         fold.recordDodge(
             port.runtime.As3.toInt(tickTime),
@@ -554,22 +591,22 @@ class GameReviewRecorder {
 
     public static function onDash(ent:Dynamic, tickTime:UInt):Void {
         if (!recording || ent == null || !isRecordableCore(ent.owner)) return;
-        var entId = port.runtime.As3.toInt(ent.mEntFlags);
+        var entId = port.runtime.As3.toInt(ent.mEntID);
         if (!rosterByEnt.exists(entId)) return;
         fold.recordDash(port.runtime.As3.toInt(tickTime), entId);
     }
 
     public static function onJump(ent:Dynamic, tickTime:UInt):Void {
         if (!recording || ent == null || !isRecordableCore(ent.owner)) return;
-        var entId = port.runtime.As3.toInt(ent.mEntFlags);
+        var entId = port.runtime.As3.toInt(ent.mEntID);
         if (!rosterByEnt.exists(entId)) return;
         fold.recordJump(port.runtime.As3.toInt(tickTime), entId);
     }
 
     public static function onClash(core:Dynamic, tickTime:UInt, entA:Dynamic, entB:Dynamic):Void {
         if (!recording || !isRecordableCore(core) || entA == null || entB == null) return;
-        var idA = port.runtime.As3.toInt(entA.mEntFlags);
-        var idB = port.runtime.As3.toInt(entB.mEntFlags);
+        var idA = port.runtime.As3.toInt(entA.mEntID);
+        var idB = port.runtime.As3.toInt(entB.mEntID);
         if (!rosterByEnt.exists(idA) || !rosterByEnt.exists(idB) || idA == idB) return;
         fold.recordClash(port.runtime.As3.toInt(tickTime), idA, idB);
     }
@@ -577,7 +614,7 @@ class GameReviewRecorder {
     public static function onPowerUsed(ent:Dynamic, tickTime:UInt, powerType:Dynamic, slotIdx:UInt = 0):Void {
         if (!recording || ent == null || powerType == null || !isRecordableCore(ent.owner)) return;
         if (port.runtime.As3.toBool(powerType.mbIsTaunt) || port.runtime.As3.toBool(powerType.mbIsThrow)) return;
-        var entId = port.runtime.As3.toInt(ent.mEntFlags);
+        var entId = port.runtime.As3.toInt(ent.mEntID);
         if (!rosterByEnt.exists(entId)) return;
 
         var seq = (attackSeqByEnt.exists(entId) ? attackSeqByEnt.get(entId) : 0) + 1;
@@ -620,8 +657,8 @@ class GameReviewRecorder {
         if (!recording || attacker == null || victim == null || damage <= 0) return;
         if (!isRecordableCore(attacker.owner)) return;
 
-        var atkId = port.runtime.As3.toInt(attacker.mEntFlags);
-        var vicId = port.runtime.As3.toInt(victim.mEntFlags);
+        var atkId = port.runtime.As3.toInt(attacker.mEntID);
+        var vicId = port.runtime.As3.toInt(victim.mEntID);
         if (!rosterByEnt.exists(atkId) || !rosterByEnt.exists(vicId)) return;
 
         var wasStunned = false;
@@ -657,9 +694,9 @@ class GameReviewRecorder {
 
     public static function onKill(victim:Dynamic, killer:Dynamic, tickTime:UInt):Void {
         if (!recording || victim == null || !isRecordableCore(victim.owner)) return;
-        var vicId = port.runtime.As3.toInt(victim.mEntFlags);
+        var vicId = port.runtime.As3.toInt(victim.mEntID);
         if (!rosterByEnt.exists(vicId)) return;
-        var killerId = killer != null ? port.runtime.As3.toInt(killer.mEntFlags) : 0;
+        var killerId = killer != null ? port.runtime.As3.toInt(killer.mEntID) : 0;
         fold.recordKill(port.runtime.As3.toInt(tickTime), vicId, killerId);
     }
 
@@ -673,7 +710,7 @@ class GameReviewRecorder {
                 for (i in 0...len) {
                     var sc:Dynamic = port.runtime.As3.index(scorecards, i);
                     if (sc == null) continue;
-                    var eid = port.runtime.As3.toInt(sc.mEntFlags);
+                    var eid = port.runtime.As3.toInt(sc.mEntID);
                     var entry = rosterByEnt.get(eid);
                     if (entry == null) continue;
                     var uid = port.runtime.As3.toInt(sc.mUncappedVelocityY);
