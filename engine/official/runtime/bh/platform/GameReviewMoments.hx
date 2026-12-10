@@ -124,6 +124,7 @@ class GameReviewMoments {
         for (ev in sorted) {
             switch (ev.kind) {
                 case GameReviewData.EV_HIT:
+                    if (ev.entA == ev.entB) continue;
                     hits.push(ev);
                     var prev = stockDmg.exists(ev.entB) ? stockDmg.get(ev.entB) : 0.0;
                     var next = prev + ev.damage;
@@ -143,14 +144,20 @@ class GameReviewMoments {
                         });
                     }
 
+                    // Victim hitting back breaks victim -> attacker combo chains.
+                    var revKey = ev.entB + ":" + ev.entA;
+                    var rev = comboMap.get(revKey);
+                    if (rev != null) flushCombo(rev);
+
                     var k = ev.entA + ":" + ev.entB;
                     var ch = comboMap.get(k);
                     if (ch == null) {
                         ch = {atk: ev.entA, vic: ev.entB, startTick: ev.tick, hits: 0, dmg: 0.0, lastKey: 0, hasKey: false};
                         comboMap.set(k, ch);
                     }
-                    var sameHit = ch.hasKey && ev.seq == ch.lastKey;
-                    if (!sameHit) {
+                    var hitKey = ev.isThrow ? -1 - ev.seq : (ev.seq > 0 ? ev.seq : ev.tick);
+                    var isNewHit = !ch.hasKey || ch.lastKey != hitKey;
+                    if (isNewHit) {
                         if (ch.hits >= 1 && ev.wasStunned) {
                             ch.hits++;
                             ch.dmg += ev.damage;
@@ -160,8 +167,10 @@ class GameReviewMoments {
                             ch.hits = 1;
                             ch.dmg = ev.damage;
                         }
-                        ch.lastKey = ev.seq;
+                        ch.lastKey = hitKey;
                         ch.hasKey = true;
+                    } else if (ch.hits >= 1) {
+                        ch.dmg += ev.damage;
                     }
 
                 case GameReviewData.EV_KILL:
@@ -243,24 +252,49 @@ class GameReviewMoments {
                 }
                 for (pid => net in netByPlayer) {
                     if (net >= SWING_MIN_DAMAGE && (bestSwing == null || net > bestSwing.net)) {
-                        bestSwing = {
-                            player: pid,
-                            victim: hr.entA == pid ? hr.entB : hr.entA,
-                            tick: hits[left].tick,
-                            endTick: hr.tick,
-                            net: net
-                        };
+                        // Find the first hit by pid and the primary victim of pid in [left..right].
+                        var firstPidTick = -1;
+                        var lastPidTick = hr.tick;
+                        var dmgByVic = new Map<Int, Float>();
+                        for (wi in left...(right + 1)) {
+                            var hw = hits[wi];
+                            if (hw.entA == pid) {
+                                if (firstPidTick < 0) firstPidTick = hw.tick;
+                                lastPidTick = hw.tick;
+                                dmgByVic.set(hw.entB, (dmgByVic.exists(hw.entB) ? dmgByVic.get(hw.entB) : 0.0) + hw.damage);
+                            }
+                        }
+                        var topVic = 0;
+                        var topVicDmg = -1.0;
+                        for (vid => vd in dmgByVic) {
+                            if (vd > topVicDmg) {
+                                topVicDmg = vd;
+                                topVic = vid;
+                            }
+                        }
+                        if (firstPidTick >= 0) {
+                            bestSwing = {
+                                player: pid,
+                                victim: topVic,
+                                tick: firstPidTick,
+                                endTick: lastPidTick,
+                                net: net
+                            };
+                        }
                     }
                 }
             }
             if (bestSwing != null) {
                 var netInt = Math.round(bestSwing.net);
                 var spanSec = GameReviewData.formatDecimal(Math.max(0.1, (bestSwing.endTick - bestSwing.tick) / 1000.0), true);
+                var swingExpl = bestSwing.victim > 0
+                    ? (nameOf(bestSwing.player) + " dealt +" + netInt + " net dmg vs " + nameOf(bestSwing.victim) + " in " + spanSec + "s")
+                    : (nameOf(bestSwing.player) + " swung +" + netInt + " dmg in " + spanSec + "s");
                 moments.push({
                     type: MOMENT_DAMAGE_SWING,
                     tick: bestSwing.tick,
                     players: bestSwing.victim > 0 ? [bestSwing.player, bestSwing.victim] : [bestSwing.player],
-                    explanation: nameOf(bestSwing.player) + " swung +" + netInt + " dmg in " + spanSec + "s",
+                    explanation: swingExpl,
                     damage: netInt
                 });
             }
@@ -284,11 +318,14 @@ class GameReviewMoments {
                 ? (nextKill - mc.tick) >= MISSED_KO_WINDOW_MS
                 : (matchEnd - mc.tick) >= MISSED_KO_WINDOW_MS;
             if (survived) {
+                var missExpl = mc.attacker > 0
+                    ? (nameOf(mc.attacker) + " missed a KO on " + nameOf(mc.victim) + " (" + mc.dmg + " dmg, survived 10s+)")
+                    : ("Missed KO: " + nameOf(mc.victim) + " reached " + mc.dmg + " dmg and survived 10s+");
                 moments.push({
                     type: MOMENT_MISSED_KO,
                     tick: mc.tick,
                     players: mc.attacker > 0 ? [mc.attacker, mc.victim] : [mc.victim],
-                    explanation: "Missed KO: " + nameOf(mc.victim) + " reached " + mc.dmg + " dmg and survived 10s+",
+                    explanation: missExpl,
                     damage: mc.dmg
                 });
             }

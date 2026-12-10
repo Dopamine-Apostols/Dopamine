@@ -886,12 +886,18 @@ class GameReviewPanel {
         UiKit.textAt(card, (selectedMoment + 1) + " / " + moments.length, navX + 54, 27, 13, UiKit.SOFT, UiKit.HEAVY);
         UiKit.button(card, ">", navX + 80, 14, 30, 26, UiKit.WHITE, 14, function():Void stepMoment(1));
 
-        // Player tags involved in the moment.
+        // Player tags involved in the moment (actor -> target).
         var px = textX * 1.0;
+        var shownPlayers = 0;
         for (eid in m.players) {
             var p = playerByEnt(eid);
             if (p == null) continue;
-            px += UiKit.chip(card, p.name.toUpperCase(), px, 26, playerColor(p), 20, true, UiKit.WHITE) + 8;
+            if (shownPlayers > 0) {
+                var arrow = UiKit.textAt(card, "->", px + 2, 26, 12, UiKit.CAPTION, UiKit.HEAVY);
+                px += arrow.width + 8;
+            }
+            px += UiKit.chip(card, p.name.toUpperCase(), px, 26, playerColor(p), 20, true, UiKit.WHITE) + 6;
+            shownPlayers++;
             if (px > navX - 40) break;
         }
 
