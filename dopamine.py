@@ -340,6 +340,35 @@ def _ensure_native_test_binary() -> Path | None:
     return test_bin
 
 
+def cmd_replay_sim(args: argparse.Namespace) -> int:
+    replay = Path(args.replay).resolve()
+    if not replay.exists():
+        print(f"Replay not found: {replay}", file=sys.stderr)
+        return 1
+    out_file = Path(args.out).resolve()
+    client_dir = (args.client_dir or (ROOT / "build" / "client")).resolve()
+    work_dir = (args.work or (ROOT / "build" / "work")).resolve()
+    installs = paths.find_installs(args.game)
+    if not installs:
+        print("No Brawlhalla installation found. Pass --game <path>.", file=sys.stderr)
+        return 1
+    info = installs[0]
+    storage = (args.storage or (ROOT / "build" / "storage")).resolve()
+    cfg = load_config()
+    write_engine_json(storage, cfg)
+    try:
+        bin_path = build_client.build_replay_sim(work_dir=work_dir, out_dir=client_dir, force=args.rebuild)
+        env = build_launch_env(
+            info, storage, client_dir, cfg,
+            offline=True, seconds=None, shots=None, log_file=storage / "replay-sim-boot.txt",
+        )
+    except (build_client.BuildError, platforms.LaunchBlocked) as e:
+        print(f"REPLAY-SIM FAILED: {e}", file=sys.stderr)
+        return 1
+    env["BH_PORT_NO_SOUND"] = "1"
+    return subprocess.call([str(bin_path), str(replay), str(out_file)], cwd=client_dir, env=env)
+
+
 def cmd_test(_args: argparse.Namespace) -> int:
     rc = 0
     # 1. Native C unit tests (auto-rebuilt if sources changed)
@@ -597,6 +626,15 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("test", help="Run C, Python, and Rust test suites")
 
+    p_rsim = sub.add_parser("replay-sim", help="Simulate a saved .replay headlessly and export Game Review JSON/JSONL")
+    p_rsim.add_argument("replay", type=Path, help="Path to .replay file")
+    p_rsim.add_argument("out", type=Path, help="Output .json (GameReviewMatch) or .jsonl path")
+    p_rsim.add_argument("--game", type=Path, default=None)
+    p_rsim.add_argument("--work", type=Path, default=None)
+    p_rsim.add_argument("--client-dir", type=Path, default=None)
+    p_rsim.add_argument("--storage", type=Path, default=None)
+    p_rsim.add_argument("--rebuild", action="store_true", help="Force rebuild of the replay-sim binary")
+
     p_lch = sub.add_parser("launcher", help="Build and launch the OS-specific DopamineBH Studio GUI")
     p_lch.add_argument("--build-only", action="store_true", help="Compile launcher binary without opening GUI")
     p_lch.add_argument("--rebuild", action="store_true", help="Force cargo release rebuild before launching")
@@ -643,6 +681,7 @@ def main(argv: list[str] | None = None) -> int:
         "build": cmd_build,
         "run": cmd_run,
         "bench": cmd_bench,
+        "replay-sim": cmd_replay_sim,
         "test": cmd_test,
         "launcher": cmd_launcher,
         "installer": cmd_installer,
