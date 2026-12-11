@@ -259,6 +259,20 @@ def _load_local_originals(local_sym_path: Path) -> tuple[dict[str, str], dict[tu
     return cls_orig, mem_orig
 
 
+_ENGINE_TEXT: list[str] = []
+
+
+def _engine_text() -> str:
+    if not _ENGINE_TEXT:
+        eng = Path(__file__).resolve().parent.parent / "engine"
+        _ENGINE_TEXT.append("\n".join(
+            p.read_text(encoding="utf-8", errors="ignore")
+            for pat in ("tools/nc_layer.py", "official/runtime/**/*.hx", "symbols/*.recovered.json")
+            for p in eng.glob(pat)
+        ))
+    return _ENGINE_TEXT[0]
+
+
 def bridge_aliases(
     ref_sym_path: Path,
     ref_aliases_path: Path,
@@ -289,9 +303,13 @@ def bridge_aliases(
         if "." in ref_renamed:
             ref_cls, ref_mem = ref_renamed.split(".", 1)
             loc_cls = ref_to_local_ren.get(ref_cls)
-            loc_mem = ref_cls_mem_to_local.get((ref_cls, ref_mem)) or ref_to_local_ren.get(ref_mem)
+            # renamed leaves are global per original identifier, so prefer the global map (matches how ref_to_local translates tokens)
+            loc_mem = ref_to_local_ren.get(ref_mem) or ref_cls_mem_to_local.get((ref_cls, ref_mem))
             if not loc_cls or not loc_mem:
                 skipped += 1
+                continue
+            if not re.match(r"(var|method)_\d+$", loc_mem) and alias not in _engine_text():
+                skipped += 1  # readable name nothing in engine/ refers to by alias; renaming it misses interfaces
                 continue
             local_renamed = f"{loc_cls}.{loc_mem}"
             leaf = loc_mem
