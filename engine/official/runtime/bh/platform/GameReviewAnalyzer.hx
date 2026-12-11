@@ -66,28 +66,34 @@ class GameReviewAnalyzer {
     public static inline var TEAM_COMBO_WINDOW_MS:Int = 1500;
     public static inline var BLACKHOLE_MIN_HITS:Int = 4;
     public static inline var BLACKHOLE_MIN_DMG:Float = 75.0;
-    public static inline var USELESS_THROW_PUNISH_MS:Int = 2200;
+    public static inline var USELESS_THROW_PUNISH_MS:Int = 1600;
+    public static inline var GC_WINDOW_MS:Int = 220;
+    public static inline var DODGE_COOLDOWN_MS:Int = 3000;
+    public static inline var PRESSURE_WINDOW_MS:Int = 1500;
+    public static inline var WHIFF_BURST_MIN:Int = 3;
+    public static inline var RESPAWN_GRACE_MS:Int = 3200;
+    public static inline var END_GRACE_MS:Int = 1500;
     public static inline var DEDUP_WINDOW_MS:Int = 450;
 
     // Accuracy weights per rating tier.
     public static inline var W_BRILLIANT:Float = 1.00;
     public static inline var W_BEST:Float = 1.00;
     public static inline var W_EXCELLENT:Float = 0.90;
-    public static inline var W_GOOD:Float = 0.72;
+    public static inline var W_GOOD:Float = 0.75;
     public static inline var W_INACCURACY:Float = 0.45;
     public static inline var W_MISTAKE:Float = 0.20;
     public static inline var W_BLUNDER:Float = 0.00;
 
     /** Parameterized (accuracy%, baseElo) anchors for calibration on mixed-Elo .replay datasets. */
     public static final ELO_ANCHORS:Array<{acc:Float, elo:Int}> = [
-        {acc: 25.0, elo: 850},
-        {acc: 40.0, elo: 1050},
-        {acc: 55.0, elo: 1280},
-        {acc: 68.0, elo: 1520},
-        {acc: 78.0, elo: 1760},
-        {acc: 86.0, elo: 2000},
-        {acc: 92.0, elo: 2240},
-        {acc: 97.0, elo: 2450}
+        {acc: 20.0, elo: 960},
+        {acc: 33.0, elo: 1220},
+        {acc: 46.0, elo: 1430},
+        {acc: 62.0, elo: 1680},
+        {acc: 76.0, elo: 1900},
+        {acc: 88.0, elo: 2100},
+        {acc: 94.0, elo: 2240},
+        {acc: 98.0, elo: 2420}
     ];
 
     public static function badgeFor(rating:String):String {
@@ -190,7 +196,7 @@ class GameReviewAnalyzer {
                 }
             }
         } else {
-            analyzeEvents(rawEvents, players, playerByEnt, match.isTeams, nameOf, sameTeam, coachName, actions);
+            analyzeEvents(rawEvents, players, playerByEnt, match.isTeams, match.durationMs, nameOf, sameTeam, coachName, actions);
         }
 
         // Deduplicate closely spaced ratings for the same actor (keep highest priority).
@@ -230,7 +236,7 @@ class GameReviewAnalyzer {
         var summaries:Array<PlayerReviewSummary> = [];
         var byEnt = new Map<Int, PlayerReviewSummary>();
         for (p in players) {
-            var s = buildSummary(p, deduped, coachName);
+            var s = buildSummary(p, deduped, rawEvents, coachName);
             summaries.push(s);
             byEnt.set(p.entId, s);
         }
@@ -243,6 +249,7 @@ class GameReviewAnalyzer {
         players:Array<GameReviewPlayer>,
         playerByEnt:Map<Int, GameReviewPlayer>,
         isTeams:Bool,
+        durationMs:Int,
         nameOf:Int->String,
         sameTeam:Int->Int->Bool,
         coachName:String,
@@ -258,6 +265,20 @@ class GameReviewAnalyzer {
         var stockDmgDealt = new Map<String, Float>();
         var lastHitAtk = new Map<Int, String>();
         var lastHitFrom = new Map<Int, Int>();
+        var firstHitTick = hits.length > 0 ? hits[0].tick : 0;
+        var lastHitDealtTick = new Map<Int, Int>();
+        var lastHitTakenTick = new Map<Int, Int>();
+        var consecutiveWhiffs = new Map<Int, Int>();
+        var gcSeqs = new Map<String, Bool>(); // "entA:seq" -> true if attack came from a Gravity Cancel
+        var respawnUntil = -1;
+
+        // Estimate grounded stage floor Y so deep blastzone recovery dodges aren't misclassified.
+        var stageFloorY = 0;
+        for (ev in events) {
+            if (!ev.airborne && ev.offStage != true && ev.y != null && ev.y > stageFloorY) {
+                stageFloorY = ev.y;
+            }
+        }
 
         // Active 2v2 team combo tracking per victim.
         var teamChain = new Map<Int, {team:Int, lastAtk:Int, lastTick:Int, startTick:Int, hits:Int, dmg:Float, actors:Array<Int>}>();
@@ -295,13 +316,33 @@ class GameReviewAnalyzer {
         for (i in 0...events.length) {
             var ev = events[i];
             var isOpen = ev.tick <= OPENING_MAX_MS;
+            var inGrace = (ev.tick < respawnUntil)
+                || (firstHitTick > 0 && ev.tick < firstHitTick)
+                || (durationMs > 0 && ev.tick >= durationMs - END_GRACE_MS);
 
             switch (ev.kind) {
                 case GameReviewData.EV_DODGE:
                     lastDodgeByEnt.set(ev.entA, ev);
 
+                    // Gravity Cancel check: airborne dodge immediately followed by an attack (<= GC_WINDOW_MS).
+                    var isGc = false;
+                    if (ev.airborne) {
+                        var g = i + 1;
+                        while (g < events.length && events[g].tick - ev.tick <= GC_WINDOW_MS) {
+                            var ng = events[g];
+                            if (ng.kind == GameReviewData.EV_POWER_USE && ng.entA == ev.entA && !ng.isThrow) {
+                                isGc = true;
+                                gcSeqs.set(ng.entA + ":" + ng.seq, true);
+                                break;
+                            }
+                            g++;
+                        }
+                    }
+                    if (isGc) continue;
+
                     // Look ahead for punish hit on ev.entA or missed punish by nearby opponent.
                     var punishedHitIdx = -1;
+                    var caughtLateIdx = -1;
                     var oppWhiffed = false;
                     var j = i + 1;
                     while (j < events.length && events[j].tick - ev.tick <= PUNISH_MAX_MS) {
@@ -309,6 +350,8 @@ class GameReviewAnalyzer {
                         if (nxt.kind == GameReviewData.EV_HIT && nxt.entB == ev.entA && nxt.entA != ev.entA && !sameTeam(nxt.entA, ev.entA)) {
                             if (nxt.tick - ev.tick >= DODGE_READ_MIN_MS && nxt.tick - ev.tick <= DODGE_READ_MAX_MS) {
                                 punishedHitIdx = j;
+                            } else {
+                                caughtLateIdx = j;
                             }
                             break;
                         }
@@ -322,13 +365,37 @@ class GameReviewAnalyzer {
                         j++;
                     }
 
-                    if (punishedHitIdx < 0) {
-                        if (ev.threat != true) {
-                            var r = ev.offStage == true ? R_MISTAKE : R_INACCURACY;
+                    var lastTaken = lastHitTakenTick.exists(ev.entA) ? lastHitTakenTick.get(ev.entA) : -10000;
+                    var underPressure = ev.threat == true || (ev.tick - lastTaken) <= PRESSURE_WINDOW_MS;
+                    var deepRecovery = ev.offStage == true && ev.y != null && stageFloorY > 0 && ev.y > stageFloorY + 350;
+
+                    if (punishedHitIdx >= 0 && !inGrace && !deepRecovery) {
+                        // Dodge was caught under pressure (e.g. predictable dodge out of string).
+                        out.push(makeAction(ev.tick, events[punishedHitIdx].tick, ev.entA, events[punishedHitIdx].entA,
+                            R_INACCURACY, "predictable_dodge", isOpen, 0, events[punishedHitIdx].atkName,
+                            "Predictable Dodge",
+                            commentLine(R_INACCURACY, "predictable_dodge", nameOf(ev.entA), nameOf(events[punishedHitIdx].entA), 0, events[punishedHitIdx].atkName, coachName)));
+                    } else if (punishedHitIdx < 0 && !inGrace && !deepRecovery) {
+                        var lastDealt = lastHitDealtTick.exists(ev.entA) ? lastHitDealtTick.get(ev.entA) : -10000;
+                        var isChaseDodge = (ev.tick - lastDealt) <= PRESSURE_WINDOW_MS && ev.dirMask != 0;
+                        if (!underPressure && ev.airborne && !isChaseDodge) {
+                            var offPunished = caughtLateIdx >= 0;
+                            if (ev.offStage == true && !offPunished) {
+                                var k2 = i + 1;
+                                while (k2 < events.length && events[k2].tick - ev.tick <= 1800) {
+                                    if ((events[k2].kind == GameReviewData.EV_HIT && events[k2].entB == ev.entA)
+                                        || (events[k2].kind == GameReviewData.EV_KILL && events[k2].entA == ev.entA)) {
+                                        offPunished = true;
+                                        break;
+                                    }
+                                    k2++;
+                                }
+                            }
+                            var r = (ev.offStage == true && offPunished) ? R_MISTAKE : R_INACCURACY;
                             out.push(makeAction(ev.tick, ev.tick, ev.entA, 0, r, "wasted_dodge",
                                 isOpen, 0, "", "Wasted Dodge",
                                 commentLine(r, "wasted_dodge", nameOf(ev.entA), "", 0, "", coachName)));
-                        } else if (oppWhiffed) {
+                        } else if (ev.threat == true && oppWhiffed) {
                             // Nearest opponent swung & missed punishing the dodge.
                             var missActor = 0;
                             var k = i + 1;
@@ -349,25 +416,45 @@ class GameReviewAnalyzer {
                     }
 
                 case GameReviewData.EV_POWER_USE:
+                    if (!ev.isThrow && !inGrace) {
+                        if (ev.hitLanded == true) {
+                            consecutiveWhiffs.set(ev.entA, 0);
+                        } else {
+                            var cw = (consecutiveWhiffs.exists(ev.entA) ? consecutiveWhiffs.get(ev.entA) : 0) + 1;
+                            if (cw >= WHIFF_BURST_MIN) {
+                                consecutiveWhiffs.set(ev.entA, 0);
+                                out.push(makeAction(ev.tick, ev.tick, ev.entA, 0, R_INACCURACY, "whiff_burst",
+                                    isOpen, cw, ev.atkName, "Fighting the Air",
+                                    commentLine(R_INACCURACY, "whiff_burst", nameOf(ev.entA), "", cw, ev.atkName, coachName)));
+                            } else {
+                                consecutiveWhiffs.set(ev.entA, cw);
+                            }
+                        }
+                    }
                     if (ev.isThrow) {
-                        if (ev.hitLanded != true && ev.offStage != true && ev.threat != true) {
-                            // Check if thrower was punished soon after or simply tossed weapon with no threat.
+                        // Only penalize throws that miss AND leave the thrower immediately punished while unarmed (or cause an off-stage KO).
+                        if (ev.hitLanded != true && !inGrace) {
                             var punishedSoon = false;
                             var k = i + 1;
                             while (k < events.length && events[k].tick - ev.tick <= USELESS_THROW_PUNISH_MS) {
-                                if (events[k].kind == GameReviewData.EV_HIT && events[k].entB == ev.entA) {
+                                var nk = events[k];
+                                if (nk.kind == GameReviewData.EV_HIT && nk.entB == ev.entA && nk.entA != ev.entA) {
+                                    punishedSoon = true;
+                                    break;
+                                }
+                                if (nk.kind == GameReviewData.EV_KILL && nk.entA == ev.entA && ev.offStage == true) {
                                     punishedSoon = true;
                                     break;
                                 }
                                 k++;
                             }
-                            if (punishedSoon || ev.threat != true) {
+                            if (punishedSoon) {
                                 out.push(makeAction(ev.tick, ev.tick, ev.entA, 0, R_BLUNDER, "useless_throw",
-                                    isOpen, 0, ev.atkName, "Wasted Weapon Throw",
+                                    isOpen, 0, ev.atkName, "Punished Weapon Throw",
                                     commentLine(R_BLUNDER, "useless_throw", nameOf(ev.entA), "", 0, ev.atkName, coachName)));
                             }
                         }
-                    } else if (ev.hitLanded != true && ev.threat == true) {
+                    } else if (ev.hitLanded != true && ev.threat == true && !inGrace) {
                         // Whiffed attack in threat range: check if an opponent punished it or left it unpunished.
                         var punisherHitIdx = -1;
                         var k = i + 1;
@@ -410,6 +497,9 @@ class GameReviewAnalyzer {
 
                 case GameReviewData.EV_HIT:
                     if (ev.entA == ev.entB || sameTeam(ev.entA, ev.entB)) continue;
+                    lastHitDealtTick.set(ev.entA, ev.tick);
+                    lastHitTakenTick.set(ev.entB, ev.tick);
+                    consecutiveWhiffs.set(ev.entA, 0);
                     var curHitIdx = hitCursor < hits.length ? hitCursor++ : findHitIndex(hits, ev);
 
                     var prevVicDmg = stockDmg.exists(ev.entB) ? stockDmg.get(ev.entB) : 0.0;
@@ -423,15 +513,26 @@ class GameReviewAnalyzer {
                     stockDmgDealt.set(pairKey, (stockDmgDealt.exists(pairKey) ? stockDmgDealt.get(pairKey) : 0.0) + ev.damage);
                     stockTookReturnDmg.set(revPairKey, true);
 
-                    // Dodge read check!
+                    // Dodge read or Gravity Cancel punish check!
                     var lastDodge = lastDodgeByEnt.get(ev.entB);
+                    var isGcHit = !ev.isThrow && gcSeqs.exists(ev.entA + ":" + ev.seq);
                     if (lastDodge != null && (ev.tick - lastDodge.tick) >= DODGE_READ_MIN_MS && (ev.tick - lastDodge.tick) <= DODGE_READ_MAX_MS) {
                         var burst = curHitIdx >= 0 ? burstDamageFrom(curHitIdx, ev.entA, ev.entB) : {dmg: ev.damage, endTick: ev.tick, hits: 1, killed: false};
                         out.push(makeAction(ev.tick, burst.endTick, ev.entA, ev.entB, R_BRILLIANT, "dodge_read",
-                            isOpen, Math.round(burst.dmg), ev.atkName, "Dodge Read",
+                            isOpen, Math.round(burst.dmg), ev.atkName, isGcHit ? "GC Dodge Read" : "Dodge Read",
                             commentLine(R_BRILLIANT, "dodge_read", nameOf(ev.entA), nameOf(ev.entB), Math.round(burst.dmg), ev.atkName, coachName)));
                         lastDodgeByEnt.remove(ev.entB);
                         if (curHitIdx >= 0) punishClaimedAt.set(curHitIdx, 1);
+                    } else if (isGcHit) {
+                        var victimDodgeless = lastDodge != null && (ev.tick - lastDodge.tick) <= DODGE_COOLDOWN_MS;
+                        var burst = curHitIdx >= 0 ? burstDamageFrom(curHitIdx, ev.entA, ev.entB) : {dmg: ev.damage, endTick: ev.tick, hits: 1, killed: false};
+                        var gr = victimDodgeless ? R_BEST : R_EXCELLENT;
+                        var grule = victimDodgeless ? "gc_punish" : "gc_hit";
+                        out.push(makeAction(ev.tick, burst.endTick, ev.entA, ev.entB, gr, grule,
+                            isOpen, Math.round(burst.dmg), ev.atkName, victimDodgeless ? "GC Punish (No Dodge)" : "Gravity Cancel Hit",
+                            commentLine(gr, grule, nameOf(ev.entA), nameOf(ev.entB), Math.round(burst.dmg), ev.atkName, coachName)));
+                        if (curHitIdx >= 0) punishClaimedAt.set(curHitIdx, 1);
+                        gcSeqs.remove(ev.entA + ":" + ev.seq);
                     }
 
                     // 2v2 Team combo / blackhole check
@@ -482,6 +583,7 @@ class GameReviewAnalyzer {
                     lastGlobalHitTick = ev.tick;
 
                 case GameReviewData.EV_KILL:
+                    if (ev.tick + RESPAWN_GRACE_MS > respawnUntil) respawnUntil = ev.tick + RESPAWN_GRACE_MS;
                     var victim = ev.entA;
                     var killer = ev.entB;
                     var dmgAtKo = Math.round(stockDmg.exists(victim) ? stockDmg.get(victim) : 0.0);
@@ -538,7 +640,12 @@ class GameReviewAnalyzer {
         return 0;
     }
 
-    static function buildSummary(p:GameReviewPlayer, actions:Array<RatedAction>, coachName:String):PlayerReviewSummary {
+    static function buildSummary(
+        p:GameReviewPlayer,
+        actions:Array<RatedAction>,
+        events:Array<GameReviewEvent>,
+        coachName:String
+    ):PlayerReviewSummary {
         var br = 0; var be = 0; var ex = 0; var go = 0; var inacc = 0; var mi = 0; var bl = 0;
         var wSum = 0.0;
         var cnt = 0;
@@ -560,11 +667,29 @@ class GameReviewAnalyzer {
             }
         }
 
-        // Blend action accuracy with baseline match execution so low-event matches stay reasonable.
-        var rawAcc = cnt > 0 ? (wSum / cnt) * 100.0 : 65.0;
-        var koFactor = (p.kos - p.selfKos * 1.5) * 2.5;
-        var acc = Math.max(10.0, Math.min(99.5, Math.round((rawAcc + koFactor) * 10.0) / 10.0));
-        var elo = estimateElo(acc, cnt > 0 ? bl / cnt : 0.0, cnt > 0 ? mi / cnt : 0.0, p.selfKos);
+        // Compute per-player attack hit rate ("fighting the air" penalty when hit rate is poor).
+        var pwrHits = 0;
+        var pwrTotal = 0;
+        for (ev in events) {
+            if (ev.kind == GameReviewData.EV_POWER_USE && ev.entA == p.entId && !ev.isThrow) {
+                pwrTotal++;
+                if (ev.hitLanded == true) pwrHits++;
+            }
+        }
+        var atkRate = pwrTotal >= 5 ? (pwrHits / pwrTotal) : 0.45;
+        var atkAdjust = pwrTotal >= 5 ? Math.max(-9.0, Math.min(4.0, (atkRate - 0.35) * 28.0)) : 0.0;
+
+        // Blend action accuracy with attack hit rate & match dominance.
+        var rawAcc = cnt > 0 ? (wSum / cnt) * 100.0 : 60.0;
+        var netKos = p.kos - p.falls;
+        var dmgEff = (p.damageDealt + p.damageTaken) > 0
+            ? ((p.damageDealt - p.damageTaken) / (p.damageDealt + p.damageTaken)) * 4.0
+            : 0.0;
+        var koFactor = Math.max(-5.0, Math.min(6.0, netKos * 1.0 + dmgEff));
+        var apsBonus = p.apsAvg > 0 ? Math.max(-2.5, Math.min(2.5, (p.apsAvg - 4.5) * 1.0)) : 0.0;
+
+        var acc = Math.max(12.0, Math.min(99.5, Math.round((rawAcc + atkAdjust + koFactor + apsBonus) * 10.0) / 10.0));
+        var elo = estimateElo(acc, cnt > 0 ? bl / cnt : 0.0, cnt > 0 ? mi / cnt : 0.0, p.selfKos, p.apsAvg);
 
         var verdict = if (bl >= 2) {
             coachName + ": Too many costly blunders — clean up throws and recovery.";
@@ -593,7 +718,7 @@ class GameReviewAnalyzer {
         };
     }
 
-    public static function estimateElo(accuracy:Float, blunderRate:Float, mistakeRate:Float, selfKos:Int):Int {
+    public static function estimateElo(accuracy:Float, blunderRate:Float, mistakeRate:Float, selfKos:Int, apsAvg:Float = 0.0):Int {
         var base = ELO_ANCHORS[0].elo * 1.0;
         if (accuracy >= ELO_ANCHORS[ELO_ANCHORS.length - 1].acc) {
             base = ELO_ANCHORS[ELO_ANCHORS.length - 1].elo;
@@ -608,8 +733,9 @@ class GameReviewAnalyzer {
                 }
             }
         }
-        var penalty = blunderRate * 220.0 + mistakeRate * 95.0 + selfKos * 45.0;
-        var elo = Math.round((base - penalty) / 10.0) * 10;
+        var apsDelta = apsAvg > 0 ? Math.max(-60.0, Math.min(60.0, (apsAvg - 4.5) * 24.0)) : 0.0;
+        var penalty = blunderRate * 160.0 + mistakeRate * 75.0 + selfKos * 25.0;
+        var elo = Math.round((base + apsDelta - penalty) / 10.0) * 10;
         if (elo < 700) elo = 700;
         if (elo > 2600) elo = 2600;
         return elo;
@@ -641,6 +767,14 @@ class GameReviewAnalyzer {
         return switch (rule) {
             case "dodge_read":
                 actor + " read " + target + "'s dodge" + moveStr + " for " + dmg + " dmg! Flow like water.";
+            case "gc_punish":
+                "Clean GC" + moveStr + " by " + actor + " caught " + target + " without a dodge (" + dmg + " dmg).";
+            case "gc_hit":
+                actor + " landed a Gravity Cancel" + moveStr + " on " + target + " (" + dmg + " dmg).";
+            case "predictable_dodge":
+                actor + "'s defensive dodge was caught by " + target + moveStr + " — vary timing and direction.";
+            case "whiff_burst":
+                actor + " whiffed " + dmg + " attacks in a row — slow down and wait for a real opening.";
             case "offstage_gimp":
                 "Brilliant off-stage gimp! " + actor + " took " + target + "'s stock at just " + dmg + " dmg.";
             case "zero_to_death":

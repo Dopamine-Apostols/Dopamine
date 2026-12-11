@@ -8,14 +8,17 @@ import flash.events.MouseEvent;
 
 /**
  * Live in-replay Chess.com-style Coach HUD:
+ * - Syncs bidirectionally to GameCore.mServerTimeThisTick (matching the replay scrubber clock).
  * - Plays from the start (or jumps straight to a chosen move timestamp).
  * - Auto-pauses on Opening and key moments (Brilliant, Mistake, Blunder, KO).
- * - Renders the animated CoachWidget (Lin Fei default) + step/resume/mode controls.
+ * - Renders the animated CoachWidget (Lin Fei default) + progress bar + step/resume/mode controls.
  * Uses only stable/aliased identifiers.
  */
 class ReplayCoachOverlay {
     static inline var LOG_W:Float = 1280.0;
     static inline var LOG_H:Float = 720.0;
+    static inline var CARD_W:Float = 640.0;
+    static inline var CARD_H:Float = 156.0;
 
     // 0 = Continuous (manual pause), 1 = Key Moments + Opening, 2 = Every Rated Move
     public static inline var MODE_OFF:Int = 0;
@@ -38,6 +41,9 @@ class ReplayCoachOverlay {
     static var pendingSeekMs:Int = -1;
     static var sawReplayState:Bool = false;
     static var pausedByCoach:Bool = false;
+    static var prevRelMs:Int = -1;
+    static var lastRelMs:Int = 0;
+    static var lastPausedState:Bool = false;
     static var lastStamp:Float = 0.0;
     static var lastStageW:Int = 0;
     static var lastStageH:Int = 0;
@@ -59,9 +65,13 @@ class ReplayCoachOverlay {
             while (nextTriggerIdx < actions.length && actions[nextTriggerIdx].tick < pendingSeekMs) {
                 nextTriggerIdx++;
             }
+            currentIdx = nextTriggerIdx > 0 ? nextTriggerIdx - 1 : -1;
         }
         sawReplayState = false;
         pausedByCoach = false;
+        prevRelMs = -1;
+        lastRelMs = pendingSeekMs >= 0 ? pendingSeekMs : 0;
+        lastPausedState = false;
         active = true;
         lastStamp = haxe.Timer.stamp();
         ensureTree();
@@ -74,6 +84,7 @@ class ReplayCoachOverlay {
         active = false;
         pausedByCoach = false;
         pendingSeekMs = -1;
+        prevRelMs = -1;
         if (root != null && root.parent != null) {
             root.parent.removeChild(root);
         }
@@ -110,25 +121,69 @@ class ReplayCoachOverlay {
         if (t0 <= 0) return;
 
         if (pendingSeekMs >= 0) {
-            seekTo(pendingSeekMs, true);
+            var targetSeek = pendingSeekMs;
             pendingSeekMs = -1;
+            seekTo(targetSeek, true);
+            prevRelMs = targetSeek;
+            lastRelMs = targetSeek;
+            redraw();
             return;
         }
 
-        var relMs = port.runtime.As3.toInt(core.mTimeThisTick) - t0;
+        // mServerTimeThisTick is the exact replay playback clock used by ScreenReplayPlaybackControls2.
+        var srvTick = port.runtime.As3.toInt(core.mServerTimeThisTick);
+        if (srvTick <= 0) return;
+        var relMs = srvTick - t0;
         if (relMs < 0) relMs = 0;
 
-        // Trigger upcoming rated move when replay reaches its timestamp.
-        if (nextTriggerIdx < actions.length && relMs >= actions[nextTriggerIdx].tick) {
+        var dirty = false;
+        var pausedNow = isReplayPaused();
+        if (pausedNow != lastPausedState) {
+            lastPausedState = pausedNow;
+            dirty = true;
+        }
+
+        if (prevRelMs < 0) {
+            prevRelMs = relMs;
+        }
+
+        // Detect manual scrub / rewind / fast-forward and resync timeline cursor cleanly.
+        if (relMs < prevRelMs - 250) {
+            var idx = 0;
+            while (idx < actions.length && actions[idx].tick <= relMs) idx++;
+            nextTriggerIdx = idx;
+            currentIdx = idx - 1;
+            dirty = true;
+        } else if (relMs > prevRelMs + 1500) {
+            var idx = nextTriggerIdx;
+            while (idx < actions.length && actions[idx].tick <= relMs) idx++;
+            if (idx != nextTriggerIdx) {
+                nextTriggerIdx = idx;
+                currentIdx = idx - 1;
+                dirty = true;
+            }
+        } else if (nextTriggerIdx < actions.length && relMs >= actions[nextTriggerIdx].tick) {
             var act = actions[nextTriggerIdx];
             nextTriggerIdx++;
             currentIdx = nextTriggerIdx - 1;
             if (shouldAutoPause(act)) {
                 setPaused(true);
+                lastPausedState = true;
             }
             redraw();
             if (coach != null) coach.triggerReaction(act.rating);
+            prevRelMs = relMs;
+            lastRelMs = relMs;
+            return;
         }
+
+        // Refresh progress bar smoothly when time crosses 250ms buckets.
+        if (Std.int(relMs / 250) != Std.int(lastRelMs / 250)) {
+            dirty = true;
+        }
+        prevRelMs = relMs;
+        lastRelMs = relMs;
+        if (dirty) redraw();
         #end
     }
 
@@ -151,6 +206,7 @@ class ReplayCoachOverlay {
             if (ctrl == null) return;
             var cur = port.runtime.As3.toUInt(ctrl.mMode);
             setPaused(cur != 1);
+            lastPausedState = isReplayPaused();
             redraw();
         } catch (_:Dynamic) {}
         #end
@@ -159,10 +215,16 @@ class ReplayCoachOverlay {
     public static function setPaused(pause:Bool):Void {
         #if !eval
         try {
+            var core:Dynamic = ScreenManager.owner;
+            if (core != null) {
+                core.mbGameSteppingPaused = pause;
+                core.mbGameIsStepping = false;
+            }
             var ctrl:Dynamic = ScreenManager.screenReplayPlaybackControls;
-            if (ctrl == null) return;
-            ctrl.mMode = port.runtime.As3.toUInt(pause ? 1 : 0);
-            ctrl.mbPaused = pause;
+            if (ctrl != null) {
+                ctrl.mMode = port.runtime.As3.toUInt(pause ? 1 : 0);
+                ctrl.mbPaused = pause;
+            }
             pausedByCoach = pause;
         } catch (_:Dynamic) {}
         #end
@@ -177,8 +239,11 @@ class ReplayCoachOverlay {
         currentIdx = target;
         nextTriggerIdx = target + 1;
         var act = actions[target];
-        var seekMs = act.tick > 600 ? act.tick - 400 : act.tick;
+        var seekMs = act.tick > 500 ? act.tick - 350 : act.tick;
+        prevRelMs = seekMs;
+        lastRelMs = seekMs;
         seekTo(seekMs, true);
+        lastPausedState = true;
         redraw();
         if (coach != null) coach.triggerReaction(act.rating);
     }
@@ -197,9 +262,12 @@ class ReplayCoachOverlay {
             var t0 = port.runtime.As3.toInt(core.mGameStartTime);
             if (t0 <= 0) return;
             var target = t0 + (relMs < 0 ? 0 : relMs);
+            core.mbGameSteppingPaused = pauseAfter;
+            core.mbGameIsStepping = false;
             ctrl.scrubToThisTime = port.runtime.As3.toUInt(target);
             ctrl.mModeBeforeScrub = port.runtime.As3.toUInt(pauseAfter ? 1 : 0);
             ctrl.mMode = port.runtime.As3.toUInt(4);
+            ctrl.mbPaused = pauseAfter;
             pausedByCoach = pauseAfter;
         } catch (_:Dynamic) {}
         #end
@@ -254,8 +322,8 @@ class ReplayCoachOverlay {
             root = new Sprite();
             root.mouseEnabled = false;
             cardHost = new Sprite();
-            cardHost.x = 796.0;
-            cardHost.y = 14.0;
+            cardHost.x = Math.round((LOG_W - CARD_W) * 0.5);
+            cardHost.y = 12.0;
             root.addChild(cardHost);
         }
         if (stage != null) Layers.put(root, Layers.screens(), stage, false);
@@ -280,47 +348,79 @@ class ReplayCoachOverlay {
         while (cardHost.numChildren > 0) cardHost.removeChildAt(0);
         cardHost.graphics.clear();
 
-        var w = 468.0;
-        var h = 114.0;
-        UiKit.panel(cardHost.graphics, 0, 0, w, h, 10, 4);
+        var w = CARD_W;
+        var h = CARD_H;
+        UiKit.panel(cardHost.graphics, 0, 0, w, h, 12, 4);
 
-        if (coach == null) coach = new CoachWidget(66);
+        if (coach == null) coach = new CoachWidget(84);
         coach.refreshCoach();
-        coach.view.x = 12;
-        coach.view.y = 10;
+        coach.view.x = 14;
+        coach.view.y = 12;
         cardHost.addChild(coach.view);
 
         var act:Null<RatedAction> = (currentIdx >= 0 && currentIdx < actions.length) ? actions[currentIdx] : null;
         if (act != null) {
             var actorName = playerName(act.entId);
             var hdr = GameReviewData.formatDuration(act.tick) + " · " + actorName.toUpperCase() + " · " + act.title;
-            coach.setSpeech(hdr, act.coachLine, act.rating, w - 92, act.isOpening);
+            coach.setSpeech(hdr, act.coachLine, act.rating, w - 122, act.isOpening);
         } else {
-            coach.setSpeech("REPLAY REVIEW", "Playing from start — pausing on Opening and key moments.", "", w - 92, false);
+            coach.setSpeech(
+                "REPLAY REVIEW (" + GameReviewData.formatDuration(lastRelMs) + ")",
+                "Playing from start — pauses automatically on Opening and key moments.",
+                "", w - 122, false
+            );
         }
 
-        // Control strip at bottom of HUD
-        var by = 84.0;
+        // Live timeline bar with rated move dots + playhead.
+        var barX = 14.0;
+        var barY = 106.0;
+        var barW = w - 28.0;
+        var barH = 6.0;
+        var dur = match != null && match.durationMs > 0 ? match.durationMs : 60000;
+        var frac = Math.min(1.0, Math.max(0.0, lastRelMs / dur));
+        UiKit.meter(cardHost.graphics, barX, barY, barW, barH, frac, UiKit.CYAN, UiKit.WELL);
+        for (i in 0...actions.length) {
+            var a = actions[i];
+            var ax = barX + Math.min(1.0, Math.max(0.0, a.tick / dur)) * barW;
+            var col = CoachWidget.ratingColor(a.rating);
+            var isCur = (i == currentIdx);
+            cardHost.graphics.beginFill(col, isCur ? 1.0 : 0.75);
+            cardHost.graphics.drawCircle(ax, barY + barH * 0.5, isCur ? 4.5 : 2.5);
+            cardHost.graphics.endFill();
+        }
+        var headX = barX + frac * barW;
+        cardHost.graphics.beginFill(UiKit.WHITE, 1.0);
+        cardHost.graphics.drawRect(headX - 1.5, barY - 3, 3, barH + 6);
+        cardHost.graphics.endFill();
+
+        // High-contrast controls row at bottom of card.
+        var by = 120.0;
+        var bh = 26.0;
         var modeLabel = autoPauseMode == MODE_KEY ? "AUTO: KEY" : (autoPauseMode == MODE_ALL ? "AUTO: ALL" : "AUTO: OFF");
+        var modeCol = autoPauseMode == MODE_KEY ? UiKit.YELLOW : (autoPauseMode == MODE_ALL ? UiKit.CYAN : UiKit.SOFT);
         var isPaused = isReplayPaused();
-        UiKit.button(cardHost, "<", 12, by, 28, 22, UiKit.WHITE, 12, function():Void stepMove(-1));
-        UiKit.button(cardHost, isPaused ? "PLAY" : "PAUSE", 46, by, 68, 22, isPaused ? UiKit.CYAN : UiKit.WHITE, 11, function():Void togglePause());
-        UiKit.button(cardHost, ">", 120, by, 28, 22, UiKit.WHITE, 12, function():Void stepMove(1));
-        UiKit.button(cardHost, modeLabel, 156, by, 96, 22, UiKit.WELL, 10.5, function():Void cyclePauseMode());
-        UiKit.button(cardHost, "SUMMARY", 260, by, 84, 22, UiKit.WHITE, 10.5, function():Void {
+
+        UiKit.button(cardHost, "< PREV", 14, by, 72, bh, UiKit.WHITE, 11.5, function():Void stepMove(-1));
+        UiKit.button(cardHost, isPaused ? "PLAY" : "PAUSE", 94, by, 76, bh, isPaused ? UiKit.CYAN : UiKit.WHITE, 12, function():Void togglePause());
+        UiKit.button(cardHost, "NEXT >", 178, by, 72, bh, UiKit.WHITE, 11.5, function():Void stepMove(1));
+        UiKit.button(cardHost, modeLabel, 260, by, 108, bh, modeCol, 11.5, function():Void cyclePauseMode());
+        UiKit.button(cardHost, "SUMMARY", 378, by, 96, bh, UiKit.WHITE, 11.5, function():Void {
             stop();
             GameReview.openActive();
         });
-        UiKit.button(cardHost, "HIDE", 352, by, 60, 22, UiKit.PANEL, 10.5, function():Void stop());
-        if (actions.length > 0) {
-            var idxTxt = (currentIdx >= 0 ? (currentIdx + 1) : 0) + "/" + actions.length;
-            UiKit.textAt(cardHost, idxTxt, 438, by + 11, 11, UiKit.SOFT, UiKit.HEAVY);
-        }
+        UiKit.button(cardHost, "HIDE", 482, by, 68, bh, UiKit.SOFT, 11.5, function():Void stop());
+
+        var timeTxt = actions.length > 0
+            ? ((currentIdx >= 0 ? (currentIdx + 1) : 0) + "/" + actions.length)
+            : GameReviewData.formatDuration(lastRelMs);
+        UiKit.textAt(cardHost, timeTxt, w - 46, by + bh * 0.5, 12, UiKit.WHITE, UiKit.HEAVY);
     }
 
     static function isReplayPaused():Bool {
         #if !eval
         try {
+            var core:Dynamic = ScreenManager.owner;
+            if (core != null) return port.runtime.As3.toBool(core.mbGameSteppingPaused);
             var ctrl:Dynamic = ScreenManager.screenReplayPlaybackControls;
             if (ctrl != null) return port.runtime.As3.toUInt(ctrl.mMode) == 1;
         } catch (_:Dynamic) {}

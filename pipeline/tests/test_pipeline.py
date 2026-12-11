@@ -3887,15 +3887,25 @@ class TestGameReviewMain {{
         var p2 = new GameReviewPlayer(); p2.entId = 2; p2.name = "Beta"; p2.team = 2; p2.selfKos = 1;
         am.players = [p1, p2];
         am.events = [
-            // Opening wasted dodge by Beta (no threat) -> INACCURACY
-            {{kind: GameReviewData.EV_DODGE, tick: 1500, entA: 2, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", threat: false, offStage: false}},
-            // Alpha neutral win -> EXCELLENT
+            // Alpha neutral win -> EXCELLENT (Opening)
             {{kind: GameReviewData.EV_HIT, tick: 4000, entA: 1, entB: 2, dirMask: 0, airborne: false, wasStunned: false, damage: 26.0, seq: 1, isThrow: false, atkKey: "S1", atkName: "Sword Side Light", weaponKey: "Sword"}},
+            // Airborne wasted dodge by Beta (no threat, outside pressure window) -> INACCURACY
+            {{kind: GameReviewData.EV_DODGE, tick: 5600, entA: 2, entB: 0, dirMask: 0, airborne: true, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", threat: false, offStage: false}},
             // Beta dodge read by Alpha -> BRILLIANT
             {{kind: GameReviewData.EV_DODGE, tick: 7000, entA: 2, entB: 0, dirMask: 4, airborne: true, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", threat: true, offStage: false}},
             {{kind: GameReviewData.EV_HIT, tick: 7350, entA: 1, entB: 2, dirMask: 0, airborne: true, wasStunned: false, damage: 24.0, seq: 2, isThrow: false, atkKey: "S2", atkName: "Sword Neutral Air", weaponKey: "Sword"}},
-            // Beta useless weapon throw -> BLUNDER
+            // Beta useless weapon throw followed by getting punished while unarmed -> BLUNDER
             {{kind: GameReviewData.EV_POWER_USE, tick: 12000, entA: 2, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 1, isThrow: true, atkKey: "T1", atkName: "Throw", weaponKey: "Bow", threat: false, offStage: false, hitLanded: false}},
+            {{kind: GameReviewData.EV_HIT, tick: 12600, entA: 1, entB: 2, dirMask: 0, airborne: false, wasStunned: false, damage: 15.0, seq: 5, isThrow: false, atkKey: "S5", atkName: "Sword Down Air", weaponKey: "Sword"}},
+            // Beta fights the air (3 consecutive whiffs) -> whiff_burst INACCURACY
+            {{kind: GameReviewData.EV_POWER_USE, tick: 14000, entA: 2, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 2, isThrow: false, atkKey: "B2", atkName: "Bow Side Light", weaponKey: "Bow", hitLanded: false}},
+            {{kind: GameReviewData.EV_POWER_USE, tick: 14600, entA: 2, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 3, isThrow: false, atkKey: "B3", atkName: "Bow Neutral Light", weaponKey: "Bow", hitLanded: false}},
+            {{kind: GameReviewData.EV_POWER_USE, tick: 15200, entA: 2, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 4, isThrow: false, atkKey: "B4", atkName: "Bow Down Light", weaponKey: "Bow", hitLanded: false}},
+            // Alpha Gravity Cancel (dodge at 16000 -> nsig at 16040 -> hits Beta whose dodge was burned at 14200? Put dodge at 14800)
+            {{kind: GameReviewData.EV_DODGE, tick: 14800, entA: 2, entB: 0, dirMask: 8, airborne: false, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", threat: true}},
+            {{kind: GameReviewData.EV_DODGE, tick: 16000, entA: 1, entB: 0, dirMask: 0, airborne: true, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", threat: true}},
+            {{kind: GameReviewData.EV_POWER_USE, tick: 16040, entA: 1, entB: 0, dirMask: 0, airborne: true, wasStunned: false, damage: 0.0, seq: 6, isThrow: false, atkKey: "S6", atkName: "Sword Neutral Heavy", weaponKey: "Sword", hitLanded: true}},
+            {{kind: GameReviewData.EV_HIT, tick: 16200, entA: 1, entB: 2, dirMask: 0, airborne: true, wasStunned: false, damage: 26.0, seq: 6, isThrow: false, atkKey: "S6", atkName: "Sword Neutral Heavy", weaponKey: "Sword"}},
             // Alpha whiffs in threat range, Beta gets sub-optimal 10 dmg punish -> GOOD
             {{kind: GameReviewData.EV_POWER_USE, tick: 18000, entA: 1, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 3, isThrow: false, atkKey: "S3", atkName: "Sword Down Light", weaponKey: "Sword", threat: true, offStage: false, hitLanded: false}},
             {{kind: GameReviewData.EV_HIT, tick: 18300, entA: 2, entB: 1, dirMask: 0, airborne: false, wasStunned: false, damage: 10.0, seq: 2, isThrow: false, atkKey: "B1", atkName: "Bow Neutral Light", weaponKey: "Bow"}},
@@ -3918,6 +3928,8 @@ class TestGameReviewMain {{
         assertEq(seenRules.exists("wasted_dodge"), true, "detected wasted_dodge");
         assertEq(seenRules.exists("dodge_read"), true, "detected dodge_read");
         assertEq(seenRules.exists("useless_throw"), true, "detected useless_throw");
+        assertEq(seenRules.exists("whiff_burst"), true, "detected whiff_burst");
+        assertEq(seenRules.exists("gc_punish") || seenRules.exists("gc_hit"), true, "detected GC punish/hit");
         assertEq(seenRules.exists("suboptimal_punish"), true, "detected suboptimal_punish");
         assertEq(seenRules.exists("self_destruct"), true, "detected self_destruct");
         var s1 = rep.byEnt.get(1);

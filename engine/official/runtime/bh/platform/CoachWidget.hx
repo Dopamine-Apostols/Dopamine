@@ -228,10 +228,12 @@ class CoachWidget {
         }
 
         var msg = line != null ? line : "";
-        var tf = UiKit.text(bubbleLayer, msg, hdrX, 34, 12.5, UiKit.SOFT, UiKit.STRONG, maxW - 24);
+        var msgSize = maxW >= 440.0 ? 14.5 : 12.5;
+        var msgY = maxW >= 440.0 ? 33.0 : 34.0;
+        var tf = UiKit.text(bubbleLayer, msg, hdrX, msgY, msgSize, UiKit.SOFT, UiKit.STRONG, maxW - 24);
         tf.wordWrap = true;
         tf.width = maxW - 24;
-        tf.height = bh - 38;
+        tf.height = bh - 36;
     }
 
     function drawBadge():Void {
