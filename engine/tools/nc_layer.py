@@ -342,9 +342,8 @@ GAME_PATCHES = [
      "         var _loc2_:Entity = mOwnerEnt;\n"
      "         bh.platform.CrossoverToggle.beginPower(_loc2_,_loc1_);\n"),
     ("ActivePower.hx",
-     "               _loc10_ = mOwnerEnt.mCostumeType;\n"
      "               _loc11_ = port.runtime.As3.coerceString(_loc8_.soundName);\n",
-     "               _loc10_ = bh.platform.CrossoverToggle.shouldRevertPower(mOwnerEnt,mPowerType) ? null : mOwnerEnt.mCostumeType;\n"
+     "               if(bh.platform.CrossoverToggle.shouldRevertPower(mOwnerEnt,mPowerType)) _loc10_ = null;\n"
      "               _loc11_ = port.runtime.As3.coerceString(_loc8_.soundName);\n"),
     ("PowerType.hx",
      "            if(param1 != null)\n"
@@ -369,8 +368,8 @@ GAME_PATCHES = [
      "               param3 = null;\n"
      "            }\n"),
     ("CombatState.hx",
-     "                  _loc28_ = cast(_loc12_.mCostumeType);\n",
-     "                  _loc28_ = bh.platform.CrossoverToggle.shouldRevertPower(_loc12_,param2) ? null : cast(_loc12_.mCostumeType);\n"),
+     "                  _loc28_ = cast(_loc12_.",
+     "                  _loc28_ = bh.platform.CrossoverToggle.shouldRevertPower(_loc12_,param2) ? null : cast(_loc12_."),
     ("Entity.hx",
      "            if(port.runtime.As3.hasKey(StringMap.reserved, _loc5_))\n"
      "            {\n"
@@ -399,8 +398,8 @@ GAME_PATCHES = [
      "            _loc17_ = port.runtime.As3.toUInt(port.runtime.As3.numeric('+', _loc17_, 16));\n"
      "            bh.platform.GameReviewRecorder.onSimTick(this,_loc17_);\n"),
     ("Entity.hx",
-     "         mDodgeDuration = port.runtime.As3.toUInt(param2);\n",
-     "         mDodgeDuration = port.runtime.As3.toUInt(param2);\n"
+     "         mDodgeDelay = port.runtime.As3.toUInt(param2);\n",
+     "         mDodgeDelay = port.runtime.As3.toUInt(param2);\n"
      "         bh.platform.GameReviewRecorder.onDodge(this,param1,param2);\n"),
     ("Entity.hx",
      "            mbCosmetic_WasHitThisFrame = true;\n",
@@ -421,14 +420,10 @@ GAME_PATCHES = [
      "         var _loc6_:Entity = (cast port.runtime.As3.imapGet(owner.mEntitiesHash, port.runtime.As3.toInt(param3.sourceEntID)) : Entity);\n"
      "         bh.platform.GameReviewRecorder.onClash(owner,param1,_loc5_,_loc6_);\n"),
     ("CombatManager.hx",
-     "         if(param3.mCombatState.mEquippedItem != null)\n"
-     "         {\n"
-     "            param3.mCombatState.mEquippedItem.mDamageTakenWhileEquipped += param4;\n"
+     "mEquippedItem.mDamageTakenWhileEquipped += param4;\n"
      "         }\n"
      "      }\n",
-     "         if(param3.mCombatState.mEquippedItem != null)\n"
-     "         {\n"
-     "            param3.mCombatState.mEquippedItem.mDamageTakenWhileEquipped += param4;\n"
+     "mEquippedItem.mDamageTakenWhileEquipped += param4;\n"
      "         }\n"
      "         bh.platform.GameReviewRecorder.onDamage(param1,param2,param3,param4,param5,param7);\n"
      "      }\n"),
