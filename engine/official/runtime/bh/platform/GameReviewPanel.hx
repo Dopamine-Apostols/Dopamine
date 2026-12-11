@@ -1,6 +1,7 @@
 package bh.platform;
 
 import bh.platform.GameReviewData;
+import bh.platform.GameReviewMoments;
 import flash.display.Bitmap;
 import flash.display.Sprite;
 import flash.display.Stage;
@@ -34,7 +35,6 @@ class GameReviewPanel {
     static inline var ATK_ROW_H:Float = 57.0;
     static inline var ATK_ROW_FILL:Float = 49.0;
     static inline var ATK_VISIBLE_ROWS:Int = 7;
-    static inline var KO_CARDS:Int = 6;
 
     static final TABS:Array<String> = ["SUMMARY", "DAMAGE", "ATTACKS"];
 
@@ -51,6 +51,8 @@ class GameReviewPanel {
     var footerLayer:Null<Sprite> = null;
 
     var match:Null<GameReviewMatch> = null;
+    var moments:Array<GameReviewMoment> = [];
+    public var selectedMoment(default, null):Int = 0;
     var onCloseCb:Null<Void->Void> = null;
 
     var leftIdx:Int = 0;
@@ -67,6 +69,8 @@ class GameReviewPanel {
     public function open(data:GameReviewMatch, stageRef:Stage, onClose:Void->Void):Void {
         if (data == null || data.players == null || data.players.length == 0 || stageRef == null) return;
         match = data;
+        moments = GameReviewMoments.fromMatch(data);
+        selectedMoment = 0;
         stage = stageRef;
         onCloseCb = onClose;
         activeTab = 0;
@@ -101,6 +105,25 @@ class GameReviewPanel {
 
     public function hasMultiPlayers():Bool {
         return match != null && match.players != null && match.players.length > 2;
+    }
+
+    public function hasMoments():Bool {
+        return moments != null && moments.length > 0;
+    }
+
+    public function stepMoment(delta:Int):Void {
+        if (!isOpen || activeTab != 1 || !hasMoments()) return;
+        var n = moments.length;
+        selectedMoment = (selectedMoment + delta % n + n) % n;
+        redrawBody();
+    }
+
+    public function selectMomentIndex(idx:Int):Void {
+        if (!isOpen || activeTab != 1 || !hasMoments()) return;
+        var next = clampInt(idx, 0, moments.length - 1);
+        if (next == selectedMoment) return;
+        selectedMoment = next;
+        redrawBody();
     }
 
     public function setTab(idx:Int):Void {
@@ -423,6 +446,7 @@ class GameReviewPanel {
 
         var items:Array<Array<String>> = [["[ ]", "TABS"]];
         if (hasMultiPlayers()) items.push(["- =", "PLAYERS"]);
+        if (activeTab == 1 && hasMoments()) items.push(["< >", "MOMENTS"]);
         if (activeTab == 2) items.push(["UPDOWN", "SCROLL"]);
         items.push(["ESC", "BACK"]);
         UiKit.hints(footerLayer, items, BOX_X + BOX_W, 668, true, 29);
@@ -653,6 +677,28 @@ class GameReviewPanel {
 
     // ------------------------------------------------------------------ DAMAGE
 
+    static function momentColor(type:String):Int {
+        return switch (type) {
+            case GameReviewMoments.MOMENT_KO: UiKit.TEAM_RED;
+            case GameReviewMoments.MOMENT_LOW_DMG_KO: UiKit.ORANGE;
+            case GameReviewMoments.MOMENT_LONGEST_COMBO: UiKit.CYAN;
+            case GameReviewMoments.MOMENT_DAMAGE_SWING: UiKit.YELLOW;
+            case GameReviewMoments.MOMENT_MISSED_KO: UiKit.PINK;
+            default: UiKit.WHITE;
+        };
+    }
+
+    static function momentLabel(type:String):String {
+        return switch (type) {
+            case GameReviewMoments.MOMENT_KO: "KO";
+            case GameReviewMoments.MOMENT_LOW_DMG_KO: "EARLY KO";
+            case GameReviewMoments.MOMENT_LONGEST_COMBO: "TRUE COMBO";
+            case GameReviewMoments.MOMENT_DAMAGE_SWING: "DMG SWING";
+            case GameReviewMoments.MOMENT_MISSED_KO: "MISSED KO";
+            default: "MOMENT";
+        };
+    }
+
     function drawDamageTab(box:Sprite):Void {
         // Player plates.
         var px:Float = 28.0;
@@ -664,11 +710,11 @@ class GameReviewPanel {
             px += w + 15;
         }
 
-        // "● STOCK LOST · DAMAGE" key, right-aligned.
-        var key = UiKit.textAt(box, "STOCK LOST · DAMAGE", 0, 36, 12, UiKit.CAPTION, UiKit.HEAVY);
+        // Timeline legend on the right.
+        var key = UiKit.textAt(box, "MATCH TIMELINE · CLICK MARKER", 0, 36, 12, UiKit.CAPTION, UiKit.HEAVY);
         key.x = Math.round(BOX_W - 28 - key.width);
         var g = box.graphics;
-        g.lineStyle(2.5, UiKit.TEAM_RED, 1.0);
+        g.lineStyle(2.5, UiKit.CYAN, 1.0);
         g.beginFill(UiKit.WHITE, 1.0);
         g.drawCircle(key.x - 13, 36, 4.5);
         g.endFill();
@@ -714,7 +760,7 @@ class GameReviewPanel {
         }
         g.lineStyle();
 
-        // Step curves, then the KO markers on top.
+        // Step curves.
         for (p in match.players) {
             if (p.damageCurve == null || p.damageCurve.length == 0) continue;
             var color = playerColor(p);
@@ -727,67 +773,168 @@ class GameReviewPanel {
             }
             g.lineStyle();
         }
-        for (p in match.players) {
-            var color = playerColor(p);
-            for (pt in p.damageCurve) {
-                if (!pt.isKO) continue;
-                var px4 = plotX + Math.min(1.0, Math.max(0.0, pt.timeMs / dur)) * plotW;
-                var py4 = plotY + plotH - Math.min(1.0, Math.max(0.0, pt.damage / yMax)) * plotH;
-                g.lineStyle(2.5, color, 1.0);
-                g.beginFill(UiKit.WHITE, 1.0);
-                g.drawCircle(px4, py4, 5);
-                g.endFill();
-                g.lineStyle();
+
+        // Interactive moment markers overlaid on the timeline.
+        if (hasMoments()) {
+            if (selectedMoment < 0 || selectedMoment >= moments.length) selectedMoment = 0;
+            var sel = moments[selectedMoment];
+            var selX = plotX + Math.min(1.0, Math.max(0.0, sel.tick / dur)) * plotW;
+            g.lineStyle(2, momentColor(sel.type), 0.7);
+            g.moveTo(selX, plotY);
+            g.lineTo(selX, plotY + plotH);
+            g.lineStyle();
+
+            var railRow = 0;
+            var lastRailX = -100.0;
+            for (i in 0...moments.length) {
+                var m = moments[i];
+                var isSel = (i == selectedMoment);
+                var isKo = m.type == GameReviewMoments.MOMENT_KO || m.type == GameReviewMoments.MOMENT_LOW_DMG_KO;
+                var mx = plotX + Math.min(1.0, Math.max(0.0, m.tick / dur)) * plotW;
+                var my:Float;
+                if (isKo) {
+                    my = plotY + plotH - Math.min(1.0, Math.max(0.0, m.damage / yMax)) * plotH;
+                } else {
+                    if (Math.abs(mx - lastRailX) < 18.0) railRow = (railRow + 1) % 2 else railRow = 0;
+                    lastRailX = mx;
+                    my = plotY + 14.0 + railRow * 16.0;
+                }
+
+                var col = momentColor(m.type);
+                if (!isSel) {
+                    g.lineStyle(1, col, 0.3);
+                    g.moveTo(mx, my);
+                    g.lineTo(mx, plotY + plotH);
+                    g.lineStyle();
+                }
+
+                var marker = new Sprite();
+                marker.x = mx;
+                marker.y = my;
+                marker.buttonMode = true;
+                marker.useHandCursor = true;
+                var mg = marker.graphics;
+                // Generous transparent hit area for easy clicking.
+                mg.beginFill(0x000000, 0.001);
+                mg.drawCircle(0, 0, 13);
+                mg.endFill();
+
+                if (isSel) {
+                    mg.lineStyle(2.5, UiKit.WHITE, 0.95);
+                    mg.drawCircle(0, 0, 9.5);
+                    mg.lineStyle();
+                }
+                if (isKo) {
+                    mg.lineStyle(2.5, col, 1.0);
+                    mg.beginFill(UiKit.WHITE, 1.0);
+                    mg.drawCircle(0, 0, isSel ? 6.0 : 5.0);
+                    mg.endFill();
+                    mg.lineStyle();
+                } else {
+                    UiKit.diamond(mg, 0, 0, isSel ? 7.0 : 5.5, col);
+                    mg.lineStyle(1.5, UiKit.WHITE, isSel ? 1.0 : 0.75);
+                    mg.moveTo(0, -(isSel ? 7.0 : 5.5));
+                    mg.lineTo(isSel ? 7.0 : 5.5, 0);
+                    mg.lineTo(0, isSel ? 7.0 : 5.5);
+                    mg.lineTo(-(isSel ? 7.0 : 5.5), 0);
+                    mg.lineTo(0, -(isSel ? 7.0 : 5.5));
+                    mg.lineStyle();
+                }
+
+                final idx = i;
+                marker.addEventListener(MouseEvent.CLICK, function(e:Dynamic):Void {
+                    if (e != null && e.stopPropagation != null) e.stopPropagation();
+                    selectMomentIndex(idx);
+                });
+                box.addChild(marker);
             }
         }
 
-        drawKoCards(box, 340);
+        drawMomentInspector(box, 344);
     }
 
-    /** One card per stock lost, in match order: time, KO type and attack, who and how much damage. */
-    function drawKoCards(box:Sprite, top:Float):Void {
-        var events:Array<{p:GameReviewPlayer, pt:GameReviewDamagePoint}> = [];
-        for (p in match.players) {
-            for (pt in p.damageCurve) if (pt.isKO) events.push({p: p, pt: pt});
-        }
-        events.sort(function(a, b) return a.pt.timeMs - b.pt.timeMs);
-        if (events.length == 0) {
-            UiKit.textAt(box, "NO STOCKS LOST IN THIS MATCH", BOX_W / 2, top + 25, 13, UiKit.CAPTION, UiKit.HEAVY);
+    /** Selected moment explanation card + clickable moment strip. */
+    function drawMomentInspector(box:Sprite, top:Float):Void {
+        if (!hasMoments()) {
+            UiKit.textAt(box, "NO KEY MOMENTS RECORDED IN THIS MATCH", BOX_W / 2, top + 45, 13, UiKit.CAPTION, UiKit.HEAVY);
             return;
         }
-        var gap = 17.0;
-        var cardW = (BOX_W - 56 - gap * 2) / 3;
-        var cardH = 50.0;
-        var overflow = events.length > KO_CARDS;
-        var shown = overflow ? KO_CARDS - 1 : events.length;
-        var cards = overflow ? KO_CARDS : shown;
-        for (i in 0...cards) {
-            var x = 28 + (i % 3) * (cardW + gap);
-            var y = top + Std.int(i / 3) * (cardH + 10);
-            var card = new Sprite();
-            card.x = x;
-            card.y = y;
-            box.addChild(card);
-            UiKit.well(card.graphics, 0, 0, cardW, cardH, 8, 0.75);
-            if (i >= shown) {
-                UiKit.textAt(card, "+" + (events.length - shown) + " MORE KOS", cardW / 2, cardH / 2, 14, UiKit.CAPTION, UiKit.HEAVY);
-                continue;
+        var m = moments[selectedMoment];
+        var accent = momentColor(m.type);
+        var cardX = 28.0;
+        var cardW = BOX_W - 56.0;
+        var cardH = 84.0;
+
+        var card = new Sprite();
+        card.x = cardX;
+        card.y = top;
+        box.addChild(card);
+        UiKit.well(card.graphics, 0, 0, cardW, cardH, 10, 0.8);
+        card.graphics.beginFill(accent, 1.0);
+        card.graphics.drawRect(0, 8, 5, cardH - 16);
+        card.graphics.endFill();
+
+        var timeTf = UiKit.textAt(card, GameReviewData.formatDuration(m.tick), 0, cardH / 2 - 12, 26, accent, UiKit.HEAVY);
+        timeTf.x = 22;
+
+        var chipW = UiKit.chip(card, momentLabel(m.type), 22, cardH / 2 + 16, accent, 20, false, UiKit.INK);
+        var textX = Math.round(Math.max(22 + timeTf.width, 22 + chipW) + 24);
+
+        // Prev / Next buttons + counter on the right.
+        var navX = cardW - 140;
+        UiKit.button(card, "<", navX, 14, 30, 26, UiKit.WHITE, 14, function():Void stepMoment(-1));
+        UiKit.textAt(card, (selectedMoment + 1) + " / " + moments.length, navX + 54, 27, 13, UiKit.SOFT, UiKit.HEAVY);
+        UiKit.button(card, ">", navX + 80, 14, 30, 26, UiKit.WHITE, 14, function():Void stepMoment(1));
+
+        // Player tags involved in the moment (actor -> target).
+        var px = textX * 1.0;
+        var shownPlayers = 0;
+        for (eid in m.players) {
+            var p = playerByEnt(eid);
+            if (p == null) continue;
+            if (shownPlayers > 0) {
+                var arrow = UiKit.textAt(card, "->", px + 2, 26, 12, UiKit.CAPTION, UiKit.HEAVY);
+                px += arrow.width + 8;
             }
-            var ev = events[i];
-            var victim = ev.p;
-            var killer = playerByEnt(ev.pt.killerEnt);
-            var self = ev.pt.killerEnt == 0;
-            var timeColor = killer != null && !self ? playerColor(killer) : playerColor(victim);
-            var timeTf = UiKit.textAt(card, GameReviewData.formatDuration(ev.pt.timeMs), 0, cardH / 2, 20, timeColor, UiKit.HEAVY);
-            timeTf.x = 16;
-            var textX = Math.round(16 + timeTf.width + 14);
-            var maxW = cardW - textX - 18;
-            var title = self ? "SELF-KO" : (ev.pt.attack != "" ? "KO · " + ev.pt.attack.toUpperCase() : "KO");
-            var sub = self || killer == null
-                ? victim.name + " · " + ev.pt.damage + " damage taken"
-                : killer.name + " on " + victim.name + " · " + ev.pt.damage + " damage";
-            UiKit.textAt(card, title, 0, cardH / 2 - 8, 13, UiKit.WHITE, UiKit.HEAVY, maxW).x = textX;
-            UiKit.textAt(card, sub, 0, cardH / 2 + 9, 10, UiKit.SOFT, UiKit.STRONG, maxW).x = textX;
+            px += UiKit.chip(card, p.name.toUpperCase(), px, 26, playerColor(p), 20, true, UiKit.WHITE) + 6;
+            shownPlayers++;
+            if (px > navX - 40) break;
+        }
+
+        var maxExplW = cardW - textX - 24;
+        var explTf = UiKit.textAt(card, m.explanation, 0, 56, 17, UiKit.WHITE, UiKit.BOLD, maxExplW);
+        explTf.x = textX;
+
+        // Clickable moment pills below the card.
+        var maxPills = 7;
+        var start = 0;
+        if (moments.length > maxPills) {
+            start = clampInt(selectedMoment - Std.int(maxPills / 2), 0, moments.length - maxPills);
+        }
+        var end = Std.int(Math.min(moments.length, start + maxPills));
+        var count = end - start;
+        var gap = 10.0;
+        var pillW = (cardW - gap * (count - 1)) / count;
+        var pillY = top + cardH + 12;
+        var pillH = 34.0;
+        for (idx in start...end) {
+            var mi = moments[idx];
+            var col = momentColor(mi.type);
+            var isSel = (idx == selectedMoment);
+            var pill = new Sprite();
+            pill.x = cardX + (idx - start) * (pillW + gap);
+            pill.y = pillY;
+            pill.buttonMode = true;
+            pill.useHandCursor = true;
+            UiKit.plate(pill.graphics, 0, 0, pillW, pillH, isSel ? col : UiKit.WELL, isSel ? 0.95 : 0.75, 6, 0);
+            var label = GameReviewData.formatDuration(mi.tick) + " · " + momentLabel(mi.type);
+            UiKit.textAt(pill, label, pillW / 2, pillH / 2, 11.5, isSel ? UiKit.INK : UiKit.SOFT, UiKit.HEAVY, pillW - 12);
+            final targetIdx = idx;
+            pill.addEventListener(MouseEvent.CLICK, function(e:Dynamic):Void {
+                if (e != null && e.stopPropagation != null) e.stopPropagation();
+                selectMomentIndex(targetIdx);
+            });
+            box.addChild(pill);
         }
     }
 

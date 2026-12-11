@@ -3544,7 +3544,7 @@ class TestGameReview(unittest.TestCase):
                 self.assertNotIn("method_", new, f"FFDec method_ in GameReview replacement for {rel}")
         platform = (ROOT / "engine" / "official" / "runtime" / "bh" / "platform" / "Platform.hx").read_text(encoding="utf-8")
         self.assertIn("GameReview.init", platform)
-        for fname in ("GameReviewData.hx", "GameReviewRecorder.hx", "GameReviewPanel.hx", "GameReview.hx"):
+        for fname in ("GameReviewData.hx", "GameReviewMoments.hx", "GameReviewRecorder.hx", "GameReviewPanel.hx", "GameReview.hx"):
             text = (ROOT / "engine" / "official" / "runtime" / "bh" / "platform" / fname).read_text(encoding="utf-8")
             self.assertNotIn("var_", text, f"FFDec var_ leaked into {fname}")
             self.assertNotIn("method_", text, f"FFDec method_ leaked into {fname}")
@@ -3564,6 +3564,7 @@ class TestGameReview(unittest.TestCase):
                 "port/runtime/services/Launch.hx": "package port.runtime.services; class Launch { public static function storageDirectory():String return \"\"; }",
                 "TestGameReviewMain.hx": f"""
 import bh.platform.GameReviewData;
+import bh.platform.GameReviewMoments;
 import bh.platform.GameReviewRecorder;
 
 class TestGameReviewMain {{
@@ -3800,6 +3801,73 @@ class TestGameReviewMain {{
         assertEq(loadedKo.attack, "Hammer Down Heavy", "loaded KO point attack");
         var plain = new GameReviewDamagePoint(5, 10, false);
         assertEq(plain.killerEnt, -1, "non-KO point has unknown killer");
+
+        // 7. v2 event serialization + v1 backward-compatibility + <200 KB 1v1 size
+        assertEq(loaded.version, 2, "v2 sidecar version");
+        assertEq(loaded.events.length > 0, true, "v2 sidecar preserves events");
+        var hasInputEv = false;
+        for (ev in loaded.events) if (ev.kind == GameReviewData.EV_INPUT) hasInputEv = true;
+        assertEq(hasInputEv, false, "EV_INPUT excluded from v2 events");
+
+        var v1Json = '{{"version":1,"mode":"STOCK","mapName":"Brawlhaven","durationMs":60000,"isTeams":false,"savedAt":0,"replayFile":"old.replay","players":[{{"entId":1,"userId":101,"name":"Scarlet","team":1,"isLocal":true,"damageCurve":[{{"t":0,"d":0,"k":false}},{{"t":30000,"d":120,"k":true,"ke":2,"a":"Bow Dlight"}}],"attacks":[]}},{{"entId":2,"userId":202,"name":"Ember","team":2,"isLocal":false,"damageCurve":[{{"t":0,"d":0,"k":false}},{{"t":60000,"d":0,"k":false}}],"attacks":[]}}]}}';
+        var v1Loaded = GameReviewData.fromJson(v1Json);
+        assertEq(v1Loaded != null, true, "v1 sidecar parses");
+        assertEq(v1Loaded.version, 1, "v1 version preserved");
+        assertEq(v1Loaded.events.length, 0, "v1 events empty");
+        var v1Moments = GameReviewMoments.fromMatch(v1Loaded);
+        assertEq(v1Moments.length, 1, "v1 fallback extracts KO moment");
+        assertEq(v1Moments[0].type, GameReviewMoments.MOMENT_KO, "v1 fallback moment type");
+
+        var bigFold = new GameReviewFold();
+        bigFold.slotFor(1); bigFold.slotFor(2);
+        for (i in 0...200) {{
+            var t = 1000 + i * 850;
+            bigFold.recordHit(t, 1, 2, 12.0, false, "SwordSlight", "Sword Side Light", "Sword", i, false);
+            bigFold.recordDodge(t + 100, 2, 4, true);
+            bigFold.recordDash(t + 200, 1);
+            bigFold.recordJump(t + 300, 2);
+            bigFold.recordPowerUse(t + 400, 1, "SwordSlight", "Sword Side Light", "Sword", i);
+        }}
+        bigFold.recordKill(180000, 2, 1);
+        var bigMatch = bigFold.build("STOCK", "Brawlhaven", false, roster, 1000);
+        var bigJson = GameReviewData.toJson(bigMatch);
+        assertEq(bigJson.length < 200000, true, "typical 1v1 v2 sidecar < 200 KB");
+
+        // 8. Pure key-moment detection on synthetic timeline
+        var synthEvents:Array<GameReviewEvent> = [
+            // 3-hit true combo (56 dmg) + damage swing >= 50 in < 5s
+            {{kind: GameReviewData.EV_HIT, tick: 2000, entA: 1, entB: 2, dirMask: 0, airborne: false, wasStunned: false, damage: 18.0, seq: 1, isThrow: false, atkKey: "A", atkName: "Sword Dlight", weaponKey: "Sword"}},
+            {{kind: GameReviewData.EV_HIT, tick: 2300, entA: 1, entB: 2, dirMask: 0, airborne: false, wasStunned: true, damage: 18.0, seq: 2, isThrow: false, atkKey: "B", atkName: "Sword Sair", weaponKey: "Sword"}},
+            {{kind: GameReviewData.EV_HIT, tick: 2600, entA: 1, entB: 2, dirMask: 0, airborne: true, wasStunned: true, damage: 20.0, seq: 3, isThrow: false, atkKey: "C", atkName: "Sword Recovery", weaponKey: "Sword"}},
+            // Low-damage KO at 56 dmg
+            {{kind: GameReviewData.EV_KILL, tick: 4000, entA: 2, entB: 1, dirMask: 0, airborne: true, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: ""}},
+            // Missed KO: ent 2 reaches 160 dmg at 10000 and is only KO'd at 25000 (survived 15s >= 10s)
+            {{kind: GameReviewData.EV_HIT, tick: 10000, entA: 1, entB: 2, dirMask: 0, airborne: false, wasStunned: false, damage: 160.0, seq: 4, isThrow: false, atkKey: "D", atkName: "Sword Nlight", weaponKey: "Sword"}},
+            {{kind: GameReviewData.EV_KILL, tick: 25000, entA: 2, entB: 1, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: ""}}
+        ];
+        var moments = GameReviewMoments.detect(synthEvents, m.players, 30000);
+        var hasLowKo = false;
+        var hasKo = false;
+        var hasCombo = false;
+        var hasSwing = false;
+        var hasMissed = false;
+        var prevTick = -1;
+        for (mo in moments) {{
+            assertEq(mo.tick >= prevTick, true, "moments sorted by tick");
+            prevTick = mo.tick;
+            assertEq(mo.explanation != "", true, "moment has explanation");
+            assertEq(mo.players.length > 0, true, "moment has players");
+            if (mo.type == GameReviewMoments.MOMENT_LOW_DMG_KO) hasLowKo = true;
+            if (mo.type == GameReviewMoments.MOMENT_KO) hasKo = true;
+            if (mo.type == GameReviewMoments.MOMENT_LONGEST_COMBO) hasCombo = true;
+            if (mo.type == GameReviewMoments.MOMENT_DAMAGE_SWING) hasSwing = true;
+            if (mo.type == GameReviewMoments.MOMENT_MISSED_KO) hasMissed = true;
+        }}
+        assertEq(hasLowKo, true, "detected low-dmg KO");
+        assertEq(hasKo, true, "detected normal KO");
+        assertEq(hasCombo, true, "detected longest combo");
+        assertEq(hasSwing, true, "detected damage swing");
+        assertEq(hasMissed, true, "detected missed KO");
     }}
 }}
 """,
