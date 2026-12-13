@@ -14,6 +14,7 @@ class OnlineTraining {
     public static var roomId:Int = 0;
 
     static var cachedFieldByClass:Map<String, String> = new Map();
+    static var cachedHasField:Map<String, Bool> = new Map();
 
     public static function core():Dynamic {
         try return ScreenManager.owner catch (_:Dynamic) return null;
@@ -69,6 +70,73 @@ class OnlineTraining {
         if (name != null) {
             try Reflect.setField(obj, name, null) catch (_:Dynamic) {}
         }
+    }
+
+    public static function hasField(obj:Dynamic, fieldName:String):Bool {
+        if (obj == null) return false;
+        var cls = Type.getClass(obj);
+        if (cls == null) return Reflect.hasField(obj, fieldName);
+        var cacheKey = Type.getClassName(cls) + "#" + fieldName;
+        if (cachedHasField.exists(cacheKey)) {
+            return cachedHasField.get(cacheKey);
+        }
+        var found = Type.getInstanceFields(cls).indexOf(fieldName) >= 0;
+        cachedHasField.set(cacheKey, found);
+        return found;
+    }
+
+    public static function combatState(ent:Dynamic):Dynamic {
+        var name = fieldByType(ent, "CombatState");
+        if (name != null) {
+            try return Reflect.field(ent, name) catch (_:Dynamic) {}
+        }
+        try {
+            var cb:Dynamic = Reflect.field(ent, "mCombatBroadcast");
+            if (cb != null && hasField(cb, "mEquippedItem")) return cb;
+        } catch (_:Dynamic) {}
+        return null;
+    }
+
+    public static function heroDataList(ent:Dynamic):Dynamic {
+        if (ent == null) return null;
+        var cls = Type.getClass(ent);
+        if (cls != null) {
+            var cacheKey = Type.getClassName(cls) + "|Vec<HeroData>";
+            if (cachedFieldByClass.exists(cacheKey)) {
+                try return Reflect.field(ent, cachedFieldByClass.get(cacheKey)) catch (_:Dynamic) {}
+            }
+            var hdCls = Type.resolveClass("HeroData");
+            if (hdCls != null) {
+                for (name in Type.getInstanceFields(cls)) {
+                    try {
+                        var val:Dynamic = Reflect.field(ent, name);
+                        if (val == null || Reflect.isFunction(val) || Std.isOfType(val, String)
+                            || Std.isOfType(val, Float) || Std.isOfType(val, Int) || Std.isOfType(val, Bool)) {
+                            continue;
+                        }
+                        var first:Dynamic = port.runtime.As3.index(val, 0);
+                        if (first != null && Std.isOfType(first, hdCls)) {
+                            cachedFieldByClass.set(cacheKey, name);
+                            return val;
+                        }
+                    } catch (_:Dynamic) {}
+                }
+            }
+        }
+        try return Reflect.field(ent, "mHeroDataList") catch (_:Dynamic) return null;
+    }
+
+    public static function entityHP(ent:Dynamic):Float {
+        if (ent == null) return 0.0;
+        if (hasField(ent, "mCurrHP")) return port.runtime.As3.toFloat(ent.mCurrHP);
+        if (hasField(ent, "mCurrHeroDataIdx")) return port.runtime.As3.toFloat(ent.mCurrHeroDataIdx);
+        return 0.0;
+    }
+
+    public static function entityStunState(ent:Dynamic):Int {
+        if (ent == null) return 0;
+        if (hasField(ent, "mTimeStampExitedStun")) return port.runtime.As3.toInt(ent.mTimeStampExitedStun);
+        return port.runtime.As3.toInt(ent.mStunTimeStamp);
     }
 
     public static function isBot(ent:Dynamic):Bool {

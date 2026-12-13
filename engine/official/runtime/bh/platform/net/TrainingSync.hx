@@ -316,7 +316,8 @@ class TrainingSync {
         ent.mWeaponSkin2 = wep2;
         ent.mAirFriction = airFric;
         try {
-            var hd:Dynamic = port.runtime.As3.index(ent.mHeroDataList, 0);
+            var hdList:Dynamic = OnlineTraining.heroDataList(ent);
+            var hd:Dynamic = hdList != null ? port.runtime.As3.index(hdList, 0) : null;
             if (hd != null) {
                 hd.var_12111 = hdId;
                 hd.mCostumeID = hdCostume;
@@ -815,10 +816,11 @@ class TrainingSync {
     }
 
     static function clearEquipped(ent:Dynamic):Void {
-        if (ent == null || ent.mCombatBroadcast == null) return;
-        if (ent.mCombatBroadcast.mEquippedItem != null) {
-            try ent.mCombatBroadcast.mEquippedItem.DestroyItemData() catch (_:Dynamic) {}
-            ent.mCombatBroadcast.mEquippedItem = null;
+        var cs:Dynamic = OnlineTraining.combatState(ent);
+        if (cs == null) return;
+        if (cs.mEquippedItem != null) {
+            try cs.mEquippedItem.DestroyItemData() catch (_:Dynamic) {}
+            cs.mEquippedItem = null;
         }
     }
 
@@ -868,8 +870,9 @@ class TrainingSync {
                     rec.newWeaponSkin1, rec.newWeaponSkin2, rec.newAirFriction,
                     rec.newHdId, rec.newHdCostume, rec.newHdRune, rec.newHdWepSkins
                 );
-                if (rec.hasTransform && targetEnt.mCombatBroadcast != null) {
-                    targetEnt.mCombatBroadcast.var_10873 = port.runtime.As3.toUInt(1);
+                var recCs:Dynamic = OnlineTraining.combatState(targetEnt);
+                if (rec.hasTransform && recCs != null) {
+                    recCs.var_10873 = port.runtime.As3.toUInt(1);
                 }
                 try targetEnt.ResetGfxType() catch (_:Dynamic) {}
                 return;
@@ -895,7 +898,8 @@ class TrainingSync {
         var prevHdRune:UInt = 0;
         var prevHdWepSkins:UInt = 0;
         try {
-            var oldHd:Dynamic = port.runtime.As3.index(targetEnt.mHeroDataList, 0);
+            var oldHdList:Dynamic = OnlineTraining.heroDataList(targetEnt);
+            var oldHd:Dynamic = oldHdList != null ? port.runtime.As3.index(oldHdList, 0) : null;
             if (oldHd != null) {
                 prevHdId = port.runtime.As3.toUInt(oldHd.var_12111);
                 prevHdCostume = port.runtime.As3.toUInt(oldHd.mCostumeID);
@@ -968,15 +972,17 @@ class TrainingSync {
         }
         try {
             targetEnt.LoadHeroType(htCheck, port.runtime.As3.toUInt(rune));
-            if (hasTransform && targetEnt.mCombatBroadcast != null) {
-                targetEnt.mCombatBroadcast.var_10873 = port.runtime.As3.toUInt(1);
+            var applyCs:Dynamic = OnlineTraining.combatState(targetEnt);
+            if (hasTransform && applyCs != null) {
+                applyCs.var_10873 = port.runtime.As3.toUInt(1);
             }
             if (swapFailed) {
                 targetEnt.ResetGfxType();
             } else if (targetEnt.mGfx != null && targetEnt.mGfx.mSeq != null) {
                 targetEnt.mGfx.mSeq.mEnvironmentalRunScale = targetEnt.mAnimSpeed;
             }
-            var hd:Dynamic = port.runtime.As3.index(targetEnt.mHeroDataList, 0);
+            var hdList:Dynamic = OnlineTraining.heroDataList(targetEnt);
+            var hd:Dynamic = hdList != null ? port.runtime.As3.index(hdList, 0) : null;
             if (hd != null) {
                 hd.var_12111 = HeroType.method_2114(htCheck.var_12455, 0);
                 hd.mRuneIndex = port.runtime.As3.toUInt(rune);
@@ -988,7 +994,8 @@ class TrainingSync {
         var newHdRune:UInt = port.runtime.As3.toUInt(rune);
         var newHdWepSkins:UInt = 0;
         try {
-            var curHd:Dynamic = port.runtime.As3.index(targetEnt.mHeroDataList, 0);
+            var curHdList:Dynamic = OnlineTraining.heroDataList(targetEnt);
+            var curHd:Dynamic = curHdList != null ? port.runtime.As3.index(curHdList, 0) : null;
             if (curHd != null) {
                 newHdId = port.runtime.As3.toUInt(curHd.var_12111);
                 newHdCostume = port.runtime.As3.toUInt(curHd.mCostumeID);

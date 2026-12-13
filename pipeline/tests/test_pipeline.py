@@ -2224,6 +2224,46 @@ typedef SnapState = {
     entTransform:Array<UInt>
 };
 
+class HeroData {
+    public var var_12111:Int;
+    public var mCostumeID:Int = 0;
+    public var mRuneIndex:UInt = 0;
+    public var mWeaponSkinValues:UInt = 0;
+    public function new(id:Int) { var_12111 = id; }
+}
+
+class CombatState {
+    public var mEquippedItem:Dynamic = null;
+    public var var_10873:UInt = 0;
+    public function new() {}
+}
+
+class SimEntity1102 {
+    public var mEliminationTimestamp:UInt;
+    public var mAvatar:UInt = 0;
+    public var mCurrLives:UInt; // XOR-masked with local-only random in 11.02
+    public var mCurrHeroDataIdx:Float = 0.0; // real HP/damage in 11.02
+    public var mTimeStampExitedStun:UInt = 0;
+    public var mCombatBroadcast:Dynamic = null; // Companion in 11.02 (not CombatState)
+    public var mColorScheme:CombatState; // real CombatState in 11.02
+    public var mLastPhysPosX_index:Array<HeroData>; // real Vector<HeroData> in 11.02
+    public var posX:Float = 100.0;
+    public var posY:Float = 200.0;
+    public var velX:Float = 0.0;
+    public var velY:Float = 0.0;
+
+    public function new(randomXorMask:UInt, heroId:Int) {
+        mEliminationTimestamp = Entity.PLAYER | Entity.LOCAL;
+        mCurrLives = randomXorMask;
+        mColorScheme = new CombatState();
+        mLastPhysPosX_index = [new HeroData(heroId)];
+    }
+    public function get_mPhysPosX():Float return posX;
+    public function get_mPhysPosY():Float return posY;
+    public function get_mVelocityX():Float return velX;
+    public function get_mVelocityY():Float return velY;
+}
+
 class SimEntity {
     public var var_7882:UInt;
     public var mEliminationTimestamp:UInt;
@@ -2769,7 +2809,7 @@ class TestOnlineTrainingMain {
                 }
                 i--;
             }
-            guestCore.stepTick(1, guestInput(curF));
+            guestCore.stepTick(1, guestInput(guestCore.mbGameSteppingPaused ? curF : curF + 1));
         }
         // Drain any remaining packets from Host and run a rollback tick if any late inputs arrived for <= 101
         for (i in 0...hostToGuest.length) {
@@ -3262,6 +3302,57 @@ class TestOnlineTrainingMain {
         var tmRef = runBotResetRollbackSim(false);
         var tmRollback = runBotResetRollbackSim(true);
         assertEq(tmRollback, tmRef, "TrainingManager reset timer and reaction flags converge identically across rollbacks");
+
+        // --- PASS 6: 11.02 Entity layout (masked mCurrLives, mCurrHeroDataIdx HP, mColorScheme CombatState) ---
+        var entP1 = new SimEntity1102(0x12345678, 4);
+        var entP2 = new SimEntity1102(0x9abcdef0, 4);
+        entP1.mColorScheme.mEquippedItem = new ItemData({mItemName: "Pistol"}, 0, 10, 1);
+        entP2.mColorScheme.mEquippedItem = new ItemData({mItemName: "Pistol"}, 0, 10, 1);
+        assertEq(OnlineTraining.combatState(entP1), entP1.mColorScheme, "combatState resolves mColorScheme over Companion");
+        assertEq(OnlineTraining.heroDataList(entP1), entP1.mLastPhysPosX_index, "heroDataList resolves mLastPhysPosX_index");
+        var h1 = @:privateAccess P2PSession.computeStateHash({mEntities: [entP1]});
+        var h2 = @:privateAccess P2PSession.computeStateHash({mEntities: [entP2]});
+        assertEq(h1, h2, "computeStateHash ignores XOR-masked mCurrLives when damage/pos/vel match");
+        entP2.mCurrHeroDataIdx = 35.0;
+        var hDmg = @:privateAccess P2PSession.computeStateHash({mEntities: [entP2]});
+        assertEq(h1 != hDmg, true, "computeStateHash detects mCurrHeroDataIdx damage divergence");
+
+        // delay=0f trailing confirmation never skips HASH_INTERVAL boundaries (30, 60)
+        var coreLead = new SimCore(0);
+        coreLead.mEntities = [cast entP1];
+        ScreenManager.owner = coreLead;
+        OnlineTraining.active = true;
+        OnlineTraining.localSlot = 0;
+        var hashesSent:Array<Int> = [];
+        P2PSession.pipe = {
+            name: "hashlead",
+            send: function(_:Dynamic, b:flash.utils.ByteArray):Void {
+                var c = b.clone();
+                c.position = 0;
+                if (c.readUnsignedByte() == 5) { // PKT_HASH
+                    c.readInt(); // room
+                    hashesSent.push(c.readInt());
+                }
+            }
+        };
+        P2PSession.start(77, 0);
+        var rdyLead = new ByteArray(); rdyLead.writeByte(1); rdyLead.writeInt(77); rdyLead.writeByte(1);
+        P2PSession.pipeReceived(rdyLead);
+        for (tick in 0...64) {
+            if (tick >= 2) {
+                var f = tick - 2; // remoteConfirmedFrame lags 2 frames behind curFrame (like delay=0f)
+                var p = new ByteArray();
+                p.writeByte(2); p.writeInt(77); p.writeByte(1); p.writeInt(f); p.writeByte(1);
+                p.writeInt(f); p.writeShort(0); p.writeShort(0);
+                P2PSession.pipeReceived(p);
+            }
+            coreLead.mServerTimeLastTick = coreLead.mServerTimeThisTick;
+            coreLead.mServerTimeThisTick = cast (Std.int(coreLead.mServerTimeThisTick) + 16);
+            P2PSession.beforeSimulation(coreLead);
+            P2PSession.onSimStep(coreLead, coreLead.mServerTimeThisTick);
+        }
+        assertEq(hashesSent.indexOf(30) >= 0 && hashesSent.indexOf(60) >= 0, true, "delay=0f trailing confirmation flushes both frame 30 and 60 hashes");
+        assertEq(P2PSession.desyncCount, 0, "zero false-positive desyncs across delayed hash flushing");
     }
 }
 """,
