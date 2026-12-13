@@ -3797,10 +3797,18 @@ class TestGameReviewMain {{
         assertEq(loaded.players[0].apsAvg, 5.0, "loaded p1 apsAvg");
         assertEq(loaded.players[0].apsMedian, 5.0, "loaded p1 apsMedian");
         assertEq(loaded.players[0].apsLowest, 2, "loaded p1 apsLowest");
+        m.players[0].apiElo = 2150;
+        m.players[0].apiPeakElo = 2210;
+        m.players[0].apiTier = "VALHALLAN";
         var saved1 = GameReviewStore.save(replayName, m);
         assertEq(saved1, true, "sidecar overwritten");
         GameReviewStore.clearCache();
         loaded = GameReviewStore.load(replayName);
+        assertEq(loaded.players[0].apiElo, 2150, "loaded p1 apiElo");
+        assertEq(loaded.players[0].apiPeakElo, 2210, "loaded p1 apiPeakElo");
+        assertEq(loaded.players[0].apiTier, "VALHALLAN", "loaded p1 apiTier");
+        assertEq(loaded.players[1].apiElo, 0, "loaded p2 unset apiElo defaults 0");
+        assertEq(loaded.players[1].apiTier, "", "loaded p2 unset apiTier defaults empty");
         assertEq(loaded.players[0].damageDealt, 58, "loaded p1 damageDealt");
         assertEq(loaded.players[0].bestStringHits, 3, "loaded p1 bestStringHits");
         assertEq(loaded.players[0].dodgeGrid[3], 1, "loaded p1 dodgeGrid");
@@ -3959,6 +3967,65 @@ class TestGameReviewMain {{
             if (a.rule == "blackhole") sawBlackhole = true;
         }}
         assertEq(sawTeam || sawBlackhole, true, "2v2 team combo / blackhole detected");
+
+        // 10. Evaluation rule gap coverage: passive missed dodge punish, grounded wasted dodge,
+        // predictable_dodge severity escalation, and kill-percent punish context.
+        var em = new GameReviewMatch();
+        em.isTeams = false;
+        em.durationMs = 45000;
+        var ep1 = new GameReviewPlayer(); ep1.entId = 1; ep1.name = "Hero"; ep1.team = 1;
+        var ep2 = new GameReviewPlayer(); ep2.entId = 2; ep2.name = "Foe"; ep2.team = 2;
+        em.players = [ep1, ep2];
+        em.events = [
+            // Initial contact so grace period ends before our test events
+            {{kind: GameReviewData.EV_HIT, tick: 2000, entA: 1, entB: 2, dirMask: 0, airborne: false, wasStunned: false, damage: 15.0, seq: 1, isThrow: false, atkKey: "A1", atkName: "Sword Side Light", weaponKey: "Sword"}},
+            // Grounded spot-dodge out of threat/pressure -> wasted_dodge
+            {{kind: GameReviewData.EV_DODGE, tick: 5000, entA: 2, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", threat: false, offStage: false}},
+            // Close threat dodge where Hero fails to swing at all -> unpunished_dodge (R_INACCURACY)
+            {{kind: GameReviewData.EV_DODGE, tick: 9000, entA: 2, entB: 0, dirMask: 8, airborne: false, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", threat: true, offStage: false}},
+            // Close threat dodge where Hero swings and whiffs -> unpunished_dodge (R_MISTAKE)
+            {{kind: GameReviewData.EV_DODGE, tick: 13000, entA: 2, entB: 0, dirMask: 4, airborne: false, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", threat: true, offStage: false}},
+            {{kind: GameReviewData.EV_POWER_USE, tick: 13300, entA: 1, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 2, isThrow: false, atkKey: "A2", atkName: "Sword Down Light", weaponKey: "Sword", threat: true, hitLanded: false}},
+            // On-stage light predictable dodge -> R_INACCURACY
+            {{kind: GameReviewData.EV_DODGE, tick: 16000, entA: 2, entB: 0, dirMask: 4, airborne: false, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", threat: true, offStage: false}},
+            {{kind: GameReviewData.EV_HIT, tick: 16300, entA: 1, entB: 2, dirMask: 0, airborne: false, wasStunned: false, damage: 14.0, seq: 3, isThrow: false, atkKey: "A3", atkName: "Sword Neutral Light", weaponKey: "Sword"}},
+            // Off-stage predictable dodge read that KOs Foe (stock 1) -> R_BLUNDER
+            {{kind: GameReviewData.EV_DODGE, tick: 19000, entA: 2, entB: 0, dirMask: 2, airborne: true, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", threat: true, offStage: true}},
+            {{kind: GameReviewData.EV_HIT, tick: 19300, entA: 1, entB: 2, dirMask: 0, airborne: true, wasStunned: false, damage: 22.0, seq: 4, isThrow: false, atkKey: "A4", atkName: "Sword Ground Pound", weaponKey: "Sword"}},
+            {{kind: GameReviewData.EV_KILL, tick: 19900, entA: 2, entB: 1, dirMask: 0, airborne: true, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", offStage: true}},
+            // Fresh stock after respawn grace (> 19900 + 3200 = 23100): build Foe to 130 dmg, Hero whiffs? No, Hero hits 130, Foe whiffs -> Hero lands non-killing 22 dmg light -> suboptimal_punish
+            {{kind: GameReviewData.EV_HIT, tick: 25000, entA: 1, entB: 2, dirMask: 0, airborne: false, wasStunned: false, damage: 130.0, seq: 5, isThrow: false, atkKey: "A5", atkName: "Sword Down Light", weaponKey: "Sword"}},
+            {{kind: GameReviewData.EV_POWER_USE, tick: 28000, entA: 2, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 6, isThrow: false, atkKey: "B1", atkName: "Bow Side Heavy", weaponKey: "Bow", threat: true, offStage: false, hitLanded: false}},
+            {{kind: GameReviewData.EV_HIT, tick: 28300, entA: 1, entB: 2, dirMask: 0, airborne: false, wasStunned: false, damage: 22.0, seq: 6, isThrow: false, atkKey: "A6", atkName: "Sword Side Light", weaponKey: "Sword"}},
+            // Later, Foe at 152 dmg whiffs again; Hero punishes with 18 dmg Recovery that kills -> optimal_punish (R_BEST)
+            {{kind: GameReviewData.EV_POWER_USE, tick: 32000, entA: 2, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 7, isThrow: false, atkKey: "B2", atkName: "Bow Down Heavy", weaponKey: "Bow", threat: true, offStage: false, hitLanded: false}},
+            {{kind: GameReviewData.EV_HIT, tick: 32300, entA: 1, entB: 2, dirMask: 0, airborne: true, wasStunned: false, damage: 18.0, seq: 7, isThrow: false, atkKey: "A7", atkName: "Sword Recovery", weaponKey: "Sword"}},
+            {{kind: GameReviewData.EV_KILL, tick: 32900, entA: 2, entB: 1, dirMask: 0, airborne: true, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", offStage: true}}
+        ];
+        var eRep = GameReviewAnalyzer.analyze(em, "Lin Fei");
+        var sawGroundWaste = false;
+        var sawPassiveMiss = false;
+        var sawWhiffMiss = false;
+        var sawLightPred = false;
+        var sawFatalOffPred = false;
+        var sawKillPctSubopt = false;
+        var sawKillOpt = false;
+        for (a in eRep.actions) {{
+            if (a.rule == "wasted_dodge" && a.tick == 5000) sawGroundWaste = true;
+            if (a.rule == "unpunished_dodge" && a.tick == 9000 && a.rating == GameReviewAnalyzer.R_INACCURACY) sawPassiveMiss = true;
+            if (a.rule == "unpunished_dodge" && a.tick == 13000 && a.rating == GameReviewAnalyzer.R_MISTAKE) sawWhiffMiss = true;
+            if (a.rule == "predictable_dodge" && a.tick == 16000 && a.rating == GameReviewAnalyzer.R_INACCURACY) sawLightPred = true;
+            if (a.rule == "predictable_dodge" && a.tick == 19000 && a.rating == GameReviewAnalyzer.R_BLUNDER) sawFatalOffPred = true;
+            if (a.rule == "suboptimal_punish" && a.tick == 28300 && a.rating == GameReviewAnalyzer.R_GOOD) sawKillPctSubopt = true;
+            if (a.rule == "optimal_punish" && a.tick == 32300 && a.rating == GameReviewAnalyzer.R_BEST) sawKillOpt = true;
+        }}
+        assertEq(sawGroundWaste, true, "grounded spot-dodge flagged as wasted_dodge");
+        assertEq(sawPassiveMiss, true, "passive missed dodge punish flagged as INACCURACY");
+        assertEq(sawWhiffMiss, true, "whiffed missed dodge punish flagged as MISTAKE");
+        assertEq(sawLightPred, true, "on-stage light predictable_dodge is INACCURACY");
+        assertEq(sawFatalOffPred, true, "off-stage KO predictable_dodge escalates to BLUNDER");
+        assertEq(sawKillPctSubopt, true, "non-killing 22 dmg poke at 130% flagged as suboptimal_punish");
+        assertEq(sawKillOpt, true, "18 dmg killing recovery whiff punish rated BEST optimal_punish");
     }}
 }}
 """,

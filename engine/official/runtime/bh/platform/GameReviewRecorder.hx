@@ -37,6 +37,9 @@ class GameReviewRecorder {
     static var stageMaxY:Float = 0.0;
     static var stageBoundsInit:Bool = false;
     static var entStates:Map<Int, {x:Float, y:Float, air:Bool, wall:Bool, swinging:Bool, team:Int}> = new Map();
+    static var apiEloByUserId:Map<Int, {elo:Int, peak:Int, tier:String}> = new Map();
+    static var apiEloPending:Map<Int, Bool> = new Map();
+    static var apiFetchEpoch:Int = 0;
 
     static var powerIndex:Null<Map<String, {weaponKey:String, slotName:String}>> = null;
     static var powerNameField:Null<String> = null;
@@ -478,6 +481,9 @@ class GameReviewRecorder {
         stageMaxX = 0.0;
         stageMaxY = 0.0;
         entStates = new Map();
+        apiEloByUserId = new Map();
+        apiEloPending = new Map();
+        apiFetchEpoch++;
     }
 
     static function readEntityPos(ent:Dynamic):{x:Float, y:Float} {
@@ -754,6 +760,7 @@ class GameReviewRecorder {
         roster.push(entry);
         rosterByEnt.set(entId, entry);
         fold.slotFor(entId);
+        if (userId > 0) fetchPlayerApiElo(userId);
     }
 
     static function resolveHeroForEntity(ent:Dynamic):Dynamic {
@@ -1021,6 +1028,40 @@ class GameReviewRecorder {
         return null;
     }
 
+    static function fetchPlayerApiElo(userId:Int):Void {
+        if (userId <= 0 || apiEloByUserId.exists(userId) || apiEloPending.exists(userId)) return;
+        apiEloPending.set(userId, true);
+        var epoch = apiFetchEpoch;
+        var line = new RankedLine();
+        line.userId = userId;
+        RankedStats.fetch(line, function():Void {
+            if (epoch != apiFetchEpoch) return;
+            apiEloPending.remove(userId);
+            if (line.elo <= 0 && line.peak <= 0) return;
+            var tier = line.tierStar() > 0 ? RankedStats.tierLabel(line.tierStar()) : "";
+            apiEloByUserId.set(userId, {elo: line.elo, peak: line.peak, tier: tier});
+            if (finalized != null && applyApiElos(finalized) && savedReplayPath != null && savedReplayPath != "") {
+                GameReviewStore.save(savedReplayPath, finalized);
+            }
+        });
+    }
+
+    static function applyApiElos(m:Null<GameReviewMatch>):Bool {
+        if (m == null) return false;
+        var changed = false;
+        for (p in m.players) {
+            var info = apiEloByUserId.get(p.userId);
+            if (info == null) continue;
+            if (p.apiElo != info.elo || p.apiPeakElo != info.peak || p.apiTier != info.tier) {
+                p.apiElo = info.elo;
+                p.apiPeakElo = info.peak;
+                p.apiTier = info.tier;
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
     public static function finalize(core:Dynamic = null, scorecards:Dynamic = null):Null<GameReviewMatch> {
         if (finalized != null) return finalized;
         if (!recording || roster.length < 2) {
@@ -1048,7 +1089,12 @@ class GameReviewRecorder {
             } catch (_:Dynamic) {}
         }
 
+        for (e in roster) {
+            if (e.userId > 0) fetchPlayerApiElo(e.userId);
+        }
+
         finalized = fold.build(matchMode, matchMap, matchIsTeams, roster, startTick);
+        applyApiElos(finalized);
         lastMatchReview = finalized;
         Platform.log("game review finalized (" + roster.length + " players, " + finalized.events.length + " events)");
         if (savedReplayPath != null && savedReplayPath != "") {

@@ -72,6 +72,10 @@ class GameReviewPlayer {
     public var apsAvg:Float;
     public var apsMedian:Float;
     public var apsLowest:Int;
+    /** Ground-truth Ranked 1v1 Elo / peak / tier from Brawlhalla v1 API for Elo calibration (0 / "" when unavailable). */
+    public var apiElo:Int;
+    public var apiPeakElo:Int;
+    public var apiTier:String;
     public var damageCurve:Array<GameReviewDamagePoint>;
     public var attacks:Array<GameReviewAttack>;
 
@@ -109,6 +113,9 @@ class GameReviewPlayer {
         apsAvg = 0.0;
         apsMedian = 0.0;
         apsLowest = 0;
+        apiElo = 0;
+        apiPeakElo = 0;
+        apiTier = "";
         damageCurve = [];
         attacks = [];
     }
@@ -351,7 +358,7 @@ class GameReviewData {
                     u: a.uses
                 });
             }
-            pList.push({
+            var po:Dynamic = {
                 entId: p.entId,
                 userId: p.userId,
                 name: p.name,
@@ -387,7 +394,11 @@ class GameReviewData {
                 apsLowest: p.apsLowest,
                 damageCurve: curve,
                 attacks: atks
-            });
+            };
+            if (p.apiElo > 0) po.apiElo = p.apiElo;
+            if (p.apiPeakElo > 0) po.apiPeakElo = p.apiPeakElo;
+            if (p.apiTier != null && p.apiTier != "") po.apiTier = p.apiTier;
+            pList.push(po);
         }
         var evList:Array<Dynamic> = [];
         if (match.events != null) {
@@ -483,6 +494,9 @@ class GameReviewData {
                 p.apsAvg = asFloat(item.apsAvg, 0.0);
                 p.apsMedian = asFloat(item.apsMedian, 0.0);
                 p.apsLowest = asInt(item.apsLowest, 0);
+                p.apiElo = asInt(item.apiElo, 0);
+                p.apiPeakElo = asInt(item.apiPeakElo, 0);
+                p.apiTier = asStr(item.apiTier, "");
 
                 if (item.damageCurve != null && Std.isOfType(item.damageCurve, Array)) {
                     var cArr:Array<Dynamic> = cast item.damageCurve;
