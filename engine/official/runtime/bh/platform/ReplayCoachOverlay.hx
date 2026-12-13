@@ -15,10 +15,32 @@ import flash.events.MouseEvent;
  * Uses only stable/aliased identifiers.
  */
 class ReplayCoachOverlay {
+    public static final SIZES:Array<Int> = [55, 70, 85, 100];
+    static inline var SETTING_SIZE:String = "replayReviewSize";
+    static inline var DEFAULT_SIZE:Int = 70;
+
     static inline var LOG_W:Float = 1280.0;
     static inline var LOG_H:Float = 720.0;
-    static inline var CARD_W:Float = 640.0;
-    static inline var CARD_H:Float = 156.0;
+    static inline var CARD_W:Float = 680.0;
+    static inline var CARD_H:Float = 178.0;
+
+    public static var overlaySize(get, set):Int;
+
+    static function get_overlaySize():Int {
+        var v:Dynamic = ModSettings.value(SETTING_SIZE);
+        if (v != null) {
+            var n = port.runtime.As3.toInt(v);
+            if (SIZES.indexOf(n) >= 0) return n;
+        }
+        return DEFAULT_SIZE;
+    }
+
+    static function set_overlaySize(percent:Int):Int {
+        if (SIZES.indexOf(percent) < 0) percent = DEFAULT_SIZE;
+        ModSettings.setValue(SETTING_SIZE, percent);
+        if (active) layout();
+        return overlaySize;
+    }
 
     // 0 = Continuous (manual pause), 1 = Key Moments + Opening, 2 = Every Rated Move
     public static inline var MODE_OFF:Int = 0;
@@ -29,6 +51,7 @@ class ReplayCoachOverlay {
 
     static var stage:Null<Stage> = null;
     static var root:Null<Sprite> = null;
+    static var hudLayer:Null<Sprite> = null;
     static var cardHost:Null<Sprite> = null;
     static var coach:Null<CoachWidget> = null;
 
@@ -85,6 +108,10 @@ class ReplayCoachOverlay {
         pausedByCoach = false;
         pendingSeekMs = -1;
         prevRelMs = -1;
+        if (coach != null) {
+            coach.destroy();
+            coach = null;
+        }
         if (root != null && root.parent != null) {
             root.parent.removeChild(root);
         }
@@ -321,26 +348,35 @@ class ReplayCoachOverlay {
         if (root == null) {
             root = new Sprite();
             root.mouseEnabled = false;
+            hudLayer = new Sprite();
+            hudLayer.mouseEnabled = false;
+            root.addChild(hudLayer);
             cardHost = new Sprite();
-            cardHost.x = Math.round((LOG_W - CARD_W) * 0.5);
-            cardHost.y = 12.0;
-            root.addChild(cardHost);
+            hudLayer.addChild(cardHost);
         }
         if (stage != null) Layers.put(root, Layers.screens(), stage, false);
     }
 
     static function layout():Void {
-        if (root == null || stage == null) return;
+        if (hudLayer == null || stage == null) return;
         var sw:Float = stage.stageWidth > 0 ? stage.stageWidth : LOG_W;
         var sh:Float = stage.stageHeight > 0 ? stage.stageHeight : LOG_H;
         lastStageW = Std.int(sw);
         lastStageH = Std.int(sh);
         var sc = Math.min(sw / LOG_W, sh / LOG_H);
         if (sc <= 0) sc = 1.0;
-        root.scaleX = sc;
-        root.scaleY = sc;
-        root.x = Math.round((sw - LOG_W * sc) * 0.5);
-        root.y = Math.round((sh - LOG_H * sc) * 0.5);
+        // Scale hudLayer rather than root: Layers.put() resets root.transform.matrix every frame.
+        hudLayer.scaleX = sc;
+        hudLayer.scaleY = sc;
+        hudLayer.x = Math.round((sw - LOG_W * sc) * 0.5);
+        hudLayer.y = Math.round((sh - LOG_H * sc) * 0.5);
+        if (cardHost != null) {
+            var cs = overlaySize / 100.0;
+            cardHost.scaleX = cs;
+            cardHost.scaleY = cs;
+            cardHost.x = Math.round((LOG_W - CARD_W * cs) * 0.5);
+            cardHost.y = 10.0;
+        }
     }
 
     static function redraw():Void {
@@ -352,28 +388,29 @@ class ReplayCoachOverlay {
         var h = CARD_H;
         UiKit.panel(cardHost.graphics, 0, 0, w, h, 12, 4);
 
-        if (coach == null) coach = new CoachWidget(84);
+        if (coach == null) coach = new CoachWidget(112);
         coach.refreshCoach();
         coach.view.x = 14;
         coach.view.y = 12;
         cardHost.addChild(coach.view);
 
+        var speechW = w - 154.0;
         var act:Null<RatedAction> = (currentIdx >= 0 && currentIdx < actions.length) ? actions[currentIdx] : null;
         if (act != null) {
             var actorName = playerName(act.entId);
             var hdr = GameReviewData.formatDuration(act.tick) + " · " + actorName.toUpperCase() + " · " + act.title;
-            coach.setSpeech(hdr, act.coachLine, act.rating, w - 122, act.isOpening);
+            coach.setSpeech(hdr, act.coachLine, act.rating, speechW, act.isOpening);
         } else {
             coach.setSpeech(
                 "REPLAY REVIEW (" + GameReviewData.formatDuration(lastRelMs) + ")",
                 "Playing from start — pauses automatically on Opening and key moments.",
-                "", w - 122, false
+                "", speechW, false
             );
         }
 
         // Live timeline bar with rated move dots + playhead.
         var barX = 14.0;
-        var barY = 106.0;
+        var barY = 132.0;
         var barW = w - 28.0;
         var barH = 6.0;
         var dur = match != null && match.durationMs > 0 ? match.durationMs : 60000;
@@ -394,26 +431,26 @@ class ReplayCoachOverlay {
         cardHost.graphics.endFill();
 
         // High-contrast controls row at bottom of card.
-        var by = 120.0;
+        var by = 144.0;
         var bh = 26.0;
         var modeLabel = autoPauseMode == MODE_KEY ? "AUTO: KEY" : (autoPauseMode == MODE_ALL ? "AUTO: ALL" : "AUTO: OFF");
         var modeCol = autoPauseMode == MODE_KEY ? UiKit.YELLOW : (autoPauseMode == MODE_ALL ? UiKit.CYAN : UiKit.SOFT);
         var isPaused = isReplayPaused();
 
-        UiKit.button(cardHost, "< PREV", 14, by, 72, bh, UiKit.WHITE, 11.5, function():Void stepMove(-1));
-        UiKit.button(cardHost, isPaused ? "PLAY" : "PAUSE", 94, by, 76, bh, isPaused ? UiKit.CYAN : UiKit.WHITE, 12, function():Void togglePause());
-        UiKit.button(cardHost, "NEXT >", 178, by, 72, bh, UiKit.WHITE, 11.5, function():Void stepMove(1));
-        UiKit.button(cardHost, modeLabel, 260, by, 108, bh, modeCol, 11.5, function():Void cyclePauseMode());
-        UiKit.button(cardHost, "SUMMARY", 378, by, 96, bh, UiKit.WHITE, 11.5, function():Void {
+        UiKit.button(cardHost, "< PREV", 14, by, 82, bh, UiKit.WHITE, 12, function():Void stepMove(-1));
+        UiKit.button(cardHost, isPaused ? "PLAY" : "PAUSE", 104, by, 84, bh, isPaused ? UiKit.CYAN : UiKit.WHITE, 12.5, function():Void togglePause());
+        UiKit.button(cardHost, "NEXT >", 196, by, 82, bh, UiKit.WHITE, 12, function():Void stepMove(1));
+        UiKit.button(cardHost, modeLabel, 288, by, 118, bh, modeCol, 12, function():Void cyclePauseMode());
+        UiKit.button(cardHost, "SUMMARY", 414, by, 102, bh, UiKit.WHITE, 12, function():Void {
             stop();
             GameReview.openActive();
         });
-        UiKit.button(cardHost, "HIDE", 482, by, 68, bh, UiKit.SOFT, 11.5, function():Void stop());
+        UiKit.button(cardHost, "HIDE", 524, by, 74, bh, UiKit.SOFT, 12, function():Void stop());
 
         var timeTxt = actions.length > 0
             ? ((currentIdx >= 0 ? (currentIdx + 1) : 0) + "/" + actions.length)
             : GameReviewData.formatDuration(lastRelMs);
-        UiKit.textAt(cardHost, timeTxt, w - 46, by + bh * 0.5, 12, UiKit.WHITE, UiKit.HEAVY);
+        UiKit.textAt(cardHost, timeTxt, w - 44, by + bh * 0.5, 13, UiKit.WHITE, UiKit.HEAVY);
     }
 
     static function isReplayPaused():Bool {

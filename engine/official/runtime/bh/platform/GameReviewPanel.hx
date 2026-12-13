@@ -101,6 +101,10 @@ class GameReviewPanel {
         if (!isOpen) return;
         isOpen = false;
         detachWheel();
+        if (coach != null) {
+            coach.destroy();
+            coach = null;
+        }
         if (root != null && root.parent != null) {
             root.parent.removeChild(root);
         }

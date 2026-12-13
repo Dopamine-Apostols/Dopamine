@@ -6,6 +6,7 @@ import bh.platform.InputDisplay;
 import bh.platform.ModSettings;
 import bh.platform.Platform;
 import bh.platform.RankedPreview;
+import bh.platform.ReplayCoachOverlay;
 import flash.events.MouseEvent;
 import flash.net.SharedObject;
 
@@ -129,6 +130,11 @@ class DiscordPresenceMod {
         for (i in 0...InputDisplay.OTHERS.length) {
             strings.set("UI_Dopamine_IDOthers_" + i, InputDisplay.OTHERS[i]);
         }
+        strings.set("UI_Dopamine_ReplayReviewSize", "Replay Review Size");
+        strings.set("UI_Dopamine_ReplayReviewSize_Tooltip", "Adjusts the size and height of the in-replay Coach review overlay.");
+        for (i in 0...ReplayCoachOverlay.SIZES.length) {
+            strings.set("UI_Dopamine_RRSize_" + i, ReplayCoachOverlay.SIZES[i] + "%");
+        }
     }
 
     static function addSettings(screenObj:Dynamic):Void {
@@ -223,6 +229,26 @@ class DiscordPresenceMod {
             },
             screen.OverButton,
             function(index:UInt):Void list.method_801(index, "UI_Dopamine_CrossoverAnims_" + CrossoverToggle.mode, 0.0),
+            "a_SocialHubBtnArrows",
+            false
+        );
+
+        // Options -> PREFERENCES: In-replay Coach Review overlay size
+        list.method_8066(
+            "UI_Dopamine_ReplayReviewSize",
+            function(e:MouseEvent, index:UInt, change:Int):Void {
+                var dir = change == 0 ? 1 : change;
+                var sizes = ReplayCoachOverlay.SIZES;
+                var cur = sizes.indexOf(ReplayCoachOverlay.overlaySize);
+                if (cur < 0) cur = 1;
+                ReplayCoachOverlay.overlaySize = sizes[(cur + dir + sizes.length) % sizes.length];
+                screen.UpdateTooltips(index);
+            },
+            screen.OverButton,
+            function(index:UInt):Void {
+                var idx = ReplayCoachOverlay.SIZES.indexOf(ReplayCoachOverlay.overlaySize);
+                list.method_801(index, "UI_Dopamine_RRSize_" + (idx >= 0 ? idx : 1), 0.0);
+            },
             "a_SocialHubBtnArrows",
             false
         );
