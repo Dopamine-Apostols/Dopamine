@@ -3548,6 +3548,9 @@ class TestGameReview(unittest.TestCase):
             text = (ROOT / "engine" / "official" / "runtime" / "bh" / "platform" / fname).read_text(encoding="utf-8")
             self.assertNotIn("var_", text, f"FFDec var_ leaked into {fname}")
             self.assertNotIn("method_", text, f"FFDec method_ leaked into {fname}")
+        rsim_text = (ROOT / "engine" / "port" / "engine-heaps" / "src" / "port" / "engine" / "ReplaySimMain.hx").read_text(encoding="utf-8")
+        self.assertNotIn("var_", rsim_text, "FFDec var_ leaked into ReplaySimMain.hx")
+        self.assertNotIn("method_", rsim_text, "FFDec method_ leaked into ReplaySimMain.hx")
 
     def test_game_review_fold_store_and_naming_haxe_interp(self):
         haxe_bin = next((p for p in (
