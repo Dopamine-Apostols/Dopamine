@@ -458,6 +458,7 @@ class GameReviewRecorder {
         if (core == null) return false;
         if (OnlineTraining.active) return false;
         var state = port.runtime.As3.toUInt(core.mGameState);
+        if (allowReplayRecording) return (state & 32768) == 0;
         // 32768 = Training, 1024|2048|8192 = Replay playback
         if ((state & (32768 | 1024 | 2048 | 8192)) != 0) return false;
         return true;
