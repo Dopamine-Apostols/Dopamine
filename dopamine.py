@@ -108,6 +108,7 @@ def build_launch_env(info: paths.InstallInfo, storage: Path, client_dir: Path, c
                      *, offline: bool, seconds: float | None, shots: list[str] | None, log_file: Path,
                      plat: platforms.PlatformBackend | None = None,
                      online_mode: str | None = None,
+                     open_online_training: bool = False,
                      disable_mods: bool = False,
                      extra_env: dict[str, str] | None = None) -> dict[str, str]:
     backend = plat or platforms.current()
@@ -132,6 +133,8 @@ def build_launch_env(info: paths.InstallInfo, storage: Path, client_dir: Path, c
 
     mode = resolve_online_mode(cfg, offline=offline, online_mode=online_mode)
     env["DOPAMINE_ONLINE_MODE"] = mode
+    if open_online_training:
+        env["DOPAMINE_OPEN_ONLINE_TRAINING"] = "1"
     if mode == "official":
         env["DOPAMINE_STEAM_P2P"] = "1"
     elif mode == "p2p":
@@ -259,6 +262,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         env = build_launch_env(
             info, storage, client_dir, cfg,
             offline=args.offline, online_mode=req_mode,
+            open_online_training=getattr(args, "online_training", False),
             seconds=args.seconds, shots=args.shots, log_file=log_file,
         )
     except platforms.LaunchBlocked as e:
@@ -564,6 +568,8 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--p2p", action="store_true", help="Alias for --mode p2p (P2P Online Training without BMG servers)")
     p_run.add_argument("--mode", choices=("official", "p2p", "offline"), default=None,
                        help="Network mode: official (BMG + P2P), p2p (Steam P2P only), offline (no network)")
+    p_run.add_argument("--online-training", action="store_true",
+                       help="Open the 2v2 Online Training panel automatically on the Main Menu")
     p_run.add_argument("--seconds", type=float, default=None)
     p_run.add_argument("--shots", nargs="*", default=None)
     p_run.add_argument("--fps", type=int, default=None)

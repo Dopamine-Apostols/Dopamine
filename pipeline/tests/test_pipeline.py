@@ -167,6 +167,7 @@ class TestLaunchEnv(unittest.TestCase):
             env = dopamine.build_launch_env(
                 info, d / "storage", d / "client", cfg,
                 offline=True, seconds=10.0, shots=["a.png@60"], log_file=d / "boot.txt",
+                open_online_training=True,
             )
             self.assertEqual(env["BH_PORT_FPS_CAP"], "240")
             self.assertEqual(env["HL_GC_MIN_BASE"], str(256 * 1024 * 1024))
@@ -176,6 +177,7 @@ class TestLaunchEnv(unittest.TestCase):
             self.assertEqual(env["DOPAMINE_OVERLAY"], "full")
             self.assertEqual(env["DOPAMINE_OVERLAY_POS"], "top-right")
             self.assertEqual(env["BH_PORT_OFFLINE"], "1")
+            self.assertEqual(env["DOPAMINE_OPEN_ONLINE_TRAINING"], "1")
 
     def test_launch_env_audio_helper_and_mute(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -3290,6 +3292,514 @@ class TestOnlineTrainingMain {
             self.assertIn("state.var_14156 =", src, f"{rel} must keep PlayerInput.var_14156 in sync")
             self.assertIn("Hooks.inputSampled.fire3", src, f"{rel} must emit Hooks.inputSampled so P2PSession syncs dummy inputs")
 
+    def test_online_training_discovery_presence_and_ui_in_haxe(self) -> None:
+        haxe_bin = ROOT / ".tools" / "haxe" / ("haxe.exe" if sys.platform == "win32" else "haxe")
+        if not haxe_bin.exists():
+            self.skipTest("portable haxe not installed")
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            stubs = {
+                "flash/events/Event.hx": """package flash.events;
+class Event {
+    public static inline var CHANGE = "change";
+    public function new(_t:String, _b:Bool = false, _c:Bool = false) {}
+}
+""",
+                "flash/events/MouseEvent.hx": """package flash.events;
+class MouseEvent extends Event {
+    public static inline var CLICK = "click";
+    public static inline var MOUSE_WHEEL = "mouseWheel";
+    public var delta:Int = 0;
+}
+""",
+                "flash/events/FocusEvent.hx": """package flash.events;
+class FocusEvent extends Event {
+    public static inline var FOCUS_IN = "focusIn";
+    public static inline var FOCUS_OUT = "focusOut";
+}
+""",
+                "flash/display/Graphics.hx": """package flash.display;
+class Graphics {
+    public function new() {}
+    public function clear():Void {}
+    public function beginFill(_c:Int, _a:Float = 1.0):Void {}
+    public function endFill():Void {}
+    public function lineStyle(_t:Float = 0, _c:Int = 0, _a:Float = 1.0):Void {}
+    public function moveTo(_x:Float, _y:Float):Void {}
+    public function lineTo(_x:Float, _y:Float):Void {}
+    public function drawRect(_x:Float, _y:Float, _w:Float, _h:Float):Void {}
+    public function drawRoundRect(_x:Float, _y:Float, _w:Float, _h:Float, _ew:Float, _eh:Float):Void {}
+}
+""",
+                "flash/display/DisplayObject.hx": """package flash.display;
+class DisplayObject {
+    public var x:Float = 0;
+    public var y:Float = 0;
+    public var width:Float = 100;
+    public var height:Float = 20;
+    public var scaleX:Float = 1;
+    public var scaleY:Float = 1;
+    public var visible:Bool = true;
+    public var parent:Dynamic = null;
+    public var stage:Stage = null;
+    public var listeners:Map<String, Array<Dynamic->Void>> = new Map();
+    public function new() {}
+    public function addEventListener(t:String, fn:Dynamic->Void):Void {
+        if (!listeners.exists(t)) listeners.set(t, []);
+        listeners.get(t).push(fn);
+    }
+    public function removeEventListener(t:String, _fn:Dynamic->Void):Void {
+        listeners.remove(t);
+    }
+    public function dispatch(t:String, ?ev:Dynamic):Void {
+        if (listeners.exists(t)) for (fn in listeners.get(t)) fn(ev);
+    }
+}
+""",
+                "flash/display/InteractiveObject.hx": "package flash.display;\nclass InteractiveObject extends DisplayObject {}\n",
+                "flash/display/Sprite.hx": """package flash.display;
+class Sprite extends InteractiveObject {
+    public var graphics:Graphics = new Graphics();
+    public var buttonMode:Bool = false;
+    public var useHandCursor:Bool = false;
+    public var mouseChildren:Bool = true;
+    public var mouseEnabled:Bool = true;
+    public var children:Array<DisplayObject> = [];
+    public var numChildren(get, never):Int;
+    function get_numChildren():Int return children.length;
+    public function addChild(c:DisplayObject):DisplayObject {
+        if (c.parent != null) c.parent.removeChild(c);
+        c.parent = this;
+        c.stage = stage;
+        children.push(c);
+        return c;
+    }
+    public function removeChild(c:DisplayObject):DisplayObject {
+        children.remove(c);
+        c.parent = null;
+        c.stage = null;
+        return c;
+    }
+    public function removeChildAt(i:Int):DisplayObject {
+        return removeChild(children[i]);
+    }
+}
+""",
+                "flash/display/Stage.hx": """package flash.display;
+class Stage extends Sprite {
+    public var stageWidth:Int = 1280;
+    public var stageHeight:Int = 720;
+    public var focus:InteractiveObject = null;
+    public function new() { super(); stage = this; }
+}
+""",
+                "flash/text/TextFieldType.hx": "package flash.text;\nenum TextFieldType { DYNAMIC; INPUT; }\n",
+                "flash/text/TextFieldAutoSize.hx": "package flash.text;\nenum TextFieldAutoSize { NONE; LEFT; CENTER; RIGHT; }\n",
+                "flash/text/TextFormat.hx": """package flash.text;
+class TextFormat {
+    public function new(?_f:String, ?_s:Float, ?_c:Int, ?_b:Bool) {}
+}
+""",
+                "flash/text/TextField.hx": """package flash.text;
+class TextField extends flash.display.InteractiveObject {
+    public var type:TextFieldType = TextFieldType.DYNAMIC;
+    public var selectable:Bool = false;
+    public var mouseEnabled:Bool = true;
+    public var multiline:Bool = false;
+    public var wordWrap:Bool = false;
+    public var maxChars:Int = 0;
+    public var defaultTextFormat:TextFormat = null;
+    public var autoSize:TextFieldAutoSize = TextFieldAutoSize.NONE;
+    public var text:String = "";
+    public var embedFonts:Bool = false;
+}
+""",
+                "flash/utils/ByteArray.hx": """package flash.utils;
+class ByteArray {
+    public var bytes:Array<Int> = [];
+    public var position:Int = 0;
+    public var length(get, never):Int;
+    public function new() {}
+    function get_length():Int return bytes.length;
+    public function writeByte(v:Int):Void { bytes.push(v & 0xff); position = bytes.length; }
+    public function readUnsignedByte():Int return bytes[position++] & 0xff;
+}
+""",
+                "Entity.hx": """class Entity {
+    public static inline var LOCAL:UInt = 1;
+    public static inline var BOT:UInt = 2;
+}
+""",
+                "port/runtime/As3.hx": """package port.runtime;
+class As3 {
+    public static function toInt(v:Dynamic):Int return v == null ? 0 : Std.int(v);
+    public static function toUInt(v:Dynamic):UInt return cast toInt(v);
+    public static function toFloat(v:Dynamic):Float return v == null ? 0.0 : (v : Float);
+    public static function toBool(v:Dynamic):Bool return v == true || v == 1;
+    public static function coerceString(v:Dynamic):String return v == null ? "" : Std.string(v);
+    public static function index(a:Dynamic, i:Int):Dynamic return a[i];
+    public static function imapGet(m:Dynamic, k:Dynamic):Dynamic return m != null ? m.get(k) : null;
+}
+""",
+                "port/runtime/NcLog.hx": """package port.runtime;
+class NcLog {
+    public static var lines:Array<String> = [];
+    public static function say(s:String):Void lines.push(s);
+}
+""",
+                "port/runtime/NcSteam.hx": """package port.runtime;
+class NcSteam {
+    public static var isOpen:Bool = true;
+    public static var friendList:Array<{id:String, name:String, playing:Bool, online:Bool}> = [];
+    public static var sent:Array<{id:String, msg:String, ch:Int, reliable:Bool}> = [];
+    public static var inbox:Array<{from:String, data:haxe.io.Bytes}> = [];
+    public static var closedIds:Array<String> = [];
+    public static function open():Bool return isOpen;
+    public static function pump():Void {}
+    public static function status():String return "ok";
+    public static function link(_id:String):String return "state 0";
+    public static function me():{id:String, name:String} return {id: "999", name: "HostMe"};
+    public static function friends():Array<{id:String, name:String, playing:Bool, online:Bool}> return friendList;
+    public static function send(id:String, data:haxe.io.Bytes, ch:Int, reliable:Bool):Int {
+        sent.push({id: id, msg: data.toString(), ch: ch, reliable: reliable});
+        return 1;
+    }
+    public static function receive(ch:Int):{from:String, data:haxe.io.Bytes} {
+        if (ch == 0 && inbox.length > 0) return inbox.shift();
+        return null;
+    }
+    public static function request():String return null;
+    public static function accept(_id:String):Bool return true;
+    public static function close(id:String):Bool { closedIds.push(id); return true; }
+    public static function connection(_id:String):Int return 0;
+}
+""",
+                "port/runtime/services/Launch.hx": """package port.runtime.services;
+class Launch {
+    public static var dir:String = "";
+    public static function storageDirectory():String return dir;
+}
+""",
+                "bh/platform/Platform.hx": """package bh.platform;
+class Platform {
+    public static function log(_s:String):Void {}
+    public static function dataPath(name:String):String return haxe.io.Path.join([port.runtime.services.Launch.storageDirectory(), name]);
+}
+""",
+                "bh/platform/Layers.hx": """package bh.platform;
+class Layers {
+    public static function screens():Dynamic return null;
+    public static function put(layer:flash.display.DisplayObject, _h:Dynamic, s:flash.display.Stage, _b:Bool = false):Void {
+        if (s != null && layer.parent != s) s.addChild(layer);
+    }
+}
+""",
+                "bh/platform/UiKit.hx": """package bh.platform;
+import flash.display.Graphics;
+import flash.display.Sprite;
+import flash.text.TextField;
+class UiKit {
+    public static inline var TEAL:Int = 0x4FE3D0;
+    public static inline var WHITE:Int = 0xFFFFFF;
+    public static inline var GREY:Int = 0x7F8C99;
+    public static inline var LIGHT:Int = 0xC8D2DC;
+    public static inline var CYAN:Int = 0x3EF0CF;
+    public static inline var YELLOW:Int = 0xFFD21F;
+    public static inline var ORANGE:Int = 0xFF8C1A;
+    public static inline var INK:Int = 0x0B2552;
+    public static inline var CAPTION:Int = 0xA9C6F0;
+    public static inline var DIM:Int = 0x7F96BD;
+    public static inline var WELL:Int = 0x04163A;
+    public static inline var EDGE:Int = 0x7CB8FF;
+    public static inline var BOLD = "B";
+    public static inline var HEAVY = "H";
+    public static inline var MEDIUM = "M";
+    public static function text(p:Sprite, s:String, x:Float, y:Float, _sz:Float, _c:Int, _f:String, _w:Float = 0, _ctr:Bool = false):TextField {
+        var t = new TextField(); t.text = s; t.x = x; t.y = y; p.addChild(t); return t;
+    }
+    public static function fit(t:TextField, _w:Float):TextField return t;
+    public static function panel(_g:Graphics, _x:Float, _y:Float, _w:Float, _h:Float, _c:Float = 15, _s:Float = 4, _a:Float = 0.95):Void {}
+    public static function plate(_g:Graphics, _x:Float, _y:Float, _w:Float, _h:Float, _c:Int, _a:Float = 1, _cut:Float = 8, _s:Float = 3.5):Void {}
+    public static function chip(p:Sprite, s:String, x:Float, y:Float, _c:Int, _h:Float = 20):Float { text(p, s, x, y, 11, INK, HEAVY); return 40; }
+    public static function keyCap(p:Sprite, s:String, x:Float, y:Float, _h:Float = 19):Float { text(p, s, x, y, 11, INK, HEAVY); return 22; }
+    public static function button(p:Sprite, s:String, x:Float, y:Float, w:Float, h:Float, _f:Int = WHITE, _sz:Float = 16, onClick:Null<Void->Void> = null):Sprite {
+        var b = new Sprite(); b.x = x; b.y = y; text(b, s, 0, 0, _sz, INK, HEAVY);
+        if (onClick != null) b.addEventListener(flash.events.MouseEvent.CLICK, function(_:Dynamic) onClick());
+        p.addChild(b); return b;
+    }
+}
+""",
+                "bh/platform/Hook.hx": """package bh.platform;
+class Hook {
+    var fns:Array<Dynamic> = [];
+    public function new(_n:String) {}
+    public function add(fn:Dynamic):Void fns.push(fn);
+    public function fire1(a:Dynamic):Void for (f in fns) f(a);
+    public function fireUntilHandled1(a:Dynamic):Bool {
+        for (f in fns) if (f(a)) return true;
+        return false;
+    }
+}
+""",
+                "bh/platform/Hooks.hx": """package bh.platform;
+class Hooks {
+    public static final gameCreated = new Hook("gameCreated");
+    public static final keyDown = new Hook("keyDown");
+    public static final uiInput = new Hook("uiInput");
+    public static final dropdownBuilt = new Hook("dropdownBuilt");
+    public static final pauseMenuPausing = new Hook("pauseMenuPausing");
+    public static final trainingRowValue = new Hook("trainingRowValue");
+    public static final trainingRowState = new Hook("trainingRowState");
+}
+""",
+                "bh/platform/DummyDrift.hx": """package bh.platform;
+class DummyDrift {
+    public static var mode:Int = 0;
+    public static var shown:Array<String> = [];
+    public static function show(msg:String, _ms:Int = 1800):Void shown.push(msg);
+}
+""",
+                "bh/platform/GameReview.hx": "package bh.platform;\nclass GameReview { public static function isOpen():Bool return false; }\n",
+                "bh/platform/ProfileAnalyzer.hx": "package bh.platform;\nclass ProfileAnalyzer { public static function isOpen():Bool return false; }\n",
+                "bh/platform/net/P2PSession.hx": """package bh.platform.net;
+class P2PSession {
+    public static var ready:Bool = true;
+    public static var pipe:Dynamic = null;
+    public static var pathName:String = "Steam";
+    public static var ping:Int = 12;
+    public static var inputDelay:Int = 1;
+    public static var rollbackCount:Int = 0;
+    public static var deepestRollback:Int = 0;
+    public static var waitCount:Int = 0;
+    public static var desyncCount:Int = 0;
+    public static var peerLost:Bool = false;
+    public static var onCommand:Dynamic = null;
+    public static var onSimCommand:Dynamic = null;
+    public static var onBeforeRollback:Dynamic = null;
+    public static var onDesync:Dynamic = null;
+    public static function isActive():Bool return false;
+    public static function register():Void {}
+    public static function start(_r:Int, _s:Int):Void {}
+    public static function stop():Void {}
+    public static function hasPendingPause():Bool return false;
+    public static function scheduleCommand(_c:Dynamic, _id:Int, _a1:Int, _a2:Int, _ef:Int):Void {}
+    public static function pipeReceived(_b:flash.utils.ByteArray):Void {}
+}
+""",
+                "bh/platform/net/PeerTraining.hx": """package bh.platform.net;
+class PeerTraining {
+    public static var launchedLevel:Int = -1;
+    public static var blockedReason:Null<String> = null;
+    public static function myId():Int return 1;
+    public static function inMatch():Bool return false;
+    public static function notReady():Null<String> return blockedReason;
+    public static function levelId():Int return 101;
+    public static function currentMap():String return "Small Brawlhaven";
+    public static function maps():Array<{id:Int, name:String}> {
+        return [{id: 101, name: "Small Brawlhaven"}, {id: 102, name: "Demon Island"}, {id: 103, name: "Mammoth Fortress"}];
+    }
+    public static function localRecords(_c:Dynamic, ?name:String):Array<Dynamic> return [[2, 3, 0, 0, 0, 0, name, 1], [3, 3, 0, 0, 0, 0, "Dummy", 2]];
+    public static function currentRecords():Array<Dynamic> return localRecords(null, "Host");
+    public static function apply(_c:Dynamic, _r:Array<Dynamic>, _s:Int = 0, _td:Bool = true):Void {}
+    public static function launch(_c:Dynamic, _r:Int, _seed:Int, lvl:Int, _s:Int = 0, _td:Bool = true):Bool {
+        launchedLevel = lvl;
+        return true;
+    }
+    public static function leaveMatch():Void {}
+    public static function stopIfIdle():Void {}
+    public static function offlineId(_id:Int):Void {}
+    public static function describe():String return "ok";
+}
+""",
+                "bh/platform/net/TrainingSync.hx": """package bh.platform.net;
+class TrainingSync {
+    public static inline var CMD_PAUSE:Int = 1;
+    public static var usable:Bool = false;
+    public static var paused:Bool = false;
+    public static var pauseCalls:Array<String> = [];
+    public static function init():Void {}
+    public static function reset():Void {}
+    public static function displayTeamDamage():Bool return bh.platform.OnlineTraining.teamDamage;
+    public static function setTeamDamage(on:Bool):Void bh.platform.OnlineTraining.teamDamage = on;
+    public static function pauseKey(_c:Dynamic, keyName:String, _held:Int):Bool {
+        pauseCalls.push(keyName);
+        return true;
+    }
+}
+""",
+                "Friend.hx": """class Friend {
+    public var mCharName:String = "";
+    public var mSteamIDString:String = "";
+    public function new() {}
+}
+""",
+                "UIDropdownMenu.hx": """class UIDropdownMenu {
+    public var mOptionNames:Array<String> = [];
+    public var mbActive:Bool = true;
+    public var mbRedraw:Bool = true;
+    public var callbacks:Array<Bool->Void> = [];
+    public function new() {}
+    public function LoadOption(n:String, _s:String, cb:Bool->Void, _a:Bool, _b:Bool, _c:Bool):Void {
+        mOptionNames.push(n);
+        callbacks.push(cb);
+    }
+    public function UpdateOptions():Void {}
+    public function UpdateFrame():Void {}
+}
+""",
+                "HubScreenFriends.hx": """class HubScreenFriends {
+    public var mDropdownMenu:UIDropdownMenu = new UIDropdownMenu();
+    public var mSelectedFriend:Friend = new Friend();
+    public function new() {}
+}
+""",
+                "ScreenManager.hx": """class ScreenManager {
+    public static var owner:Dynamic = null;
+    public static var screenMainMenu:Dynamic = {isActive: true, HasFocus: function() return true};
+    public static var screenSocialHub:Dynamic = {isActive: false};
+    public static var screenPause:Dynamic = null;
+    public static var screenTrainingMenu:Dynamic = null;
+}
+""",
+                "TestOnlineTrainingUxMain.hx": """
+import bh.platform.Hooks;
+import bh.platform.ModSettings;
+import bh.platform.OnlineTrainingPanel;
+import port.runtime.NcSteam;
+import port.runtime.NcTrainLink;
+
+class TestOnlineTrainingUxMain {
+    static function assert(cond:Bool, msg:String):Void {
+        if (!cond) throw "ASSERT FAILED: " + msg;
+    }
+
+    static function main():Void {
+        port.runtime.services.Launch.dir = """ + json.dumps(str(d)) + """;
+        var nowMs = 10000.0;
+        NcTrainLink.clockMs = function() return nowMs;
+
+        var stage = new flash.display.Stage();
+        Hooks.gameCreated.fire1({stage: stage});
+        OnlineTrainingPanel.init();
+
+        // Populate 8 Steam friends (non-Dopamine playing, online, and DopamineBH peers)
+        NcSteam.friendList = [
+            {id: "101", name: "ZedOnline", playing: false, online: true},
+            {id: "102", name: "AlphaVanilla", playing: true, online: true},
+            {id: "103", name: "BetaDopamine", playing: true, online: true},
+            {id: "104", name: "CharlieOld", playing: true, online: true},
+            {id: "105", name: "DeltaVanilla", playing: true, online: true},
+            {id: "106", name: "EchoOnline", playing: false, online: true},
+            {id: "107", name: "FoxtrotOnline", playing: false, online: true},
+            {id: "108", name: "GolfDopamine", playing: true, online: true}
+        ];
+
+        // 1. Open panel -> sends unreliable presence ping to playing friends
+        OnlineTrainingPanel.open();
+        NcTrainLink.tick();
+        var pingTargets = [for (s in NcSteam.sent) if (s.msg.indexOf('"ping"') >= 0 && !s.reliable) s.id];
+        assert(pingTargets.indexOf("103") >= 0 && pingTargets.indexOf("102") >= 0, "playing friends are pinged unreliably");
+        assert(pingTargets.indexOf("101") < 0, "non-Brawlhalla online friends are not pinged");
+
+        // 2. Receive pong from 103 & 108, and old protocol pong from 104
+        NcSteam.inbox.push({from: "103", data: haxe.io.Bytes.ofString('{"t":"pong","v":3}')});
+        NcSteam.inbox.push({from: "108", data: haxe.io.Bytes.ofString('{"t":"pong","v":3}')});
+        NcSteam.inbox.push({from: "104", data: haxe.io.Bytes.ofString('{"t":"pong","v":2}')});
+        NcTrainLink.tick();
+
+        var friends = NcTrainLink.listFriends();
+        assert(friends[0].id == "103" && friends[0].dopamine, "DopamineBH friends sorted alphabetically first");
+        assert(friends[1].id == "108" && friends[1].dopamine, "Second DopamineBH friend sorted second");
+        assert(friends[2].id == "102" && friends[2].playing && !friends[2].dopamine, "Vanilla Brawlhalla friends come next");
+        var oldPeer = friends.filter(f -> f.id == "104")[0];
+        assert(oldPeer.mismatch && !oldPeer.dopamine, "Old protocol version marked as mismatch");
+
+        // 3. Inviting non-DopamineBH friend times out in < 5s (at > 4000ms) with clear message
+        NcTrainLink.invite("102", "AlphaVanilla");
+        assert(NcTrainLink.state == "inviting", "entered inviting state");
+        nowMs += 4100.0;
+        NcTrainLink.tick();
+        assert(NcTrainLink.state == "idle", "timed out non-DopamineBH invite in < 5s");
+        assert(NcTrainLink.note.indexOf("not running DopamineBH") >= 0, "clear non-DopamineBH error message");
+
+        // 4. Inviting confirmed DopamineBH friend keeps waiting past 4.1s (up to 30s) & carries pre-selected map
+        NcTrainLink.cycleMap(1); // Demon Island (102)
+        assert(NcTrainLink.chosenLevelId() == 102, "pre-invite map cycled to 102");
+        NcSteam.sent = [];
+        NcTrainLink.invite("103", "BetaDopamine");
+        var invMsg = NcSteam.sent.filter(s -> s.msg.indexOf('"invite"') >= 0)[0].msg;
+        assert(invMsg.indexOf('"level":102') >= 0 && invMsg.indexOf("Demon Island") >= 0, "invite payload carries pre-selected map");
+        nowMs += 10000.0;
+        NcTrainLink.tick();
+        assert(NcTrainLink.state == "inviting", "acked/DopamineBH peer does not premature-timeout at 4s");
+        NcTrainLink.cancel();
+
+        // 5. Incoming invite countdown + persistent notification when panel is closed
+        OnlineTrainingPanel.close();
+        NcSteam.inbox.push({from: "108", data: haxe.io.Bytes.ofString('{"t":"invite","name":"GolfDopamine","level":103,"levelName":"Mammoth Fortress","v":3}')});
+        NcTrainLink.tick();
+        var invs = NcTrainLink.listInvites();
+        assert(invs.length == 1 && invs[0].level == 103, "incoming invite stored with map");
+        assert(NcTrainLink.inviteRemainingSec(invs[0]) == 30, "initial countdown is 30s");
+        nowMs += 10000.0;
+        NcTrainLink.tick();
+        assert(NcTrainLink.inviteRemainingSec(NcTrainLink.listInvites()[0]) == 20, "countdown decrements to 20s");
+        nowMs += 21000.0;
+        NcTrainLink.tick();
+        assert(NcTrainLink.listInvites().length == 0, "invite expires after 30s");
+
+        // 6. Controller routing: Y on Main Menu opens panel, Back closes panel, swallows uiInput while open
+        assert(Hooks.uiInput.fireUntilHandled1(21), "Y on Main Menu opens OnlineTrainingPanel");
+        assert(NcTrainLink.panelOpen, "panel marked open");
+        assert(Hooks.uiInput.fireUntilHandled1(4), "D-Pad Up swallowed while panel open");
+        // Search filter + scrolling with 8 friends (MAX_VISIBLE_FRIENDS = 5)
+        OnlineTrainingPanel.open("Online");
+        var filtered = @:privateAccess OnlineTrainingPanel.filteredFriends();
+        assert(filtered.length == 3, "search 'Online' filters 8 friends down to 3");
+        OnlineTrainingPanel.open("");
+        assert(@:privateAccess OnlineTrainingPanel.filteredFriends().length == 8, "clearing search restores all 8 friends");
+        Hooks.uiInput.fireUntilHandled1(25); // RB scrolls down
+        assert(@:privateAccess OnlineTrainingPanel.friendScroll > 0, "RB scrolls friend list down");
+        assert(Hooks.uiInput.fireUntilHandled1(18), "Back closes panel");
+        assert(!NcTrainLink.panelOpen, "panel closed via controller Back");
+
+        // 7. Social Hub Friends dropdown injects 2v2 Online Training option
+        var hubFriends = new HubScreenFriends();
+        hubFriends.mSelectedFriend.mCharName = "BetaDopamine";
+        Hooks.dropdownBuilt.fire1(hubFriends);
+        assert(hubFriends.mDropdownMenu.mOptionNames.indexOf("2v2 Online Training") >= 0, "Social Hub dropdown includes 2v2 Online Training");
+
+        // 8. Rebindable keys persisted in ModSettings & routed during active TrainingSync
+        assert(OnlineTrainingPanel.setBoundKey("pause", 80), "rebound pause to P (80)");
+        assert(OnlineTrainingPanel.keyLabel(80) == "P", "keyLabel formats P");
+        bh.platform.net.TrainingSync.usable = true;
+        assert(Hooks.keyDown.fireUntilHandled1({keyCode: 80, ctrlKey: false, altKey: false}), "custom pause key triggers TrainingSync");
+        assert(bh.platform.net.TrainingSync.pauseCalls.length == 1 && bh.platform.net.TrainingSync.pauseCalls[0] == "F7", "custom pause routes to CMD_PAUSE");
+        OnlineTrainingPanel.resetDefaultKeys();
+        assert(OnlineTrainingPanel.getBoundKey("pause") == 118, "resetDefaultKeys restores F7");
+    }
+}
+""",
+            }
+            for rel, code in stubs.items():
+                p = d / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(code, encoding="utf-8")
+            res = subprocess.run(
+                [
+                    str(haxe_bin),
+                    "-cp", str(ROOT / "engine" / "official" / "runtime"),
+                    "-cp", str(d),
+                    "--macro", "allowPackage('flash')",
+                    "--main", "TestOnlineTrainingUxMain",
+                    "--interp",
+                ],
+                capture_output=True,
+                text=True,
+                env={**os.environ, "HAXE_STD_PATH": str(haxe_bin.parent / "std")},
+            )
+            self.assertEqual(res.returncode, 0, f"Online training UX Haxe test failed:\n{res.stdout}\n{res.stderr}")
+
 
 class TestCrossoverToggle(unittest.TestCase):
     def test_crossover_toggle_hooks_and_ffdec_free(self) -> None:
@@ -3333,12 +3843,20 @@ class TestCrossoverToggle(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             d = Path(td)
             stubs = {
+                "Entity.hx": """class Entity {
+    public static inline var LOCAL:UInt = 1;
+    public static inline var BOT:UInt = 2;
+}
+""",
                 "port/runtime/As3.hx": """package port.runtime;
 class As3 {
     public static function toInt(v:Dynamic):Int return v == null ? 0 : Std.int(v);
     public static function toUInt(v:Dynamic):UInt return cast toInt(v);
+    public static function toFloat(v:Dynamic):Float return v == null ? 0.0 : (v : Float);
     public static function toBool(v:Dynamic):Bool return v == true || v == 1;
+    public static function coerceString(v:Dynamic):String return v == null ? "" : Std.string(v);
     public static function index(a:Dynamic, i:Int):Dynamic return a[i];
+    public static function imapGet(m:Dynamic, k:Dynamic):Dynamic return m != null ? m.get(k) : null;
 }
 """,
                 "bh/platform/ModSettings.hx": """package bh.platform;
