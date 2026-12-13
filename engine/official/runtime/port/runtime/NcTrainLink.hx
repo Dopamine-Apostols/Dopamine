@@ -8,22 +8,31 @@ import bh.platform.net.P2PSession;
 import bh.platform.net.PeerTraining;
 import bh.platform.net.TrainingSync;
 
-typedef TrainInvite = {id:String, name:String, at:Float};
+typedef TrainInvite = {id:String, name:String, at:Float, level:Int, levelName:String};
+typedef FriendInfo = {id:String, name:String, playing:Bool, online:Bool, dopamine:Bool, mismatch:Bool};
 
 class NcTrainLink {
     static inline var CONTROL:Int = 0;
     static inline var GAME:Int = 1;
     static inline var PROTOCOL:Int = 3;
-    static inline var INVITE_MS:Float = 30000.0;
+    public static inline var INVITE_MS:Float = 30000.0;
+    static inline var REACH_MS:Float = 4000.0;
+    static inline var PING_INTERVAL_MS:Float = 4000.0;
+    static inline var PEER_TTL_MS:Float = 15000.0;
     static inline var START_GRACE_MS:Float = 5000.0;
     static inline var JOIN_MS:Float = 15000.0;
     static inline var CLOSE_MS:Float = 2000.0;
+    static inline var PROBE_CLOSE_MS:Float = 4500.0;
     static inline var PUMP_MS:Float = 100.0;
     static inline var ACCEPT_MS:Float = 1000.0;
     static inline var STEAM_OK:Int = 1;
     static inline var LINK_CONNECTED:Int = 3;
     static inline var LINK_CLOSED_BY_PEER:Int = 4;
     static inline var LINK_PROBLEM:Int = 5;
+
+    public static var clockMs:Null<Void->Float> = null;
+    public static var panelOpen:Bool = false;
+    public static var selectedLevelId:Int = -1;
 
     static var opened:Bool = false;
     static var udp:sys.net.UdpSocket = null;
@@ -39,6 +48,7 @@ class NcTrainLink {
 
     static var localSlot:Int = 0;
     static var invitedAt:Float = 0.0;
+    static var inviteAcked:Bool = false;
     static var startedAt:Float = 0.0;
     static var joinedAt:Float = 0.0;
     static var menuPaused:Bool = false;
@@ -48,16 +58,19 @@ class NcTrainLink {
     static var friendsAt:Float = -1e9;
     static var pumpedAt:Float = -1e9;
     static var acceptedAt:Float = -1e9;
+    static var pingedAt:Float = -1e9;
     static var linkState:Int = -1;
     static var linkUp:Bool = false;
     static var heard:Map<String, Bool> = new Map();
     static var incoming:Map<String, Int> = new Map();
+    static var peerSeen:Map<String, Float> = new Map();
+    static var peerMismatch:Map<String, Int> = new Map();
     static var pending:Dynamic = null;
     static var leftAt:Float = 0.0;
     static var outAt:Float = -1.0;
 
     static function now():Float {
-        return haxe.Timer.stamp() * 1000.0;
+        return clockMs != null ? clockMs() : haxe.Timer.stamp() * 1000.0;
     }
 
     static function open():Void {
@@ -87,7 +100,7 @@ class NcTrainLink {
         }
     }
 
-    static function sendRaw(channel:Int, data:haxe.io.Bytes):Int {
+    static function sendRaw(channel:Int, data:haxe.io.Bytes, reliable:Bool = true):Int {
         if (partner == null) return -1;
         if (udp != null) {
             var out = haxe.io.Bytes.alloc(data.length + 1);
@@ -96,15 +109,15 @@ class NcTrainLink {
             try udp.sendTo(out, 0, out.length, udpPeer) catch (_:Dynamic) {}
             return STEAM_OK;
         }
-        return NcSteam.send(partner, data, channel, channel == CONTROL);
+        return NcSteam.send(partner, data, channel, channel == CONTROL && reliable);
     }
 
-    static function control(message:Dynamic, ?to:String):Int {
+    static function control(message:Dynamic, ?to:String, reliable:Bool = true):Int {
         var keep = partner;
         if (to != null) partner = to;
         message.v = PROTOCOL;
-        var result = sendRaw(CONTROL, haxe.io.Bytes.ofString(haxe.Json.stringify(message)));
-        if (result != STEAM_OK) NcLog.say("online training: sending " + message.t + " failed, Steam result " + result);
+        var result = sendRaw(CONTROL, haxe.io.Bytes.ofString(haxe.Json.stringify(message)), reliable);
+        if (result != STEAM_OK && reliable) NcLog.say("online training: sending " + message.t + " failed, Steam result " + result);
         partner = keep;
         return result;
     }
@@ -121,22 +134,39 @@ class NcTrainLink {
         }
         var m:Dynamic = try haxe.Json.parse(data.toString()) catch (_:Dynamic) null;
         if (m == null) return;
+        var kind = Std.string(m.t);
         if (m.v != PROTOCOL) {
-            say("Version mismatch with " + friendName(from) + " (protocol " + m.v + " vs " + PROTOCOL + ") - update both clients");
-            if (m.t == "invite") control({t: "decline", why: "different DopamineBH versions"}, from);
+            peerMismatch.set(from, Std.int(m.v));
+            peerSeen.remove(from);
+            if (kind != "ping" && kind != "pong") {
+                say("Version mismatch with " + friendName(from) + " (protocol " + m.v + " vs " + PROTOCOL + ") - update both clients");
+            }
+            if (kind == "invite") control({t: "decline", why: "different DopamineBH versions"}, from);
             if (from == partner && (state == "inviting" || state == "accepting")) reset();
             return;
         }
-        switch (Std.string(m.t)) {
+        peerSeen.set(from, now());
+        peerMismatch.remove(from);
+        if (state == "inviting" && from == partner) inviteAcked = true;
+        switch (kind) {
+            case "ping":
+                if (udp == null) NcSteam.accept(from);
+                control({t: "pong"}, from, false);
+            case "pong", "invite_ack":
+                // Presence & reachability recorded above
             case "invite":
                 if (state != "idle") {
                     control({t: "decline", why: "busy"}, from);
                     closeSoon(from);
                     return;
                 }
+                control({t: "invite_ack"}, from, false);
+                var lvl = m.level != null ? Std.int(m.level) : 0;
+                var lvlName = m.levelName != null ? Std.string(m.levelName) : "";
                 invites = invites.filter(i -> i.id != from);
-                invites.push({id: from, name: Std.string(m.name), at: now()});
-                say(Std.string(m.name) + " invites you to 2v2 Online Training (press F8)");
+                invites.push({id: from, name: Std.string(m.name), at: now(), level: lvl, levelName: lvlName});
+                note = Std.string(m.name) + " invites you to 2v2 Online Training";
+                NcLog.say("online training: " + note);
                 if (autoMenuReady()) accept(from);
             case "cancel":
                 invites = invites.filter(i -> i.id != from);
@@ -264,9 +294,31 @@ class NcTrainLink {
         NcLog.say("online training: Steam link to " + partnerName + ": " + linkName(current)
             + (broken ? " [" + NcSteam.link(partner) + "]; " + NcSteam.status() : ""));
         if (broken && state == "inviting") {
-            say("Couldn't reach " + partnerName + ": they need DopamineBH open");
+            say(partnerName + " is not running DopamineBH (or closed connection)");
             reset();
         }
+    }
+
+    public static function probeFriends(force:Bool = false):Void {
+        if (udp != null) {
+            peerSeen.set("udp", now());
+            return;
+        }
+        if (!NcSteam.open()) return;
+        var at = now();
+        var minGap = force ? 1000.0 : PING_INTERVAL_MS;
+        if (at - pingedAt < minGap) return;
+        pingedAt = at;
+        for (f in friends(true)) {
+            if (f.id == partner) continue;
+            control({t: "ping"}, f.id, false);
+            if (!isPeerDopamine(f.id)) closeSoon(f.id, PROBE_CLOSE_MS);
+        }
+    }
+
+    static function isPeerDopamine(id:String):Bool {
+        var seen = peerSeen.get(id);
+        return seen != null && (now() - seen) <= PEER_TTL_MS;
     }
 
     public static function tick():Void {
@@ -285,12 +337,20 @@ class NcTrainLink {
         open();
         if (state == "idle") PeerTraining.stopIfIdle();
         try poll() catch (e:Dynamic) NcLog.say("online training: " + e);
-        if (state == "inviting" && now() - invitedAt > INVITE_MS) {
-            say(udp != null || linkUp ? partnerName + " didn't answer"
-                : "Couldn't reach " + partnerName + ": they need DopamineBH open on the same version");
-            control({t: "cancel"});
-            reset();
-            autoDone = false;
+        if (state == "inviting") {
+            var elapsed = now() - invitedAt;
+            var reachLimit = (udp != null && auto) ? INVITE_MS : REACH_MS;
+            if (!inviteAcked && !linkUp && elapsed > reachLimit) {
+                say(partnerName + " is not running DopamineBH (or is on a different version)");
+                control({t: "cancel"});
+                reset();
+                autoDone = false;
+            } else if (elapsed > INVITE_MS) {
+                say(partnerName + " didn't answer");
+                control({t: "cancel"});
+                reset();
+                autoDone = false;
+            }
         }
         if (state == "accepting" && now() - joinedAt > JOIN_MS) {
             say(partnerName + " didn't start the training: invite may have expired");
@@ -298,6 +358,7 @@ class NcTrainLink {
         }
         var live = invites.filter(i -> now() - i.at < INVITE_MS);
         if (live.length != invites.length) invites = live;
+        if (panelOpen) probeFriends(false);
         closeDue();
         watchPauseMenu();
         if (state == "leaving") leaving();
@@ -344,15 +405,66 @@ class NcTrainLink {
         return playingOnly ? friendCache.filter(f -> f.playing) : friendCache;
     }
 
-    public static function listFriends():Array<{id:String, name:String, playing:Bool, online:Bool}> {
-        var out:Array<{id:String, name:String, playing:Bool, online:Bool}> = [];
-        for (f in friends(false)) if (f.playing || f.online) out.push(f);
-        if (udp != null) out.push({id: "udp", name: "Local test (UDP)", playing: true, online: true});
+    public static function listFriends():Array<FriendInfo> {
+        var out:Array<FriendInfo> = [];
+        for (f in friends(false)) {
+            if (!f.playing && !f.online) continue;
+            var dop = isPeerDopamine(f.id);
+            var mis = !dop && peerMismatch.exists(f.id);
+            out.push({id: f.id, name: f.name, playing: f.playing, online: f.online, dopamine: dop, mismatch: mis});
+        }
+        if (udp != null) {
+            out.push({id: "udp", name: "Local test (UDP)", playing: true, online: true, dopamine: isPeerDopamine("udp"), mismatch: false});
+        }
+        out.sort(function(a:FriendInfo, b:FriendInfo):Int {
+            if (a.dopamine != b.dopamine) return a.dopamine ? -1 : 1;
+            if (a.playing != b.playing) return a.playing ? -1 : 1;
+            var an = a.name.toLowerCase();
+            var bn = b.name.toLowerCase();
+            return an < bn ? -1 : (an > bn ? 1 : 0);
+        });
         return out;
     }
 
     public static function listInvites():Array<TrainInvite> {
         return invites.copy();
+    }
+
+    public static function inviteRemainingSec(inv:TrainInvite):Int {
+        var rem = INVITE_MS - (now() - inv.at);
+        return rem > 0 ? Std.int(Math.ceil(rem / 1000.0)) : 0;
+    }
+
+    public static function chosenLevelId():Int {
+        return selectedLevelId > 0 ? selectedLevelId : PeerTraining.levelId();
+    }
+
+    public static function chosenMapName():String {
+        var id = chosenLevelId();
+        for (m in PeerTraining.maps()) {
+            if (m.id == id) return m.name;
+        }
+        return PeerTraining.currentMap();
+    }
+
+    public static function cycleMap(delta:Int):Void {
+        var all = PeerTraining.maps();
+        if (all.length == 0) return;
+        var curId = chosenLevelId();
+        var curIdx = 0;
+        for (i in 0...all.length) {
+            if (all[i].id == curId) {
+                curIdx = i;
+                break;
+            }
+        }
+        var next = (curIdx + delta % all.length + all.length) % all.length;
+        selectedLevelId = all[next].id;
+    }
+
+    public static function selectMap(levelId:Int):Void {
+        selectedLevelId = levelId;
+        if (state == "running") pickMap(levelId);
     }
 
     static function myName():String {
@@ -371,7 +483,8 @@ class NcTrainLink {
         partnerName = name;
         state = "inviting";
         invitedAt = now();
-        var sent = control({t: "invite", name: myName()});
+        inviteAcked = isPeerDopamine(id);
+        var sent = control({t: "invite", name: myName(), level: chosenLevelId(), levelName: chosenMapName()});
         if (sent != STEAM_OK) {
             say("Couldn't send invite to " + name + " (Steam result " + sent + ")");
             reset();
@@ -429,7 +542,7 @@ class NcTrainLink {
         var records:Array<Dynamic> = [mine[0], guest[0]].concat(bots.length > 0 ? [bots[0]] : []);
         var room = 1 + Std.random(0x3FFFFFFF);
         var seed = Std.random(0x3FFFFFFF);
-        var level = PeerTraining.levelId();
+        var level = chosenLevelId();
         var td = OnlineTraining.teamDamage;
         localSlot = 0;
         control({t: "start", records: records, room: room, seed: seed, level: level, teamDamage: td});
@@ -505,6 +618,7 @@ class NcTrainLink {
         OnlineTraining.partnerName = "";
         linkState = -1;
         linkUp = false;
+        inviteAcked = false;
         heard = new Map();
         incoming = new Map();
         menuPaused = false;
@@ -534,15 +648,15 @@ class NcTrainLink {
         NcLog.say("online training: menu closed, resuming both peers");
     }
 
-    static function closeSoon(id:String):Void {
-        if (udp == null) closing.set(id, now() + CLOSE_MS);
+    static function closeSoon(id:String, delayMs:Float = CLOSE_MS):Void {
+        if (udp == null) closing.set(id, now() + delayMs);
     }
 
     static function closeDue():Void {
         var due = [for (id => at in closing) if (now() >= at) id];
         for (id in due) {
             closing.remove(id);
-            if (id != partner) NcSteam.close(id);
+            if (id != partner && !isPeerDopamine(id)) NcSteam.close(id);
         }
     }
 
@@ -554,6 +668,7 @@ class NcTrainLink {
 
     public static function pickMap(level:Int):Void {
         if (state != "running") return;
+        selectedLevelId = level;
         var records:Array<Dynamic> = PeerTraining.currentRecords();
         var room = 1 + Std.random(0x3FFFFFFF);
         var seed = Std.random(0x3FFFFFFF);
@@ -564,7 +679,15 @@ class NcTrainLink {
     }
 
     public static function signature():String {
-        return state + "|" + partnerName + "|" + invites.length + "|" + friends(true).length + "|" + note
+        var invSig = [for (i in invites) i.id + ":" + inviteRemainingSec(i)].join(",");
+        var dopCount = 0;
+        var misCount = 0;
+        for (f in friends(true)) {
+            if (isPeerDopamine(f.id)) dopCount++;
+            else if (peerMismatch.exists(f.id)) misCount++;
+        }
+        return state + "|" + partnerName + "|" + invSig + "|" + friends(true).length
+            + "|" + dopCount + "|" + misCount + "|" + chosenLevelId() + "|" + note
             + "|" + PeerTraining.currentMap() + "|" + (TrainingSync.displayTeamDamage() ? "1" : "0")
             + "|" + P2PSession.ping + "|" + P2PSession.rollbackCount + "|" + P2PSession.desyncCount;
     }

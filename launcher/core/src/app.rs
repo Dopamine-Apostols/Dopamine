@@ -784,26 +784,30 @@ impl<P: PlatformLauncher> StudioApp<P> {
             });
 
             ui.add_space(14.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if primary_button(
                     ui,
                     "Play DopamineBH",
                     accent,
-                    Vec2::new(186.0, 42.0),
+                    Vec2::new(172.0, 42.0),
                     !busy && built,
                 )
                 .clicked()
                 {
-                    let mut args = vec!["run".to_string()];
-                    match self.cfg.effective_online_mode() {
-                        "offline" => args.push("--offline".to_string()),
-                        "p2p" => {
-                            args.push("--mode".to_string());
-                            args.push("p2p".to_string());
-                        }
-                        _ => {}
-                    }
+                    let args = build_run_args(self.cfg.effective_online_mode(), false);
                     self.run_action("Launch", args);
+                }
+
+                if secondary_button(
+                    ui,
+                    "2v2 Online Training",
+                    Vec2::new(166.0, 42.0),
+                    !busy && built,
+                )
+                .clicked()
+                {
+                    let args = build_run_args(self.cfg.effective_online_mode(), true);
+                    self.run_action("2v2 Online Training", args);
                 }
 
                 if secondary_button(
@@ -831,7 +835,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
                 } else {
                     "Build Native Client"
                 };
-                if secondary_button(ui, build_lbl, Vec2::new(176.0, 42.0), !busy).clicked() {
+                if secondary_button(ui, build_lbl, Vec2::new(170.0, 42.0), !busy).clicked() {
                     self.run_action("Native Build", vec!["build".to_string()]);
                 }
             });
@@ -1804,6 +1808,28 @@ fn render_console_box(ui: &mut egui::Ui, logs: &VecDeque<String>, accent: Color3
         });
 }
 
+fn build_run_args(online_mode: &str, open_online_training: bool) -> Vec<String> {
+    let mut args = vec!["run".to_string()];
+    if open_online_training {
+        // Offline mode disables Steam P2P, so promote to P2P Only (BMG servers remain blocked).
+        if online_mode == "offline" || online_mode == "p2p" {
+            args.push("--mode".to_string());
+            args.push("p2p".to_string());
+        }
+        args.push("--online-training".to_string());
+        return args;
+    }
+    match online_mode {
+        "offline" => args.push("--offline".to_string()),
+        "p2p" => {
+            args.push("--mode".to_string());
+            args.push("p2p".to_string());
+        }
+        _ => {}
+    }
+    args
+}
+
 pub fn run_launcher<P: PlatformLauncher + 'static>(platform: P) -> eframe::Result<()> {
     let title = platform.window_title();
     let accent = platform.accent_color();
@@ -1862,6 +1888,25 @@ mod tests {
         fn mod_archive_picker(&self) -> fn() -> Result<Option<PathBuf>, String> {
             || Ok(None)
         }
+    }
+
+    #[test]
+    fn build_run_args_handles_online_training_and_modes() {
+        assert_eq!(build_run_args("official", false), vec!["run"]);
+        assert_eq!(build_run_args("offline", false), vec!["run", "--offline"]);
+        assert_eq!(build_run_args("p2p", false), vec!["run", "--mode", "p2p"]);
+        assert_eq!(
+            build_run_args("official", true),
+            vec!["run", "--online-training"]
+        );
+        assert_eq!(
+            build_run_args("offline", true),
+            vec!["run", "--mode", "p2p", "--online-training"]
+        );
+        assert_eq!(
+            build_run_args("p2p", true),
+            vec!["run", "--mode", "p2p", "--online-training"]
+        );
     }
 
     #[test]
