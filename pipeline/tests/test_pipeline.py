@@ -2170,8 +2170,10 @@ class Hooks {
 }
 """,
                 "Entity.hx": """class Entity {
-    public static inline var LOCAL:UInt = 1;
-    public static inline var BOT:UInt = 2;
+    public static inline var PLAYER:UInt = 1;
+    public static inline var LOCAL:UInt = 8;
+    public static inline var BOT:UInt = 32;
+    public static inline var DUMMY:UInt = 128;
 }
 """,
                 "HeroType.hx": """class HeroType {
@@ -2224,7 +2226,8 @@ typedef SnapState = {
 
 class SimEntity {
     public var var_7882:UInt;
-    public var mAvatar:Dynamic;
+    public var mEliminationTimestamp:UInt;
+    public var mAvatar:UInt = 0;
     public var mEntFlags:UInt;
     public var var_13101:Dynamic; // HeroType
     public var mRuneIndex:UInt = 0;
@@ -2251,8 +2254,9 @@ class SimEntity {
 
     public function new(entId:UInt, isBot:Bool, hero:Dynamic, startX:Float) {
         mEntFlags = entId;
-        var_7882 = isBot ? Entity.BOT : Entity.LOCAL;
-        mAvatar = isBot ? {} : null;
+        var_7882 = entId;
+        mEliminationTimestamp = isBot ? (Entity.PLAYER | Entity.BOT | Entity.LOCAL) : (Entity.PLAYER | Entity.LOCAL);
+        mAvatar = 0;
         posX = startX;
         mGfx = {mSeq: {mEnvironmentalRunScale: 1.0}};
         mCombatBroadcast = {
@@ -2634,6 +2638,8 @@ class TestOnlineTrainingMain {
         ScreenManager.screenTrainingMenu = hostMenu;
         OnlineTraining.active = true;
         OnlineTraining.localSlot = 0;
+        assertEq(OnlineTraining.findHumans(hostCore).length, 2, "both humans detected despite UInt mAvatar=0");
+        assertEq(OnlineTraining.findDummy(hostCore), hostCore.mEntities[2], "dummy detected via mEliminationTimestamp");
         TrainingSync.reset();
         TrainingSync.init();
         P2PSession.pipe = {
@@ -2796,6 +2802,8 @@ class TestOnlineTrainingMain {
         ScreenManager.screenTrainingMenu = hMenu2;
         OnlineTraining.active = true;
         OnlineTraining.localSlot = 0;
+        assertEq(OnlineTraining.findHumans(hostCore).length, 2, "both humans detected despite UInt mAvatar=0");
+        assertEq(OnlineTraining.findDummy(hostCore), hostCore.mEntities[2], "dummy detected via mEliminationTimestamp");
         TrainingSync.reset();
         TrainingSync.init();
         P2PSession.pipe = {
@@ -2917,6 +2925,8 @@ class TestOnlineTrainingMain {
         ScreenManager.screenTrainingMenu = hMenu4;
         OnlineTraining.active = true;
         OnlineTraining.localSlot = 0;
+        assertEq(OnlineTraining.findHumans(hostCore).length, 2, "both humans detected despite UInt mAvatar=0");
+        assertEq(OnlineTraining.findDummy(hostCore), hostCore.mEntities[2], "dummy detected via mEliminationTimestamp");
         TrainingSync.reset();
         TrainingSync.init();
         P2PSession.pipe = {
@@ -3129,6 +3139,8 @@ class TestOnlineTrainingMain {
         ScreenManager.owner = hitchCore;
         OnlineTraining.active = true;
         OnlineTraining.localSlot = 0;
+        assertEq(OnlineTraining.findHumans(hostCore).length, 2, "both humans detected despite UInt mAvatar=0");
+        assertEq(OnlineTraining.findDummy(hostCore), hostCore.mEntities[2], "dummy detected via mEliminationTimestamp");
         TrainingSync.reset();
         TrainingSync.init();
         var hitchFramesSent = new IntMap<Bool>();
@@ -3426,8 +3438,10 @@ class ByteArray {
 }
 """,
                 "Entity.hx": """class Entity {
-    public static inline var LOCAL:UInt = 1;
-    public static inline var BOT:UInt = 2;
+    public static inline var PLAYER:UInt = 1;
+    public static inline var LOCAL:UInt = 8;
+    public static inline var BOT:UInt = 32;
+    public static inline var DUMMY:UInt = 128;
 }
 """,
                 "port/runtime/As3.hx": """package port.runtime;
@@ -3679,8 +3693,8 @@ class TestOnlineTrainingUxMain {
         NcTrainLink.clockMs = function() return nowMs;
 
         var stage = new flash.display.Stage();
-        Hooks.gameCreated.fire1({stage: stage});
         OnlineTrainingPanel.init();
+        Hooks.gameCreated.fire1({stage: stage});
 
         // Populate 8 Steam friends (non-Dopamine playing, online, and DopamineBH peers)
         NcSteam.friendList = [
@@ -3777,6 +3791,29 @@ class TestOnlineTrainingUxMain {
         assert(bh.platform.net.TrainingSync.pauseCalls.length == 1 && bh.platform.net.TrainingSync.pauseCalls[0] == "F7", "custom pause routes to CMD_PAUSE");
         OnlineTrainingPanel.resetDefaultKeys();
         assert(OnlineTrainingPanel.getBoundKey("pause") == 118, "resetDefaultKeys restores F7");
+
+        // 9. Online Main Menu always has ScreenSocialHub.isActive == true; focus stays open unless hub owns it
+        @:privateAccess OnlineTrainingPanel.autoOpenedOnce = false;
+        ScreenManager.screenSocialHub = {
+            isActive: true,
+            HasFocus: function() return false,
+            HasChildFocus: function() return false,
+            IsNotInteractingWithGrandchildScreens: function() return true
+        };
+        assert(@:privateAccess OnlineTrainingPanel.isMainMenuFocused(), "Main Menu remains focused when SocialHub corner bar is passive");
+        OnlineTrainingPanel.refreshIfOpen();
+        assert(NcTrainLink.panelOpen, "DOPAMINE_OPEN_ONLINE_TRAINING=1 auto-opens panel once Main Menu is focused");
+        OnlineTrainingPanel.close();
+        OnlineTrainingPanel.refreshIfOpen();
+        assert(@:privateAccess OnlineTrainingPanel.menuBtnLayer != null && @:privateAccess OnlineTrainingPanel.menuBtnLayer.parent != null, "Main Menu entry button is mounted when panel is closed");
+
+        ScreenManager.screenSocialHub = {
+            isActive: true,
+            HasFocus: function() return false,
+            HasChildFocus: function() return true,
+            IsNotInteractingWithGrandchildScreens: function() return true
+        };
+        assert(!@:privateAccess OnlineTrainingPanel.isMainMenuFocused(), "SocialHub child focus blocks Main Menu overlay button");
     }
 }
 """,
@@ -3796,7 +3833,11 @@ class TestOnlineTrainingUxMain {
                 ],
                 capture_output=True,
                 text=True,
-                env={**os.environ, "HAXE_STD_PATH": str(haxe_bin.parent / "std")},
+                env={
+                    **os.environ,
+                    "HAXE_STD_PATH": str(haxe_bin.parent / "std"),
+                    "DOPAMINE_OPEN_ONLINE_TRAINING": "1",
+                },
             )
             self.assertEqual(res.returncode, 0, f"Online training UX Haxe test failed:\n{res.stdout}\n{res.stderr}")
 
@@ -3844,8 +3885,10 @@ class TestCrossoverToggle(unittest.TestCase):
             d = Path(td)
             stubs = {
                 "Entity.hx": """class Entity {
-    public static inline var LOCAL:UInt = 1;
-    public static inline var BOT:UInt = 2;
+    public static inline var PLAYER:UInt = 1;
+    public static inline var LOCAL:UInt = 8;
+    public static inline var BOT:UInt = 32;
+    public static inline var DUMMY:UInt = 128;
 }
 """,
                 "port/runtime/As3.hx": """package port.runtime;

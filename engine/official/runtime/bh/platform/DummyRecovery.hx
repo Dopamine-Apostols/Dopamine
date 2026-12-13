@@ -72,7 +72,7 @@ class DummyRecovery {
         if (core == null || (port.runtime.As3.toUInt(core.mGameState) & TRAINING_MODE) == 0) return null;
         var dummy:Dynamic = OnlineTraining.findDummy(core);
         if (dummy == null) return null;
-        var b:Dynamic = dummy.mBrain;
+        var b:Dynamic = OnlineTraining.entityBrain(dummy);
         return b != null && port.runtime.As3.toBool(b.mbUseTrainerState) ? b : null;
     }
 
@@ -81,7 +81,7 @@ class DummyRecovery {
     }
 
     public static function wantsBack(dummy:Dynamic):Bool {
-        return dummy != null && recovering(dummy.mBrain);
+        return dummy != null && recovering(OnlineTraining.entityBrain(dummy));
     }
 
     static function onFrame(core:Dynamic):Void {

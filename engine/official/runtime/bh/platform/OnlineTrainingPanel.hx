@@ -428,8 +428,23 @@ class OnlineTrainingPanel {
         }
         if (isMainMenuFocused()) {
             autoOpenedOnce = true;
+            Platform.log("online training: auto-opened from launcher");
             open();
         }
+    }
+
+    static function hubBlockingMainMenu(hub:Dynamic):Bool {
+        if (hub == null || !port.runtime.As3.toBool(hub.isActive)) return false;
+        var hasFocusFn:Dynamic = Reflect.field(hub, "HasFocus");
+        var hasChildFn:Dynamic = Reflect.field(hub, "HasChildFocus");
+        var grandFn:Dynamic = Reflect.field(hub, "IsNotInteractingWithGrandchildScreens");
+        if (!Reflect.isFunction(hasFocusFn) && !Reflect.isFunction(hasChildFn)) {
+            return true;
+        }
+        if (Reflect.isFunction(hasFocusFn) && port.runtime.As3.toBool(hub.HasFocus())) return true;
+        if (Reflect.isFunction(hasChildFn) && port.runtime.As3.toBool(hub.HasChildFocus())) return true;
+        if (Reflect.isFunction(grandFn) && !port.runtime.As3.toBool(hub.IsNotInteractingWithGrandchildScreens())) return true;
+        return false;
     }
 
     static function isMainMenuFocused():Bool {
@@ -437,8 +452,7 @@ class OnlineTrainingPanel {
         try {
             var mm:Dynamic = ScreenManager.screenMainMenu;
             if (mm == null || !port.runtime.As3.toBool(mm.isActive)) return false;
-            var hub:Dynamic = ScreenManager.screenSocialHub;
-            if (hub != null && port.runtime.As3.toBool(hub.isActive)) return false;
+            if (hubBlockingMainMenu(ScreenManager.screenSocialHub)) return false;
             if (GameReview.isOpen() || ProfileAnalyzer.isOpen()) return false;
             return port.runtime.As3.toBool(mm.HasFocus());
         } catch (_:Dynamic) {

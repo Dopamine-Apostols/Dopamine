@@ -2,6 +2,7 @@ package bh.platform;
 
 class OnlineTraining {
     public static inline var TRAINING_FLAG:UInt = 32768;
+    public static inline var ENTITY_DUMMY:UInt = 128;
     public static inline var FLAG_TEAMS:UInt = 1;
     public static inline var FLAG_TEAM_DAMAGE:UInt = 2;
 
@@ -11,6 +12,8 @@ class OnlineTraining {
     public static var partnerName:String = "";
     public static var seed:UInt = 0;
     public static var roomId:Int = 0;
+
+    static var cachedFieldByClass:Map<String, String> = new Map();
 
     public static function core():Dynamic {
         try return ScreenManager.owner catch (_:Dynamic) return null;
@@ -23,9 +26,54 @@ class OnlineTraining {
         return (s & TRAINING_FLAG) != 0 || ((s & 32) != 0 && (bp & TRAINING_FLAG) != 0);
     }
 
+    // Entity.mEliminationTimestamp holds Entity flag bits (PLAYER | LOCAL | BOT | DUMMY) in 11.02+;
+    // Entity.mAvatar is UInt (always != null in HL) and Entity.mEntFlags is the UI nameplate floater.
+    public static inline function flags(ent:Dynamic):UInt {
+        return ent == null ? 0 : port.runtime.As3.toUInt(ent.mEliminationTimestamp);
+    }
+
+    public static inline function setFlags(ent:Dynamic, f:UInt):Void {
+        if (ent != null) ent.mEliminationTimestamp = f;
+    }
+
+    static function fieldByType(obj:Dynamic, targetClassName:String):Null<String> {
+        if (obj == null) return null;
+        var cls = Type.getClass(obj);
+        if (cls == null) return null;
+        var cacheKey = Type.getClassName(cls) + "|" + targetClassName;
+        if (cachedFieldByClass.exists(cacheKey)) {
+            return cachedFieldByClass.get(cacheKey);
+        }
+        var targetCls = Type.resolveClass(targetClassName);
+        if (targetCls == null) return null;
+        for (name in Type.getInstanceFields(cls)) {
+            try {
+                var val:Dynamic = Reflect.field(obj, name);
+                if (val != null && !Reflect.isFunction(val) && Std.isOfType(val, targetCls)) {
+                    cachedFieldByClass.set(cacheKey, name);
+                    return name;
+                }
+            } catch (_:Dynamic) {}
+        }
+        return null;
+    }
+
+    public static function entityBrain(ent:Dynamic):Dynamic {
+        var name = fieldByType(ent, "Brain");
+        if (name == null) return null;
+        try return Reflect.field(ent, name) catch (_:Dynamic) return null;
+    }
+
+    public static function clearController(obj:Dynamic):Void {
+        var name = fieldByType(obj, "ControllerInput");
+        if (name != null) {
+            try Reflect.setField(obj, name, null) catch (_:Dynamic) {}
+        }
+    }
+
     public static function isBot(ent:Dynamic):Bool {
         if (ent == null) return false;
-        return (port.runtime.As3.toUInt(ent.var_7882) & Entity.BOT) != 0 || ent.mAvatar != null;
+        return (flags(ent) & (Entity.BOT | ENTITY_DUMMY)) != 0 || entityBrain(ent) != null;
     }
 
     public static function findDummy(c:Dynamic):Dynamic {
