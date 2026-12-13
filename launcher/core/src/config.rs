@@ -18,11 +18,18 @@ fn default_gc_thread_priority() -> String {
     "normal".to_string()
 }
 
+fn default_prefer_dedicated_gpu() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LinuxConfig {
     #[serde(default = "default_sdl_video_driver")]
     pub sdl_video_driver: String,
+    /// Hybrid laptops: render on the dedicated GPU (PRIME offload, pipeline/platforms/linux.py).
+    #[serde(default = "default_prefer_dedicated_gpu")]
+    pub prefer_dedicated_gpu: bool,
     #[serde(default)]
     pub gamemode: bool,
     #[serde(default)]
@@ -35,6 +42,7 @@ impl Default for LinuxConfig {
     fn default() -> Self {
         Self {
             sdl_video_driver: default_sdl_video_driver(),
+            prefer_dedicated_gpu: default_prefer_dedicated_gpu(),
             gamemode: false,
             wine_binary: String::new(),
             wine_prefix: String::new(),
@@ -967,6 +975,7 @@ mod tests {
         cfg.extra_args = vec!["-unlockfps".to_string()];
         cfg.linux.sdl_video_driver = "wayland".to_string();
         cfg.linux.gamemode = true;
+        cfg.linux.prefer_dedicated_gpu = false;
         cfg.linux.wine_binary = "/usr/bin/wine".to_string();
         cfg.macos.metal_hud = true;
         cfg.windows.gc_thread_priority = "above-normal".to_string();
@@ -984,6 +993,18 @@ mod tests {
         assert_eq!(parsed.perf_overlay_pos, "top-left");
         assert_eq!(parsed.linux.sdl_video_driver, "auto");
         assert!(!parsed.linux.gamemode);
+        assert!(
+            parsed.linux.prefer_dedicated_gpu,
+            "configs saved before the hybrid-GPU fix keep it on"
+        );
+        let older_linux = legacy.replace(
+            "\"extraArgs\":[]",
+            "\"extraArgs\":[],\"linux\":{\"sdlVideoDriver\":\"x11\",\"gamemode\":true}",
+        );
+        let parsed_linux: DopamineConfig =
+            serde_json::from_str(&older_linux).expect("parse older linux section");
+        assert_eq!(parsed_linux.linux.sdl_video_driver, "x11");
+        assert!(parsed_linux.linux.prefer_dedicated_gpu);
         assert_eq!(parsed.effective_online_mode(), "official");
 
         let legacy_off = legacy.replace("\"offlineMode\":false", "\"offlineMode\":true");
