@@ -179,7 +179,7 @@ impl PlatformLauncher for LinuxLauncher {
     }
 
     fn exclusive_section_subtitle(&self) -> &'static str {
-        "Wayland/X11 SDL driver, Feral GameMode, and headless Wine64 Wwise audio helper overrides."
+        "Wayland/X11 SDL driver, hybrid GPU offload, Feral GameMode, and headless Wine64 Wwise audio helper overrides."
     }
 
     fn render_exclusive_settings(&mut self, ui: &mut egui::Ui, cfg: &mut DopamineConfig) {
@@ -208,6 +208,16 @@ impl PlatformLauncher for LinuxLauncher {
                             );
                         }
                     });
+            },
+        );
+        ui.separator();
+
+        setting_row(
+            ui,
+            "Dedicated GPU",
+            "Hybrid laptops (NVIDIA Optimus, AMD/Intel dGPU): render on the dedicated GPU, not the integrated one. Off saves battery.",
+            |ui| {
+                toggle(ui, &mut cfg.linux.prefer_dedicated_gpu);
             },
         );
         ui.separator();

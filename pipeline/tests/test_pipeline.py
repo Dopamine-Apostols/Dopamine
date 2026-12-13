@@ -22,6 +22,20 @@ import dopamine
 from pipeline import hashlink_patch, paths, platforms, symbol_bridge, toolchain
 from pipeline.platforms import linux as linux_platform
 
+# The real sysfs reader, for TestHybridGpuOffload. setUpModule pins the module attribute below.
+_real_list_drm_gpus = linux_platform.list_drm_gpus
+_gpu_pin = mock.patch.object(linux_platform, "list_drm_gpus", return_value=[])
+
+
+def setUpModule() -> None:
+    # Every Linux launch env built here would otherwise read this machine's /sys and pick up
+    # PRIME offload variables on a hybrid laptop. Tests that need GPUs patch their own list.
+    _gpu_pin.start()
+
+
+def tearDownModule() -> None:
+    _gpu_pin.stop()
+
 
 def _native_steam_probe() -> linux_platform.SteamClientProbe:
     """A host with native Steam: keeps online-mode tests independent of the machine running them."""
@@ -458,6 +472,128 @@ class TestFlatpakSteamGuard(unittest.TestCase):
             self.assertEqual(rc, 2)
             call.assert_not_called()
             self.assertIn("steam guard: blocked", err.getvalue())
+
+
+class TestHybridGpuOffload(unittest.TestCase):
+    """Linux: on a hybrid laptop, render on the dedicated GPU (PRIME render offload)."""
+
+    # (node, PCI slot, PCI id, driver, PCI class, dev major:minor)
+    INTEL_IGPU = ("card1", "0000:00:02.0", "8086:46A3", "i915", "30000", "226:1")
+    NVIDIA_DGPU = ("card0", "0000:01:00.0", "10DE:28A0", "nvidia", "30200", "226:0")
+    AMD_DGPU = ("card0", "0000:03:00.0", "1002:73DF", "amdgpu", "30000", "226:0")
+
+    def _sysfs(self, d: Path, *cards: tuple[str, ...], tagged: tuple[str, ...] = ()) -> tuple[Path, Path]:
+        sysfs, udev = d / "sys", d / "run" / "udev"
+        drm = sysfs / "class" / "drm"
+        for node, slot, pci_id, driver, pci_class, devnum in cards:
+            dev = drm / node / "device"
+            dev.mkdir(parents=True)
+            (dev / "uevent").write_text(
+                f"DRIVER={driver}\nPCI_CLASS={pci_class}\nPCI_ID={pci_id}\nPCI_SLOT_NAME={slot}\n",
+                encoding="utf-8",
+            )
+            (drm / node / "dev").write_text(devnum + "\n", encoding="utf-8")
+            (drm / f"{node}-DP-1").mkdir()  # connectors are not GPUs
+        (drm / "renderD128").mkdir()
+        simpledrm = drm / "card9" / "device"  # firmware framebuffer: no PCI slot
+        simpledrm.mkdir(parents=True)
+        (simpledrm / "uevent").write_text("DRIVER=simple-framebuffer\n", encoding="utf-8")
+        tag_dir = udev / "tags" / linux_platform.SWITCHEROO_DISCRETE_TAG
+        tag_dir.mkdir(parents=True)
+        (tag_dir / "+drm:card0-DP-1").write_text("", encoding="utf-8")
+        for devnum in tagged:
+            (tag_dir / f"c{devnum}").write_text("", encoding="utf-8")
+        return sysfs, udev
+
+    @staticmethod
+    def _gpu(slot: str, driver: str, discrete: bool, pci_id: str = "0000:0000") -> linux_platform.DrmGpu:
+        return linux_platform.DrmGpu(card="card0", slot=slot, pci_id=pci_id, driver=driver, discrete=discrete)
+
+    def _extras(self, gpus, *, env: dict[str, str] | None = None, cfg: dict | None = None):
+        env = dict(env or {})
+        out = io.StringIO()
+        with mock.patch.object(linux_platform, "list_drm_gpus", return_value=gpus) as lister, \
+                contextlib.redirect_stdout(out):
+            platforms.get_platform("Linux", "x86_64").launch_env_extras(
+                Path("/res"), Path("/client"), env, offline=True, cfg=cfg if cfg is not None else {},
+            )
+        return env, out.getvalue(), lister
+
+    @unittest.skipIf(os.name == "nt", "udev tag files are named c<major>:<minor>, not a valid Windows name")
+    def test_reads_optimus_laptop_from_sysfs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            gpus = _real_list_drm_gpus(*self._sysfs(Path(td), self.NVIDIA_DGPU, self.INTEL_IGPU))
+        self.assertEqual([(g.card, g.slot, g.driver, g.discrete) for g in gpus], [
+            ("card0", "0000:01:00.0", "nvidia", True),   # "3D controller" class still counts
+            ("card1", "0000:00:02.0", "i915", False),
+        ])
+        self.assertEqual(gpus[0].vendor_name, "NVIDIA")
+
+    @unittest.skipIf(os.name == "nt", "udev tag files are named c<major>:<minor>, not a valid Windows name")
+    def test_amd_dgpu_needs_switcheroo_verdict(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            gpus = _real_list_drm_gpus(*self._sysfs(Path(td), self.AMD_DGPU, self.INTEL_IGPU, tagged=("226:0",)))
+        self.assertEqual([(g.driver, g.discrete) for g in gpus], [("amdgpu", True), ("i915", False)])
+        with tempfile.TemporaryDirectory() as td:
+            # Without it, an amdgpu card may be an APU's iGPU: never claim it is dedicated.
+            gpus = _real_list_drm_gpus(*self._sysfs(Path(td), self.AMD_DGPU, self.INTEL_IGPU))
+        self.assertEqual([(g.driver, g.discrete) for g in gpus], [("amdgpu", False), ("i915", False)])
+
+    def test_missing_sysfs_means_no_gpus(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            self.assertEqual(_real_list_drm_gpus(Path(td) / "sys", Path(td) / "udev"), [])
+
+    def test_pick_only_offloads_hybrid_machines(self) -> None:
+        igpu = self._gpu("0000:00:02.0", "i915", False)
+        nvidia = self._gpu("0000:01:00.0", "nvidia", True)
+        arc = self._gpu("0000:03:00.0", "i915", True)
+        radeon = self._gpu("0000:05:00.0", "amdgpu", True)
+        pick = linux_platform.pick_dedicated_gpu
+        self.assertIs(pick([igpu, nvidia]), nvidia)
+        self.assertIs(pick([nvidia, igpu]), nvidia)
+        self.assertIs(pick([igpu, arc]), arc)
+        self.assertIs(pick([igpu, radeon, nvidia]), nvidia)  # several: lowest PCI slot
+        self.assertIsNone(pick([igpu]))             # iGPU-only laptop
+        self.assertIsNone(pick([nvidia]))           # desktop, one card
+        self.assertIsNone(pick([radeon, nvidia]))   # desktop, no iGPU to move off
+        self.assertIsNone(pick([]))
+
+    def test_prime_variables_depend_on_driver(self) -> None:
+        nv = linux_platform.prime_offload_env(self._gpu("0000:01:00.0", "nvidia", True))
+        self.assertEqual(nv, {
+            "__NV_PRIME_RENDER_OFFLOAD": "1",
+            "__GLX_VENDOR_LIBRARY_NAME": "nvidia",
+            "__VK_LAYER_NV_optimus": "NVIDIA_only",
+        })
+        # DRI_PRIME on the proprietary driver would yield zink, not NVIDIA's own GL.
+        self.assertNotIn("DRI_PRIME", nv)
+        mesa = linux_platform.prime_offload_env(self._gpu("0000:03:00.0", "amdgpu", True))
+        self.assertEqual(mesa, {"DRI_PRIME": "pci-0000_03_00_0"})
+
+    def test_launch_env_offloads_to_dedicated_gpu(self) -> None:
+        gpus = [self._gpu("0000:00:02.0", "i915", False, "8086:46A3"),
+                self._gpu("0000:01:00.0", "nvidia", True, "10DE:28A0")]
+        env, out, _ = self._extras(gpus)
+        self.assertEqual(env.get("__NV_PRIME_RENDER_OFFLOAD"), "1")
+        self.assertEqual(env.get("__GLX_VENDOR_LIBRARY_NAME"), "nvidia")
+        self.assertIn("gpu: hybrid graphics: rendering on the dedicated NVIDIA GPU (10DE:28A0", out)
+
+    def test_launch_env_keeps_gpu_chosen_by_environment(self) -> None:
+        for preset in ({"DRI_PRIME": "0"}, {"__NV_PRIME_RENDER_OFFLOAD": "1", "__GLX_VENDOR_LIBRARY_NAME": "nvidia"}):
+            with self.subTest(preset=preset):
+                env, out, lister = self._extras([], env=preset)
+                self.assertEqual({k: env[k] for k in preset}, preset)
+                self.assertEqual(set(env) & set(linux_platform.PRIME_ENV_KEYS), set(preset))
+                lister.assert_not_called()
+                self.assertIn("keeping the GPU the environment picked", out)
+
+    def test_launch_env_toggle_off_keeps_system_gpu(self) -> None:
+        gpus = [self._gpu("0000:00:02.0", "i915", False), self._gpu("0000:01:00.0", "nvidia", True)]
+        env, out, lister = self._extras(gpus, cfg={"linux": {"preferDedicatedGpu": False}})
+        self.assertFalse(set(env) & {"DRI_PRIME", "__NV_PRIME_RENDER_OFFLOAD", "__GLX_VENDOR_LIBRARY_NAME"})
+        lister.assert_not_called()
+        self.assertEqual(out, "")
+        self.assertIs(dopamine.DEFAULT_CONFIG["linux"]["preferDedicatedGpu"], True)
 
 
 class TestRankedPreviewHooks(unittest.TestCase):

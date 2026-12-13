@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -337,6 +338,167 @@ def _apply_flatpak_steam_action(action: str, probe: SteamClientProbe, env: dict[
     if action == "abort":
         raise LaunchBlocked(msg + "\nsteam guard: launch cancelled.")
     raise ValueError(f"flatpak_steam_policy returned unknown action {action!r}")
+
+
+# ------------------------------------------------------------------ Hybrid GPU (PRIME render offload)
+#
+# On a hybrid laptop (an integrated GPU drives the desktop, a dedicated one sits next to it,
+# e.g. Intel + NVIDIA Optimus), GLX and EGL both hand an OpenGL app the compositor's GPU: the
+# client renders on the iGPU and the dedicated GPU idles. PRIME render offload moves our
+# rendering to the dedicated GPU, and the compositor still shows the frames.
+# NVIDIA's proprietary driver needs its own variables (the ones prime-run sets). Mesa drivers
+# take DRI_PRIME. Setting DRI_PRIME for the proprietary driver gets zink (GL over Vulkan) instead
+# of NVIDIA's native GL.
+
+SYSFS_ROOT = Path("/sys")
+UDEV_RUN_DIR = Path("/run/udev")
+SWITCHEROO_DISCRETE_TAG = "switcheroo-discrete-gpu"
+"""udev tag that switcheroo-control's 30-discrete-gpu.rules puts on dedicated GPUs (GNOME/KDE use it)."""
+INTEL_IGPU_SLOT = "0000:00:02.0"
+"""Intel integrated graphics always sit at bus 0, device 2."""
+PRIME_ENV_KEYS = ("DRI_PRIME", "__NV_PRIME_RENDER_OFFLOAD", "__GLX_VENDOR_LIBRARY_NAME")
+"""Any of these in the environment means the user (prime-run, switcherooctl, GNOME) already chose a GPU."""
+_GPU_VENDOR_NAMES = {"10DE": "NVIDIA", "1002": "AMD", "8086": "Intel"}
+
+
+@dataclass(frozen=True)
+class DrmGpu:
+    """A PCI GPU with a DRM node, as /sys/class/drm/cardN/device/uevent describes it."""
+
+    card: str
+    """DRM node, e.g. "card0"."""
+    slot: str
+    """PCI address, e.g. "0000:01:00.0"."""
+    pci_id: str
+    """VENDOR:DEVICE in hex, e.g. "10DE:28A0"."""
+    driver: str
+    """Kernel driver: nvidia, amdgpu, i915, xe, nouveau..."""
+    discrete: bool
+    """A dedicated GPU (see _is_discrete_gpu)."""
+
+    @property
+    def vendor_name(self) -> str:
+        vendor = self.pci_id.split(":", 1)[0].upper()
+        return _GPU_VENDOR_NAMES.get(vendor, f"PCI {vendor}")
+
+
+def _read_text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _parse_uevent(text: str) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for line in text.splitlines():
+        key, sep, value = line.partition("=")
+        if sep:
+            fields[key.strip()] = value.strip()
+    return fields
+
+
+def _switcheroo_discrete_devnums(udev_run_dir: Path) -> set[str]:
+    """Device numbers ("226:0") that switcheroo-control's udev rules tagged as dedicated GPUs."""
+    try:
+        entries = list((udev_run_dir / "tags" / SWITCHEROO_DISCRETE_TAG).iterdir())
+    except OSError:
+        return set()
+    # Char devices are listed as "c<major>:<minor>"; connectors ("+drm:card0-DP-3") are skipped.
+    return {e.name[1:] for e in entries if re.fullmatch(r"c\d+:\d+", e.name)}
+
+
+def _is_discrete_gpu(driver: str, slot: str, devnum: str, tagged: set[str]) -> bool:
+    """Only claim "dedicated" when sure: a wrong guess could move the game onto an iGPU."""
+    if devnum and devnum in tagged:
+        # switcheroo-control asked the driver itself (it tells an AMD APU from a Radeon dGPU).
+        return True
+    if driver == "nvidia":
+        return True
+    if driver in ("i915", "xe"):
+        return slot != INTEL_IGPU_SLOT  # Intel Arc
+    # amdgpu, radeon, nouveau: an APU or an unreclocked card is no win. Without
+    # switcheroo-control's verdict, leave the system's choice alone.
+    return False
+
+
+def list_drm_gpus(sysfs: Path = SYSFS_ROOT, udev_run_dir: Path = UDEV_RUN_DIR) -> list[DrmGpu]:
+    """The PCI GPUs that have a DRM driver bound, in card order."""
+    try:
+        cards = sorted(
+            (p for p in (sysfs / "class" / "drm").iterdir() if re.fullmatch(r"card\d+", p.name)),
+            key=lambda p: int(p.name[4:]),
+        )
+    except OSError:
+        return []
+    tagged = _switcheroo_discrete_devnums(udev_run_dir)
+    gpus: list[DrmGpu] = []
+    seen: set[str] = set()
+    for card in cards:
+        uevent = _parse_uevent(_read_text(card / "device" / "uevent") or "")
+        slot = uevent.get("PCI_SLOT_NAME", "")
+        driver = uevent.get("DRIVER", "")
+        try:
+            pci_class = int(uevent.get("PCI_CLASS", ""), 16)
+        except ValueError:
+            pci_class = 0
+        # simpledrm/efifb and other non-PCI nodes have no slot. Base class 0x03 is a display
+        # controller: VGA (0x0300), or "3D controller" (0x0302) for many Optimus dGPUs.
+        if not slot or not driver or pci_class >> 16 != 0x03 or slot in seen:
+            continue
+        seen.add(slot)
+        devnum = (_read_text(card / "dev") or "").strip()
+        gpus.append(DrmGpu(
+            card=card.name,
+            slot=slot,
+            pci_id=uevent.get("PCI_ID", ""),
+            driver=driver,
+            discrete=_is_discrete_gpu(driver, slot, devnum, tagged),
+        ))
+    return gpus
+
+
+def pick_dedicated_gpu(gpus: Sequence[DrmGpu]) -> DrmGpu | None:
+    """The GPU to offload rendering to, or None to keep the system's choice.
+
+    Offload only on a hybrid machine: at least one integrated GPU (which the desktop may run on)
+    next to at least one dedicated GPU. A desktop with only dedicated GPUs, or a laptop with only
+    an iGPU, already renders where it should.
+    """
+    dedicated = [g for g in gpus if g.discrete]
+    if not dedicated or len(dedicated) == len(gpus):
+        return None
+    return min(dedicated, key=lambda g: g.slot)
+
+
+def prime_offload_env(gpu: DrmGpu) -> dict[str, str]:
+    """The variables that send GL (GLX and EGL) and Vulkan rendering to `gpu`."""
+    if gpu.driver == "nvidia":
+        return {
+            "__NV_PRIME_RENDER_OFFLOAD": "1",          # EGL (Wayland) and GLX accept the offload
+            "__GLX_VENDOR_LIBRARY_NAME": "nvidia",     # glvnd: load NVIDIA's GLX, not Mesa's
+            "__VK_LAYER_NV_optimus": "NVIDIA_only",    # Vulkan: list only the NVIDIA device
+        }
+    # Mesa's GL loader and its Vulkan device-select layer both take the "pci-SSSS_BB_DD_F" tag.
+    return {"DRI_PRIME": "pci-" + re.sub(r"[:.]", "_", gpu.slot)}
+
+
+def _apply_gpu_offload(env: dict[str, str], prefer_dedicated: bool) -> None:
+    if not prefer_dedicated:
+        return
+    preset = [k for k in PRIME_ENV_KEYS if k in env]
+    if preset:
+        print(f"gpu: keeping the GPU the environment picked ({', '.join(preset)}).", flush=True)
+        return
+    gpu = pick_dedicated_gpu(list_drm_gpus())
+    if gpu is None:
+        return
+    env.update(prime_offload_env(gpu))
+    print(
+        f"gpu: hybrid graphics: rendering on the dedicated {gpu.vendor_name} GPU "
+        f"({gpu.pci_id} at {gpu.slot}, {gpu.driver}) via PRIME render offload.",
+        flush=True,
+    )
 
 
 class LinuxPlatform(PlatformBackend):
@@ -680,6 +842,7 @@ class LinuxPlatform(PlatformBackend):
         sdl_driver = str(lcfg.get("sdlVideoDriver", "auto")).strip().lower()
         if sdl_driver in ("wayland", "x11"):
             env["SDL_VIDEODRIVER"] = sdl_driver
+        _apply_gpu_offload(env, lcfg.get("preferDedicatedGpu", True) is not False)
         wine_bin = str(lcfg.get("wineBinary", "")).strip()
         if wine_bin:
             env["DOPAMINE_WINE"] = wine_bin
