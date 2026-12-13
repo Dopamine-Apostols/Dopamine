@@ -616,7 +616,8 @@ class P2PSession {
                     mix(Std.int(port.runtime.As3.toFloat(e.get_mVelocityY()) * 10));
                     mix(Std.int(OnlineTraining.entityHP(e) * 10));
                     mix(OnlineTraining.entityStunState(e));
-                    mix(port.runtime.As3.toInt(OnlineTraining.flags(e)));
+                    // Mask out peer-local Entity.LOCAL (Host and Guest intentionally own different slots)
+                    mix(port.runtime.As3.toInt(OnlineTraining.flags(e) & ~Entity.LOCAL));
                     // Entity.mCurrLives in 11.02+ stores (var_1362 ^ aerialJumps) with un-synced local RNG,
                     // so only include mCurrLives on legacy/test entities that expose unmasked mCurrHP.
                     if (OnlineTraining.hasField(e, "mCurrHP")) {

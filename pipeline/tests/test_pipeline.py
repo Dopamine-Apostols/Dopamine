@@ -3304,17 +3304,24 @@ class TestOnlineTrainingMain {
         assertEq(tmRollback, tmRef, "TrainingManager reset timer and reaction flags converge identically across rollbacks");
 
         // --- PASS 6: 11.02 Entity layout (masked mCurrLives, mCurrHeroDataIdx HP, mColorScheme CombatState) ---
+        // Also verify asymmetric per-peer Entity.LOCAL bits (Host=9/1/41 vs Guest=1/9/33) produce identical hashes
         var entP1 = new SimEntity1102(0x12345678, 4);
-        var entP2 = new SimEntity1102(0x9abcdef0, 4);
+        var entP1Remote = new SimEntity1102(0x11111111, 5);
+        entP1.mEliminationTimestamp = Entity.PLAYER | Entity.LOCAL;
+        entP1Remote.mEliminationTimestamp = Entity.PLAYER;
+        var entP2Remote = new SimEntity1102(0x9abcdef0, 4);
+        var entP2 = new SimEntity1102(0x22222222, 5);
+        entP2Remote.mEliminationTimestamp = Entity.PLAYER;
+        entP2.mEliminationTimestamp = Entity.PLAYER | Entity.LOCAL;
         entP1.mColorScheme.mEquippedItem = new ItemData({mItemName: "Pistol"}, 0, 10, 1);
-        entP2.mColorScheme.mEquippedItem = new ItemData({mItemName: "Pistol"}, 0, 10, 1);
+        entP2Remote.mColorScheme.mEquippedItem = new ItemData({mItemName: "Pistol"}, 0, 10, 1);
         assertEq(OnlineTraining.combatState(entP1), entP1.mColorScheme, "combatState resolves mColorScheme over Companion");
         assertEq(OnlineTraining.heroDataList(entP1), entP1.mLastPhysPosX_index, "heroDataList resolves mLastPhysPosX_index");
-        var h1 = @:privateAccess P2PSession.computeStateHash({mEntities: [entP1]});
-        var h2 = @:privateAccess P2PSession.computeStateHash({mEntities: [entP2]});
-        assertEq(h1, h2, "computeStateHash ignores XOR-masked mCurrLives when damage/pos/vel match");
-        entP2.mCurrHeroDataIdx = 35.0;
-        var hDmg = @:privateAccess P2PSession.computeStateHash({mEntities: [entP2]});
+        var h1 = @:privateAccess P2PSession.computeStateHash({mEntities: [entP1, entP1Remote]});
+        var h2 = @:privateAccess P2PSession.computeStateHash({mEntities: [entP2Remote, entP2]});
+        assertEq(h1, h2, "computeStateHash ignores XOR-masked mCurrLives and per-peer Entity.LOCAL bits");
+        entP2Remote.mCurrHeroDataIdx = 35.0;
+        var hDmg = @:privateAccess P2PSession.computeStateHash({mEntities: [entP2Remote, entP2]});
         assertEq(h1 != hDmg, true, "computeStateHash detects mCurrHeroDataIdx damage divergence");
 
         // delay=0f trailing confirmation never skips HASH_INTERVAL boundaries (30, 60)
