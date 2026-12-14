@@ -19,9 +19,12 @@ import re
 import shutil
 import sys
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-from tools import abc_roundtrip, compare_methods, name_map
+_SOURCE_ROOT = Path(__file__).resolve().parents[1]
+if str(_SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SOURCE_ROOT))
+from tools import abc_roundtrip, compare_methods, name_map, workspace_paths
+
+ROOT = workspace_paths.work_root()
 
 
 class RenameError(Exception):
@@ -118,7 +121,7 @@ def rename_abc(abc: bytes, back: dict[str, str]) -> tuple[bytes, int]:
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--version", default="10.11")
+    p.add_argument("--version", default=workspace_paths.default_version())
     p.add_argument("--swf", help="AS3-built SWF (default build/as3/<ver>/BrawlhallaAir.swf)")
     p.add_argument("--original", help="original SWF (default versions/<ver>/BrawlhallaAir.swf)")
     p.add_argument("--map", help="name map (default client/symbols/<ver>.json)")

@@ -25,10 +25,12 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-from tools import port_native_build
+_SOURCE_ROOT = Path(__file__).resolve().parents[1]
+if str(_SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SOURCE_ROOT))
+from tools import port_native_build, workspace_paths
+
+ROOT = workspace_paths.work_root()
 
 COMMIT = "03110f7e11fb76acf13312864b1d0bb700a6eda4"
 URL = f"https://github.com/HaxeFoundation/hashlink/archive/{COMMIT}.zip"

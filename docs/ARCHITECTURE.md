@@ -34,7 +34,7 @@ DopamineBH/
     paths.py             # Cross-platform install inspection
     symbol_bridge.py     # Structural ABC symbol/alias/recovered-edit bridge
     toolchain.py         # Portable Haxe/HashLink/Heaps/JRE/FFDec bootstrapper
-    tests/test_pipeline.py
+    tests/               # Modular unit & Haxe --interp suites (test_*.py + fixtures/*.hx)
   engine/                # MIT-licensed Heaps 2.1.0 Flash layer, runtime services, optimization overlays, name-only symbol maps
   launcher/              # Dedicated per-OS Rust Studio workspace
     core/                # Shared theme, widgets, config I/O, task runner, updater client, and PlatformLauncher trait

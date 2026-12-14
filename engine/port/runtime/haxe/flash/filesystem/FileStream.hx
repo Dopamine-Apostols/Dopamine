@@ -15,6 +15,7 @@ class FileStream extends EventDispatcher {
     public var readAhead(get, set):Float;
 
     var buffer:Null<FileBuffer> = null;
+    var openedPath:Null<String> = null;
     var littleEndian:Bool = false;
     var encoding:UInt = 3;
     var ahead:Float = 0;
@@ -32,6 +33,7 @@ class FileStream extends EventDispatcher {
         var opened = new FileBuffer(file.nativePath, fileMode);
         opened.bigEndian = !littleEndian;
         buffer = opened;
+        openedPath = fileMode == FileMode.READ ? file.nativePath : null;
         ioSeconds += haxe.Timer.stamp() - started;
     }
 
@@ -90,6 +92,9 @@ class FileStream extends EventDispatcher {
 
     public function readBytes(bytes:ByteArray, offset:UInt = 0, length:UInt = 0):Void {
         ByteArrayBridge.readInto(stream(), bytes, offset, length);
+        #if dopamine_official
+        if (openedPath != null) port.runtime.ModManager.noteRead(openedPath, bytes);
+        #end
     }
 
     public function readDouble():Float {

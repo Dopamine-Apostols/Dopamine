@@ -37,7 +37,12 @@ from pathlib import Path
 import re
 import sys
 
-ROOT = Path(__file__).resolve().parents[1]
+_SOURCE_ROOT = Path(__file__).resolve().parents[1]
+if str(_SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SOURCE_ROOT))
+from tools import workspace_paths
+
+ROOT = workspace_paths.work_root()
 IDENT = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*$")
 KEYWORDS = {"as", "break", "case", "catch", "class", "const", "continue", "default", "delete", "do", "else",
             "extends", "false", "finally", "for", "function", "if", "implements", "import", "in", "instanceof",
@@ -142,7 +147,8 @@ def string_problems(aliases: list[dict], strings: set[str] | None) -> list[str]:
 
 
 def swf_strings(path: Path) -> set[str]:
-    sys.path.insert(0, str(ROOT))
+    if str(_SOURCE_ROOT) not in sys.path:
+        sys.path.insert(0, str(_SOURCE_ROOT))
     from tools import name_map, rename_back
     return {s.decode("utf-8", errors="surrogateescape") for t in name_map.abc_tags(path.read_bytes())
             for s in rename_back.string_pool(t["abc"])[2]}
@@ -152,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("command", choices=["check", "line"])
     p.add_argument("args", nargs="*")
-    p.add_argument("--version", default="10.11")
+    p.add_argument("--version", default=workspace_paths.default_version())
     p.add_argument("--export", type=Path, default=ROOT / "build" / "as3" / "export" / "scripts")
     a = p.parse_args(argv)
     if a.command == "line":

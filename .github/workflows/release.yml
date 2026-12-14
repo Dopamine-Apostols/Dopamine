@@ -30,7 +30,7 @@ jobs:
       - name: Run Python & Rust workspace tests
         shell: pwsh
         run: |
-          python -m unittest pipeline/tests/test_pipeline.py
+          python -m unittest discover -s pipeline/tests
           cargo test --workspace --manifest-path launcher/Cargo.toml
 
       - name: Build DopamineBH-Setup-x64.exe
@@ -106,7 +106,7 @@ jobs:
 
       - name: Run Python & Rust workspace tests
         run: |
-          python3 -m unittest pipeline/tests/test_pipeline.py
+          python3 -m unittest discover -s pipeline/tests
           cargo test --workspace --manifest-path launcher/Cargo.toml
 
       - name: Build DopamineBH-Setup-linux-x86_64
@@ -168,7 +168,7 @@ jobs:
 
       - name: Run Python & Rust workspace tests
         run: |
-          python3 -m unittest pipeline/tests/test_pipeline.py
+          python3 -m unittest discover -s pipeline/tests
           cargo test --workspace --manifest-path launcher/Cargo.toml
 
       - name: Build DopamineBH-Setup-macos-arm64.dmg

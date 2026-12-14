@@ -2,9 +2,11 @@
 
 End-to-end native compilation, C/Python/Rust test suites, live hardware-GPU execution, Wwise audio, and real Steam Online login have been verified on **Windows (`x86_64`)**, **Linux (`x86_64`)**, and **Apple Silicon macOS (`arm64`)**.
 
+Compact per-run `.json` summaries are tracked in Git under `benchmarks/results/`; raw per-frame and per-trial `.csv` captures are gitignored and archived as `dopamine-benchmarks-raw-csv.tar.gz` in the [`benchmarks-raw` GitHub Release](https://github.com/Dopamine-Apostols/Dopamine/releases/tag/benchmarks-raw).
+
 ## Linux `x86_64` Side-by-Side Comparison (DopamineBH vs Official Client)
 
-Measured on **CachyOS (`Linux 7.3.5-2-cachyos`)**, **AMD Ryzen 7 5700X**, **AMD Radeon RX 6800 XT**, **Hyprland (`wayland`)**, **AOC Q27G42XE (`2560x1440 @ 180 Hz`)**, **V-Sync OFF**, mods disabled, `perfOverlay=off`, target cap **240 FPS** (Official Stock uses its default 60 FPS cap). See [BENCHMARK_PROTOCOL.md](BENCHMARK_PROTOCOL.md) and raw JSON/CSV artifacts in [benchmarks/results/linux-rx6800xt/](../benchmarks/results/linux-rx6800xt/).
+Measured on **CachyOS (`Linux 7.3.5-2-cachyos`)**, **AMD Ryzen 7 5700X**, **AMD Radeon RX 6800 XT**, **Hyprland (`wayland`)**, **AOC Q27G42XE (`2560x1440 @ 180 Hz`)**, **V-Sync OFF**, mods disabled, `perfOverlay=off`, target cap **240 FPS** (Official Stock uses its default 60 FPS cap). See [BENCHMARK_PROTOCOL.md](BENCHMARK_PROTOCOL.md), JSON summaries in [benchmarks/results/linux-rx6800xt/](../benchmarks/results/linux-rx6800xt/), and raw CSV captures in the [`benchmarks-raw` GitHub Release](https://github.com/Dopamine-Apostols/Dopamine/releases/tag/benchmarks-raw).
 
 ### Main Menu Idle (`3 x 30 s`)
 
@@ -61,7 +63,7 @@ Measured on **CachyOS (`Linux 7.3.5-2-cachyos`)**, **AMD Ryzen 7 5700X**, **AMD 
 
 ## Windows `x86_64` Side-by-Side Comparison (DopamineBH vs Official Client)
 
-Measured on **Windows 11 Pro 25H2 (Build 26200)** inside a **VMware VM** on **AMD Ryzen 7 5700X** (**3 vCPUs**, **6.5 GB RAM**), **VMware SVGA 3D**, **DWM**, **`\\.\DISPLAY1` (`2224x1273 @ 60 Hz`, `scale=1.0`)**, **V-Sync OFF**, mods disabled, `perfOverlay=off`, target cap **240 FPS** (Official Stock uses its default 60 FPS cap). See [BENCHMARK_PROTOCOL.md](BENCHMARK_PROTOCOL.md) and raw JSON/CSV artifacts in [benchmarks/results/windows-vmware-svga3d/](../benchmarks/results/windows-vmware-svga3d/).
+Measured on **Windows 11 Pro 25H2 (Build 26200)** inside a **VMware VM** on **AMD Ryzen 7 5700X** (**3 vCPUs**, **6.5 GB RAM**), **VMware SVGA 3D**, **DWM**, **`\\.\DISPLAY1` (`2224x1273 @ 60 Hz`, `scale=1.0`)**, **V-Sync OFF**, mods disabled, `perfOverlay=off`, target cap **240 FPS** (Official Stock uses its default 60 FPS cap). See [BENCHMARK_PROTOCOL.md](BENCHMARK_PROTOCOL.md), JSON summaries in [benchmarks/results/windows-vmware-svga3d/](../benchmarks/results/windows-vmware-svga3d/), and raw CSV captures in the [`benchmarks-raw` GitHub Release](https://github.com/Dopamine-Apostols/Dopamine/releases/tag/benchmarks-raw).
 
 ### Main Menu Idle (`3 x 30 s`)
 
@@ -120,7 +122,7 @@ Measured on **Windows 11 Pro 25H2 (Build 26200)** inside a **VMware VM** on **AM
 
 ## Apple Silicon macOS (`arm64`) Side-by-Side Comparison (DopamineBH vs Official Client)
 
-Measured on **macOS 27.0.1 (`26A434`, Darwin 27.0.0)**, **Apple M1 Max (`arm64`, 10 cores)**, **Quartz (`aqua`)**, **Built-in Liquid Retina XDR Display (`CGDisplay-1`, `3456x2234 @ 120.0 Hz`, `scale=2.0`)**, **V-Sync OFF**, mods disabled, `perfOverlay=off`, target cap **240 FPS** (Official Stock uses its default 60 FPS cap). Note that the Steam macOS Official binary (`Brawlhalla.app/Contents/MacOS/Brawlhalla`) ships as **single-arch `x86_64`** and executes under **Rosetta 2** translation, whereas DopamineBH runs **natively on `arm64` (`Metal`)**. See [BENCHMARK_PROTOCOL.md](BENCHMARK_PROTOCOL.md) and raw JSON/CSV artifacts in [benchmarks/results/macos-m1max/](../benchmarks/results/macos-m1max/).
+Measured on **macOS 27.0.1 (`26A434`, Darwin 27.0.0)**, **Apple M1 Max (`arm64`, 10 cores)**, **Quartz (`aqua`)**, **Built-in Liquid Retina XDR Display (`CGDisplay-1`, `3456x2234 @ 120.0 Hz`, `scale=2.0`)**, **V-Sync OFF**, mods disabled, `perfOverlay=off`, target cap **240 FPS** (Official Stock uses its default 60 FPS cap). Note that the Steam macOS Official binary (`Brawlhalla.app/Contents/MacOS/Brawlhalla`) ships as **single-arch `x86_64`** and executes under **Rosetta 2** translation, whereas DopamineBH runs **natively on `arm64` (`Metal`)**. See [BENCHMARK_PROTOCOL.md](BENCHMARK_PROTOCOL.md), JSON summaries in [benchmarks/results/macos-m1max/](../benchmarks/results/macos-m1max/), and raw CSV captures in the [`benchmarks-raw` GitHub Release](https://github.com/Dopamine-Apostols/Dopamine/releases/tag/benchmarks-raw).
 
 ### Main Menu Idle (`3 x 30 s`)
 

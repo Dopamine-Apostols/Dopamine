@@ -35,6 +35,14 @@ class SharedObject extends EventDispatcher {
         return result;
     }
 
+    public static function flushAll():Void {
+        for (shared in opened) try shared.flush() catch (e:Dynamic) {
+            #if dopamine_official
+            port.runtime.NcLog.say("saves: " + e);
+            #end
+        }
+    }
+
     public function clear():Void {
         store.clear();
     }

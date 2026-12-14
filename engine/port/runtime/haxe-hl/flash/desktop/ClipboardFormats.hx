@@ -11,5 +11,5 @@ abstract ClipboardFormats(openfl.desktop.ClipboardFormats) from openfl.desktop.C
    static inline function get_HTML_FORMAT():ClipboardFormats return openfl.desktop.ClipboardFormats.HTML_FORMAT;
    static inline function get_RICH_TEXT_FORMAT():ClipboardFormats return openfl.desktop.ClipboardFormats.RICH_TEXT_FORMAT;
    static inline function get_TEXT_FORMAT():ClipboardFormats return openfl.desktop.ClipboardFormats.TEXT_FORMAT;
-   static inline function get_BITMAP_FORMAT():ClipboardFormats return cast -1;
+   static inline function get_BITMAP_FORMAT():ClipboardFormats return #if dopamine_official cast "air:bitmap" #else cast -1 #end;
 }

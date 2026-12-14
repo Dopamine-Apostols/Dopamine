@@ -114,7 +114,22 @@ class HttpJob {
 		return job;
 	}
 
+	var redirect:Null<String> = null;
+
 	public function run():HttpResult {
+		var result = attempt();
+		#if dopamine_official
+		for (_ in 0...5) {
+			if (result.status < 300 || result.status >= 400 || redirect == null) break;
+			url = port.runtime.NcWindow.redirected(url, redirect);
+			redirect = null;
+			result = attempt();
+		}
+		#end
+		return result;
+	}
+
+	function attempt():HttpResult {
 		var result = new HttpResult(url);
 		try {
 			var http = new sys.Http(url);
@@ -140,6 +155,9 @@ class HttpJob {
 				http.customRequest(post, output, sock);
 				if (!failed) result.body = output.getBytes();
 			}
+			if (http.responseHeaders != null)
+				for (name in http.responseHeaders.keys())
+					if (name.toLowerCase() == "location") redirect = http.responseHeaders.get(name);
 		} catch (e:Dynamic) {
 			if (result.error == null) result.error = Std.string(e);
 		}

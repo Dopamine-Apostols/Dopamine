@@ -16,7 +16,13 @@ class HeapsMain extends hxd.App {
 		if (Sys.getEnv("BH_PORT_TRACK_ALLOC") == "1") h3d.impl.MemoryManager.enableTrackAlloc();
 		ShaderDiskCache.install(port.runtime.services.Launch.storageDirectory());
 		port.runtime.DopaminePerf.init(port.runtime.services.Launch.storageDirectory());
+		#if dopamine_official
+		port.runtime.ModManager.init(port.runtime.services.Launch.applicationDirectory(), port.runtime.services.Launch.storageDirectory(), log);
+		#end
 		log("boot: start (DopamineBH Heaps AOT engine, " + port.runtime.DopaminePerf.archName() + ", application " + port.runtime.services.Launch.applicationDirectory() + ")");
+		#if dopamine_metal
+		hxd.Window.USE_METAL = port.engine.Display.wantsMetal(settingsPath());
+		#end
 		try new HeapsMain() catch (e:Dynamic) {
 			if (!RendererStart.failed(Std.string(e))) throw e;
 		}
@@ -213,6 +219,9 @@ class HeapsMain extends hxd.App {
 		ticks++;
 		var drawStarted = haxe.Timer.stamp();
 		renderTick(e);
+		#if dopamine_official
+		port.runtime.NcOverlay.frame(e);
+		#end
 		gapDraws += haxe.Timer.stamp() - drawStarted;
 		gapTicks++;
 		lastTickAt = haxe.Timer.stamp();
@@ -253,6 +262,9 @@ class HeapsMain extends hxd.App {
 		e.clear(e.backgroundColor != null ? e.backgroundColor : 0xFF000000, 1, 0);
 		var rastersBefore = DisplayRenderer.rasters;
 		runGameFrame();
+		#if dopamine_official
+		if (shot != null) port.runtime.NcOverlay.draw(e, true);
+		#end
 		e.popTarget();
 		if (blackCheck) checkBlack(target, DisplayRenderer.rasters - rastersBefore);
 		showLastFrame(e);
@@ -467,9 +479,20 @@ class HeapsMain extends hxd.App {
 		if (port.runtime.SmokeDriver.shooter == null) port.runtime.SmokeDriver.shooter = port.runtime.SmokeDriver.shotTaken;
 		#end
 		try {
+			#if dopamine_official
+			port.runtime.NcLog.log = log;
+			port.runtime.NcSaves.start();
+			#end
 			BootDocument.staticInit();
+			#if dopamine_official
+			if (Sys.getEnv("BH_PORT_OFFLINE") == "1") GameApp.forceOffline = true;
+			port.runtime.services.NativeAne.log = log;
+			port.runtime.NcLog.log = log;
+			port.runtime.RootSwf.attach(log);
+			#else
 			GameApp.forceOffline = true;
 			DnaTelemetry.dnaDisabled = true;
+			#end
 			GameApp.main();
 		} catch (error:Dynamic) {
 			log("uncaught in GameApp.main: " + Std.string(error) + "\n"

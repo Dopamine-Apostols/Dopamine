@@ -53,3 +53,7 @@ ranked-loading.png
 /maquette/
 # Local UI art that cannot be redistributed (press-kit backgrounds), read by Studio and the game
 /ui-assets/
+
+# Raw benchmark CSV captures (compact .json summaries stay in Git; raw CSVs live in GitHub Releases)
+benchmarks/results/*.csv
+benchmarks/results/**/*.csv

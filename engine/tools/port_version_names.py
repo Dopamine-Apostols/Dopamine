@@ -5,11 +5,14 @@ import json
 from pathlib import Path
 import re
 import sys
+import types
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-from tools import port_platform, version_match
+_SOURCE_ROOT = Path(__file__).resolve().parents[1]
+if str(_SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SOURCE_ROOT))
+from tools import port_platform, version_match, workspace_paths
 
+ROOT = workspace_paths.work_root()
 NAME = re.compile(r"\b(?:[Cc]lass|method|var|const|package|namespace)_\d+\b")
 OUT = ROOT / "build" / "version-names"
 VERSION_FILE = re.compile(r"\d+(?:\.\d+)+\.json")
@@ -116,6 +119,83 @@ def translate_text(text: str, carried: dict[str, str], missing: set[str] | None 
             return m.group(0)
         return new
     return NAME.sub(sub, text)
+
+
+def _translate_value(val, carried: dict[str, str]):
+    t = type(val)
+    if t is str:
+        return translate_text(val, carried) if NAME.search(val) else val
+    if t is tuple:
+        items = tuple(_translate_value(x, carried) for x in val)
+        return items if any(a is not b for a, b in zip(items, val)) else val
+    if t is list:
+        items = [_translate_value(x, carried) for x in val]
+        return items if any(a is not b for a, b in zip(items, val)) else val
+    if t is set:
+        return {_translate_value(x, carried) for x in val}
+    if t is frozenset:
+        return frozenset(_translate_value(x, carried) for x in val)
+    if t is dict:
+        return {_translate_value(k, carried): _translate_value(v, carried) for k, v in val.items()}
+    if isinstance(val, re.Pattern) and isinstance(val.pattern, str) and NAME.search(val.pattern):
+        new_pat = translate_text(val.pattern, carried)
+        return re.compile(new_pat, val.flags) if new_pat != val.pattern else val
+    return val
+
+
+def _translate_code(code: types.CodeType, carried: dict[str, str]) -> types.CodeType:
+    changed = False
+    new_consts = []
+    for c in code.co_consts:
+        if type(c) is str and NAME.search(c):
+            nc = translate_text(c, carried)
+        elif isinstance(c, types.CodeType):
+            nc = _translate_code(c, carried)
+        elif type(c) in (tuple, frozenset):
+            nc = _translate_value(c, carried)
+        else:
+            nc = c
+        if nc is not c:
+            changed = True
+        new_consts.append(nc)
+    return code.replace(co_consts=tuple(new_consts)) if changed else code
+
+
+def _translate_func(fn: types.FunctionType, carried: dict[str, str]) -> None:
+    new_code = _translate_code(fn.__code__, carried)
+    if new_code is not fn.__code__:
+        fn.__code__ = new_code
+    if fn.__defaults__:
+        new_defs = _translate_value(fn.__defaults__, carried)
+        if new_defs is not fn.__defaults__:
+            fn.__defaults__ = new_defs
+
+
+def apply_version_to_module(module: types.ModuleType, version: str) -> None:
+    """Translate embedded 10.11 FFDec symbol literals inside a loaded Python module in memory."""
+    if version == "10.11" or getattr(module, "_BH_TRANSLATED_VERSION", None) == version:
+        return
+    carried = aliased_map(load_map("10.11", version), version)
+    mod_name = module.__name__
+    for key, val in list(module.__dict__.items()):
+        if key.startswith("__") and key.endswith("__"):
+            continue
+        if key in ("_BH_TRANSLATED_VERSION", "VERSION", "DEOBFUSCATED_CLASSES", "ALIASED_CLASSES"):
+            continue
+        if isinstance(val, types.FunctionType) and val.__module__ == mod_name:
+            _translate_func(val, carried)
+        elif hasattr(val, "__wrapped__") and isinstance(val.__wrapped__, types.FunctionType) and val.__wrapped__.__module__ == mod_name:
+            _translate_func(val.__wrapped__, carried)
+        elif isinstance(val, type) and val.__module__ == mod_name:
+            for attr in val.__dict__.values():
+                fn = attr.__func__ if isinstance(attr, (classmethod, staticmethod)) else attr
+                if isinstance(fn, types.FunctionType) and fn.__module__ == mod_name:
+                    _translate_func(fn, carried)
+        elif type(val) in (str, tuple, list, set, frozenset, dict) or isinstance(val, re.Pattern):
+            new_val = _translate_value(val, carried)
+            if new_val is not val:
+                module.__dict__[key] = new_val
+    module._BH_TRANSLATED_VERSION = version
 
 
 def splice_methods(text: str) -> dict[tuple[str, str], str]:

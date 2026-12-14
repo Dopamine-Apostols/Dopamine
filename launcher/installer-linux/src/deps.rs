@@ -1,10 +1,11 @@
-use crate::bundle;
+use dopamine_launcher_core::bundle;
+use dopamine_launcher_core::installer::{emit_log, emit_step, CommonInstallOptions, InstallEvent};
+use dopamine_launcher_core::updater::set_executable_0755;
+use dopamine_launcher_core::{find_python, parse_steam_library_vdf, run_streamed};
 use std::fs;
-use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
-use std::thread;
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -45,10 +46,8 @@ impl LinuxDistro {
 
 #[derive(Debug, Clone)]
 pub struct InstallOptions {
-    pub install_dir: PathBuf,
-    pub install_deps: bool,
+    pub common: CommonInstallOptions,
     pub with_wine: bool,
-    pub bootstrap_toolchain: bool,
     pub create_app_menu: bool,
     pub create_desktop_shortcut: bool,
 }
@@ -56,10 +55,8 @@ pub struct InstallOptions {
 impl Default for InstallOptions {
     fn default() -> Self {
         Self {
-            install_dir: default_install_dir(),
-            install_deps: true,
+            common: CommonInstallOptions::with_default_dir(default_install_dir()),
             with_wine: true,
-            bootstrap_toolchain: true,
             create_app_menu: true,
             create_desktop_shortcut: true,
         }
@@ -91,23 +88,6 @@ impl PrereqStatus {
             && self.pkg_config.is_some()
             && self.missing_dev_libs.is_empty()
     }
-}
-
-#[derive(Debug, Clone)]
-pub enum InstallEvent {
-    Step {
-        current: u32,
-        total: u32,
-        label: String,
-    },
-    Log(String),
-    Finished {
-        ok: bool,
-        summary: String,
-        install_dir: PathBuf,
-        python_exe: Option<PathBuf>,
-        fallback_cmd: Option<String>,
-    },
 }
 
 pub fn default_install_dir() -> PathBuf {
@@ -467,47 +447,6 @@ fn find_in_path(name: &str) -> Option<PathBuf> {
     None
 }
 
-fn check_python_candidate(exe: &Path) -> Option<String> {
-    if !exe.is_file() {
-        return None;
-    }
-    let out = Command::new(exe)
-        .args([
-            "-c",
-            "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}.{sys.version_info[2]}'); sys.exit(0 if sys.version_info >= (3, 11) else 1)",
-        ])
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
-    if out.status.success() {
-        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
-    } else {
-        None
-    }
-}
-
-pub fn probe_python() -> Option<(PathBuf, String)> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(explicit) = std::env::var("DOPAMINE_PYTHON") {
-        let t = explicit.trim();
-        if !t.is_empty() {
-            candidates.push(PathBuf::from(t));
-        }
-    }
-    if let Some(p) = find_in_path("python3") {
-        candidates.push(p);
-    }
-    for p in ["/usr/bin/python3", "/usr/local/bin/python3"] {
-        candidates.push(PathBuf::from(p));
-    }
-    for cand in candidates {
-        if let Some(ver) = check_python_candidate(&cand) {
-            return Some((cand, ver));
-        }
-    }
-    None
-}
-
 fn pkg_config_exists(pkg_config: &Path, name: &str, extra_pc_path: Option<&str>) -> bool {
     let mut cmd = Command::new(pkg_config);
     cmd.args(["--exists", name])
@@ -611,38 +550,6 @@ fn has_proton_wine() -> bool {
     false
 }
 
-pub fn parse_steam_library_vdf(content: &str) -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-    for line in content.lines() {
-        let mut quoted: Vec<String> = Vec::new();
-        let mut chars = line.chars().peekable();
-        while let Some(c) = chars.next() {
-            if c == '"' {
-                let mut buf = String::new();
-                while let Some(nc) = chars.next() {
-                    if nc == '\\' {
-                        if let Some(esc) = chars.next() {
-                            buf.push(esc);
-                        }
-                    } else if nc == '"' {
-                        break;
-                    } else {
-                        buf.push(nc);
-                    }
-                }
-                quoted.push(buf);
-            }
-        }
-        if quoted.len() >= 2 && quoted[0].eq_ignore_ascii_case("path") {
-            let p = PathBuf::from(&quoted[1]);
-            if !paths.contains(&p) {
-                paths.push(p);
-            }
-        }
-    }
-    paths
-}
-
 pub fn probe_steam_brawlhalla() -> Option<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Ok(home) = std::env::var("HOME") {
@@ -685,7 +592,7 @@ pub fn probe_steam_brawlhalla() -> Option<PathBuf> {
 
 pub fn probe_prerequisites() -> PrereqStatus {
     let (distro, distro_name) = detect_distro();
-    let python = probe_python();
+    let python = find_python();
     let compiler = find_in_path("clang").or_else(|| find_in_path("gcc"));
     let pkg_config = find_in_path("pkg-config").or_else(|| find_in_path("pkgconf"));
     let missing_dev_libs = probe_missing_dev_libs(pkg_config.as_deref());
@@ -731,26 +638,7 @@ pub fn probe_prerequisites() -> PrereqStatus {
     }
 }
 
-fn read_lossy_lines<R: Read, F: FnMut(String)>(reader: R, mut on_line: F) {
-    use std::io::BufRead;
-    let mut br = BufReader::new(reader);
-    let mut buf = Vec::new();
-    loop {
-        buf.clear();
-        match br.read_until(b'\n', &mut buf) {
-            Ok(0) => break,
-            Ok(_) => {
-                while matches!(buf.last(), Some(b'\n' | b'\r')) {
-                    buf.pop();
-                }
-                on_line(String::from_utf8_lossy(&buf).into_owned());
-            }
-            Err(_) => break,
-        }
-    }
-}
-
-fn run_streamed(
+fn run_cmd_logged(
     program: &Path,
     args: &[String],
     cwd: Option<&Path>,
@@ -758,10 +646,7 @@ fn run_streamed(
     tx: &Sender<InstallEvent>,
 ) -> Result<i32, String> {
     let mut cmd = Command::new(program);
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.args(args);
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
@@ -769,42 +654,15 @@ fn run_streamed(
         cmd.env(k, v);
     }
 
-    let _ = tx.send(InstallEvent::Log(format!(
-        "$ {} {}",
-        program.display(),
-        args.join(" ")
-    )));
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to spawn {}: {e}", program.display()))?;
-
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let tx_err = tx.clone();
-
-    let err_thread = stderr.map(|se| {
-        thread::spawn(move || {
-            read_lossy_lines(se, |line| {
-                let _ = tx_err.send(InstallEvent::Log(format!("[err] {line}")));
-            });
-        })
-    });
-
-    if let Some(so) = stdout {
-        read_lossy_lines(so, |line| {
-            let _ = tx.send(InstallEvent::Log(line));
-        });
-    }
-
-    if let Some(t) = err_thread {
-        let _ = t.join();
-    }
-
-    let status = child
-        .wait()
-        .map_err(|e| format!("Wait failed for {}: {e}", program.display()))?;
-    Ok(status.code().unwrap_or(-1))
+    emit_log(tx, format!("$ {} {}", program.display(), args.join(" ")));
+    run_streamed(&mut cmd, |line, is_err| {
+        if is_err {
+            emit_log(tx, format!("[err] {line}"));
+        } else {
+            emit_log(tx, line);
+        }
+    })
+    .map_err(|e| format!("{}: {e}", program.display()))
 }
 
 #[cfg(unix)]
@@ -874,7 +732,7 @@ fn install_system_deps(
         };
         let mut args = vec!["install".to_string()];
         args.extend(pkgs);
-        let code = run_streamed(
+        let code = run_cmd_logged(
             &brew,
             &args,
             None,
@@ -933,7 +791,7 @@ fn install_system_deps(
         ));
     };
 
-    let code = run_streamed(&exec_path, &exec_args, None, &[], tx)
+    let code = run_cmd_logged(&exec_path, &exec_args, None, &[], tx)
         .map_err(|e| (format!("{e}\nManual command:\n  {human_cmd}"), Some(human_cmd.clone())))?;
     if code != 0 {
         return Err((
@@ -1050,16 +908,8 @@ fn resolve_desktop_dir(home: &Path) -> PathBuf {
     home.join("Desktop")
 }
 
-#[cfg(unix)]
 fn set_mode_0755(path: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
-        .map_err(|e| format!("chmod 0755 {} failed: {e}", path.display()))
-}
-
-#[cfg(not(unix))]
-fn set_mode_0755(_path: &Path) -> Result<(), String> {
-    Ok(())
+    set_executable_0755(path).map_err(|e| format!("chmod 0755 {} failed: {e}", path.display()))
 }
 
 #[cfg(unix)]
@@ -1170,121 +1020,119 @@ pub fn run_full_install(
     gui_mode: bool,
     tx: Sender<InstallEvent>,
 ) {
-    opts.install_dir = absolutize_install_dir(&opts.install_dir);
+    opts.common.install_dir = absolutize_install_dir(&opts.common.install_dir);
     let total = 6u32;
     let fail = |install_dir: &Path, msg: String, py: Option<PathBuf>, fallback_cmd: Option<String>| {
-        let _ = tx.send(InstallEvent::Log(format!("ERROR: {msg}")));
-        let _ = tx.send(InstallEvent::Finished {
+        emit_log(&tx, format!("ERROR: {msg}"));
+        let _ = tx.send(InstallEvent::Done {
             ok: false,
             summary: msg,
-            install_dir: install_dir.to_path_buf(),
+            install_target: install_dir.to_path_buf(),
             python_exe: py,
             fallback_cmd,
         });
     };
 
     // Step 1: Extract embedded open-source payload + dopamine-studio-linux
-    let _ = tx.send(InstallEvent::Step {
-        current: 1,
-        total,
-        label: "Extracting DopamineBH Studio & pipeline".to_string(),
-    });
-    match bundle::extract_bundle(payload, &opts.install_dir, |i, n, rel| {
-        if i == 1 || i == n || i % 25 == 0 {
-            let _ = tx.send(InstallEvent::Log(format!("  [{i}/{n}] {rel}")));
-        }
-    }) {
-        Ok(stats) => {
-            if let Ok(canon) = fs::canonicalize(&opts.install_dir) {
-                opts.install_dir = canon;
+    emit_step(&tx, 1, total, "Extracting DopamineBH Studio & pipeline");
+    match bundle::extract_bundle(
+        payload,
+        &opts.common.install_dir,
+        |rel| matches!(rel, "dopamine-studio-linux" | "dopamine.py"),
+        |i, n, rel| {
+            if i == 1 || i == n || i % 25 == 0 {
+                emit_log(&tx, format!("  [{i}/{n}] {rel}"));
             }
-            let _ = tx.send(InstallEvent::Log(format!(
-                "Extracted {} files ({:.2} MB) into {}",
-                stats.files,
-                stats.bytes as f64 / (1024.0 * 1024.0),
-                opts.install_dir.display()
-            )));
+        },
+    ) {
+        Ok(stats) => {
+            if let Ok(canon) = fs::canonicalize(&opts.common.install_dir) {
+                opts.common.install_dir = canon;
+            }
+            emit_log(
+                &tx,
+                format!(
+                    "Extracted {} files ({:.2} MB) into {}",
+                    stats.files,
+                    stats.bytes as f64 / (1024.0 * 1024.0),
+                    opts.common.install_dir.display()
+                ),
+            );
         }
         Err(e) => {
-            fail(&opts.install_dir, e, None, None);
+            fail(&opts.common.install_dir, e, None, None);
             return;
         }
     }
 
     // Step 2: Check & install Linux system dependencies
-    let _ = tx.send(InstallEvent::Step {
-        current: 2,
-        total,
-        label: "Checking Linux build & runtime dependencies".to_string(),
-    });
+    emit_step(&tx, 2, total, "Checking Linux build & runtime dependencies");
     let mut prereqs = probe_prerequisites();
     let need_core = !prereqs.core_deps_ready();
     let need_wine = opts.with_wine && !prereqs.wine_ready;
 
-    if opts.install_deps && (need_core || need_wine) {
-        let _ = tx.send(InstallEvent::Log(format!(
-            "Installing missing packages via {} (distro: {})...",
-            prereqs.resolved_distro().pkg_manager().unwrap_or("none"),
-            prereqs.distro_name
-        )));
+    if opts.common.install_deps && (need_core || need_wine) {
+        emit_log(
+            &tx,
+            format!(
+                "Installing missing packages via {} (distro: {})...",
+                prereqs.resolved_distro().pkg_manager().unwrap_or("none"),
+                prereqs.distro_name
+            ),
+        );
         if let Err((err_msg, fallback)) =
             install_system_deps(prereqs.resolved_distro(), &prereqs, opts.with_wine, gui_mode, &tx)
         {
             if need_core {
                 fail(
-                    &opts.install_dir,
+                    &opts.common.install_dir,
                     err_msg,
                     prereqs.python.map(|(p, _)| p),
                     fallback,
                 );
                 return;
             }
-            let _ = tx.send(InstallEvent::Log(format!(
-                "Warning (optional Wine audio): {err_msg}"
-            )));
+            emit_log(&tx, format!("Warning (optional Wine audio): {err_msg}"));
         }
         prereqs = probe_prerequisites();
-    } else if !opts.install_deps {
-        let _ = tx.send(InstallEvent::Log(
-            "Skipped system package installation (--skip-deps).".to_string(),
-        ));
+    } else if !opts.common.install_deps {
+        emit_log(&tx, "Skipped system package installation (--skip-deps).");
     } else {
-        let _ = tx.send(InstallEvent::Log(
-            "All required Linux build dependencies are already installed.".to_string(),
-        ));
+        emit_log(&tx, "All required Linux build dependencies are already installed.");
     }
 
     let python_exe = prereqs.python.as_ref().map(|(p, _)| p.clone());
     if let Some((ref py, ref ver)) = prereqs.python {
-        let _ = tx.send(InstallEvent::Log(format!(
-            "Python {ver} ready: {}",
-            py.display()
-        )));
+        emit_log(&tx, format!("Python {ver} ready: {}", py.display()));
     } else {
-        let _ = tx.send(InstallEvent::Log(
-            "Warning: Python 3.11+ not found; toolchain bootstrap & verification skipped."
-                .to_string(),
-        ));
+        emit_log(
+            &tx,
+            "Warning: Python 3.11+ not found; toolchain bootstrap & verification skipped.",
+        );
     }
     if !prereqs.missing_dev_libs.is_empty() {
-        let _ = tx.send(InstallEvent::Log(format!(
-            "Warning: missing dev headers/libs: {}",
-            prereqs.missing_dev_libs.join(", ")
-        )));
+        emit_log(
+            &tx,
+            format!(
+                "Warning: missing dev headers/libs: {}",
+                prereqs.missing_dev_libs.join(", ")
+            ),
+        );
     }
 
     // Step 3: Bootstrap portable .tools/ toolchain
-    let _ = tx.send(InstallEvent::Step {
-        current: 3,
+    emit_step(
+        &tx,
+        3,
         total,
-        label: "Bootstrapping portable Haxe / HashLink / Heaps / JRE / FFDec".to_string(),
-    });
-    if opts.bootstrap_toolchain {
+        "Bootstrapping portable Haxe / HashLink / Heaps / JRE / FFDec",
+    );
+    if opts.common.bootstrap_toolchain {
         let Some(ref py) = python_exe else {
             let fallback = distro_install_command(prereqs.resolved_distro(), opts.with_wine)
                 .map(|(_, _, h)| h);
             fail(
-                &opts.install_dir,
+                &opts.common.install_dir,
                 "Python 3.11+ is required to bootstrap the portable toolchain (`dopamine.py setup`)."
                     .to_string(),
                 None,
@@ -1299,24 +1147,25 @@ pub fn run_full_install(
         if let Some(p) = refreshed_linux_path() {
             extra_env.push(("PATH", p));
         }
-        match run_streamed(
+        match run_cmd_logged(
             py,
             &[
                 "-u".to_string(),
-                opts.install_dir
+                opts.common
+                    .install_dir
                     .join("dopamine.py")
                     .to_string_lossy()
                     .to_string(),
                 "setup".to_string(),
             ],
-            Some(&opts.install_dir),
+            Some(&opts.common.install_dir),
             &extra_env,
             &tx,
         ) {
             Ok(0) => {}
             Ok(code) => {
                 fail(
-                    &opts.install_dir,
+                    &opts.common.install_dir,
                     format!("`dopamine.py setup` failed with exit code {code}"),
                     python_exe,
                     None,
@@ -1324,34 +1173,33 @@ pub fn run_full_install(
                 return;
             }
             Err(e) => {
-                fail(&opts.install_dir, e, python_exe, None);
+                fail(&opts.common.install_dir, e, python_exe, None);
                 return;
             }
         }
     } else {
-        let _ = tx.send(InstallEvent::Log(
-            "Skipped portable toolchain bootstrap (--skip-toolchain).".to_string(),
-        ));
+        emit_log(
+            &tx,
+            "Skipped portable toolchain bootstrap (--skip-toolchain).",
+        );
     }
 
     // Step 4: Desktop integration, CLI symlink & uninstaller
-    let _ = tx.send(InstallEvent::Step {
-        current: 4,
+    emit_step(
+        &tx,
+        4,
         total,
-        label: "Creating desktop entries, symlink & uninstaller".to_string(),
-    });
-    if let Err(e) = create_desktop_integration(&opts.install_dir, &opts, &tx) {
-        let _ = tx.send(InstallEvent::Log(format!(
-            "Warning: desktop integration partially failed: {e}"
-        )));
+        "Creating desktop entries, symlink & uninstaller",
+    );
+    if let Err(e) = create_desktop_integration(&opts.common.install_dir, &opts, &tx) {
+        emit_log(
+            &tx,
+            format!("Warning: desktop integration partially failed: {e}"),
+        );
     }
 
     // Step 5: Verify installation via `dopamine.py doctor`
-    let _ = tx.send(InstallEvent::Step {
-        current: 5,
-        total,
-        label: "Verifying installation (dopamine.py doctor)".to_string(),
-    });
+    emit_step(&tx, 5, total, "Verifying installation (dopamine.py doctor)");
     if let Some(ref py) = python_exe {
         let mut extra_env = vec![
             ("PYTHONUTF8", "1".to_string()),
@@ -1360,45 +1208,45 @@ pub fn run_full_install(
         if let Some(p) = refreshed_linux_path() {
             extra_env.push(("PATH", p));
         }
-        match run_streamed(
+        match run_cmd_logged(
             py,
             &[
                 "-u".to_string(),
-                opts.install_dir
+                opts.common
+                    .install_dir
                     .join("dopamine.py")
                     .to_string_lossy()
                     .to_string(),
                 "doctor".to_string(),
             ],
-            Some(&opts.install_dir),
+            Some(&opts.common.install_dir),
             &extra_env,
             &tx,
         ) {
             Ok(0) => {}
             Ok(code) => {
-                let _ = tx.send(InstallEvent::Log(format!(
-                    "Note: `dopamine.py doctor` exited with code {code} (check Steam install / toolchain logs above)."
-                )));
+                emit_log(
+                    &tx,
+                    format!(
+                        "Note: `dopamine.py doctor` exited with code {code} (check Steam install / toolchain logs above)."
+                    ),
+                );
             }
             Err(e) => {
-                let _ = tx.send(InstallEvent::Log(format!("Warning: doctor failed: {e}")));
+                emit_log(&tx, format!("Warning: doctor failed: {e}"));
             }
         }
     }
 
     // Step 6: Done
-    let _ = tx.send(InstallEvent::Step {
-        current: 6,
-        total,
-        label: "Installation complete".to_string(),
-    });
-    let _ = tx.send(InstallEvent::Finished {
+    emit_step(&tx, 6, total, "Installation complete");
+    let _ = tx.send(InstallEvent::Done {
         ok: true,
         summary: format!(
             "DopamineBH Studio installed to {}",
-            opts.install_dir.display()
+            opts.common.install_dir.display()
         ),
-        install_dir: opts.install_dir,
+        install_target: opts.common.install_dir,
         python_exe,
         fallback_cmd: None,
     });

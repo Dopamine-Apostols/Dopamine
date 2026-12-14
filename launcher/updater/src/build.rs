@@ -1,4 +1,4 @@
-use crate::deps::{build_tool_env, find_cargo, run_streamed};
+use crate::deps::{build_tool_env, find_cargo, run_prefixed};
 use dopamine_launcher_core::updater::{old_binary_path, set_executable_0755};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -91,7 +91,7 @@ pub fn rebuild_and_install_launcher(
 
     println!("Building {crate_name} (release)...");
     let env = build_tool_env(python);
-    let build_res = run_streamed(
+    let build_res = run_prefixed(
         &cargo,
         &[
             "build".into(),
@@ -217,7 +217,7 @@ fn maybe_update_macos_bundle(launcher_bin: &Path, target_tag: &str) -> Result<()
     }
 
     println!("Ad-hoc signing {}...", app_bundle.display());
-    let rc = run_streamed(
+    let rc = run_prefixed(
         Path::new("codesign"),
         &[
             "--force".into(),
@@ -269,7 +269,7 @@ pub fn rebuild_native_client(
         }
     }
     let env = build_tool_env(Some(python));
-    let rc = run_streamed(python, &args, Some(root), &env, "  [client]")?;
+    let rc = run_prefixed(python, &args, Some(root), &env, "  [client]")?;
     if rc != 0 {
         return Err(format!("`dopamine.py build` failed with exit code {rc}"));
     }

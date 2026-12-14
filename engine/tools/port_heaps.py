@@ -37,17 +37,21 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+_SOURCE_ROOT = Path(__file__).resolve().parents[1]
+if str(_SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SOURCE_ROOT))
+from tools import workspace_paths
+
+ROOT = workspace_paths.work_root()
+PORT = workspace_paths.port_dir()
 HAXE = ROOT / ".tools" / "haxe" / ("haxe.exe" if os.name == "nt" else "haxe")
 HASHLINK = ROOT / ".tools" / "hashlink"
 DXVK = ROOT / ".tools" / "dxvk"
 DXC = ROOT / ".tools" / "dxc" / "bin" / "x64"
 HAXELIB = ROOT / ".tools" / "haxelib"
 DOWNLOADS = ROOT / ".tools" / "downloads" / "heaps-dl"
-BUILD = ROOT / "build" / "port-heaps"
-SPIKE = ROOT / "port" / "engine-heaps" / "spike"
+BUILD = workspace_paths.heaps_build_dir()
+SPIKE = PORT / "engine-heaps" / "spike"
 FORMAT_COMMIT = "775a06f0a7aa64cbd060b5c3ba62f65d7fed684a"
 LIBRARIES = (
     ("heaps", "2,1,0", "."),
@@ -126,11 +130,11 @@ def build_and_run(main: str, driver: str, env_extra: dict[str, str], timeout: fl
     BUILD.mkdir(parents=True, exist_ok=True)
     out = BUILD / f"{main}-{driver}.hl"
     started = time.monotonic()
-    args = compile_args(main, [SPIKE, ROOT / "port" / "engine-heaps" / "src"], out, driver)
+    args = compile_args(main, [SPIKE, PORT / "engine-heaps" / "src"], out, driver)
     if game_maps:
         from tools import port_heaps_stubs
         port_heaps_stubs.patch_heaps()
-        args[args.index("--class-path"):args.index("--class-path")] = ["--class-path", str(ROOT / "port" / "runtime" / "haxe")]
+        args[args.index("--class-path"):args.index("--class-path")] = ["--class-path", str(PORT / "runtime" / "haxe")]
         args += ["--class-path", str(port_heaps_stubs.HEAPS_PATCHED)]
     result = subprocess.run(args, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     print(f"compile {'OK' if result.returncode == 0 else 'FAILED'} in {time.monotonic() - started:.1f} s")
@@ -191,7 +195,7 @@ def gradient_symbols(dump: Path) -> set[str]:
     return names
 
 
-GAME_TEST = ROOT / "build" / "game-test" / "port"
+GAME_TEST = workspace_paths.game_test_dir()
 
 
 def running_games() -> list[str]:
@@ -233,7 +237,7 @@ PORT_GAME_WAIT = 20.0
 
 
 def running_port_games(processes: list[tuple[int, str]] | None = None) -> list[str]:
-    roots = [str(BUILD).lower() + os.sep, str(Path("C:/Coding/BRAWLHALLA PROJECTS/bh-new-engine")).lower() + os.sep]
+    roots = [str(BUILD).lower() + os.sep]
     if processes is None:
         processes = process_paths()
     return [f"{pid} {path}" for pid, path in processes
@@ -322,7 +326,8 @@ def window_texts(pid: int) -> list[str]:
 
 
 HL_STORAGE = ROOT / "build" / "port-hl" / "storage"
-SEEDED_SAVES = ("bhport_sbSavedGameData.sol", "bhport_bhProfileData.sol")
+_SAVE_PREFIX = workspace_paths.storage_prefix()
+SEEDED_SAVES = (f"{_SAVE_PREFIX}sbSavedGameData.sol", f"{_SAVE_PREFIX}bhProfileData.sol")
 
 
 def seed_storage(storage: Path) -> None:

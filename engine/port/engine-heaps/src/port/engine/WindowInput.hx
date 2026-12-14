@@ -165,6 +165,9 @@ class WindowInput {
 	public function active(on:Bool):Void {
 		var window:Dynamic = stage.nativeWindow != null ? stage.nativeWindow : stage;
 		flash.desktop.NativeApplication.nativeApplication.activeWindow = on ? window : null;
+		#if dopamine_official
+		port.runtime.NcWindow.focus(on);
+		#end
 	}
 
 	function send(events:Array<{type:String, target:flash.events.EventDispatcher}>, e:hxd.Event, delta:Int, ctrl:Bool,

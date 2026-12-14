@@ -385,10 +385,10 @@ def cmd_test(_args: argparse.Namespace) -> int:
         print("=== FAILED building native C test suite ===", file=sys.stderr, flush=True)
         rc |= 1
     # 2. Python pipeline tests
-    py_test = ROOT / "pipeline" / "tests" / "test_pipeline.py"
-    if py_test.exists():
+    py_tests = ROOT / "pipeline" / "tests"
+    if py_tests.is_dir():
         print("=== Running Python pipeline test suite ===", flush=True)
-        rc |= subprocess.call([sys.executable, "-m", "unittest", str(py_test)], cwd=ROOT)
+        rc |= subprocess.call([sys.executable, "-m", "unittest", "discover", "-s", "pipeline/tests"], cwd=ROOT)
     # 3. Rust OS launcher workspace tests (core + linux + macos + windows)
     if (ROOT / "launcher" / "Cargo.toml").exists() and shutil.which("cargo"):
         print("=== Running Rust launcher workspace tests ===", flush=True)

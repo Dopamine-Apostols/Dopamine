@@ -1,22 +1,17 @@
 use crate::config::{
     discover_game_dir, find_workspace_root, install_mod_archive, load_config, load_manifest,
-    load_telemetry, save_config, scan_mods, set_mod_enabled, BuildManifest, DopamineConfig,
-    ModEntry, TelemetrySnapshot,
+    load_telemetry, save_config, scan_mods, BuildManifest, DopamineConfig, ModEntry,
+    TelemetrySnapshot,
 };
 use crate::platform::PlatformLauncher;
 use crate::runner::{stream_command, TaskEvent, TaskRunner};
-use crate::theme::{
-    self, accent_card, apply_theme, card, choice_button, draw_area_chart, kpi_tile, nav_button,
-    page_header, pill, primary_button, secondary_button, section_header, setting_row,
-    status_dot_pill, toggle, BG_TERMINAL, STATUS_ERR, STATUS_OK, STATUS_WARN,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-};
+use crate::theme::{self, apply_theme};
 use crate::updater::{
     check_for_updates, cleanup_stale_old_binary, detect_installed_version, https_download_file,
     https_get_text, is_installer_asset_name, parse_sha256sums, set_executable_0755, sha256_file,
-    update_repo, UpdateCheckResult,
+    UpdateCheckResult,
 };
-use eframe::egui::{self, Color32, Margin, RichText, Stroke, Vec2};
+use eframe::egui;
 use std::collections::VecDeque;
 use std::fs;
 use std::path::PathBuf;
@@ -26,7 +21,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tab {
+pub(crate) enum Tab {
     Dashboard,
     Settings,
     Mods,
@@ -36,34 +31,34 @@ enum Tab {
 }
 
 pub struct StudioApp<P: PlatformLauncher> {
-    platform: P,
-    root: PathBuf,
-    launcher_exe: Option<PathBuf>,
-    game_dir: String,
-    tab: Tab,
-    cfg: DopamineConfig,
-    saved_cfg: DopamineConfig,
-    manifest: Option<BuildManifest>,
-    telemetry: Option<TelemetrySnapshot>,
-    fps_history: VecDeque<f64>,
-    p99_history: VecDeque<f64>,
-    mods: Vec<ModEntry>,
-    mod_import_rx: Option<Receiver<Result<Option<String>, String>>>,
-    runner: TaskRunner,
-    progress: Option<(u32, u32, String)>,
-    status_banner: String,
-    logs: VecDeque<String>,
-    last_refresh: Instant,
-    extra_args_buf: String,
-    installed_version: String,
-    install_mode: String,
-    update_check_rx: Option<Receiver<Result<UpdateCheckResult, String>>>,
-    update_check: Option<UpdateCheckResult>,
-    update_check_error: Option<String>,
-    update_deps_opt: bool,
-    update_rebuild_client_opt: bool,
-    update_ready_to_restart: bool,
-    active_is_update: bool,
+    pub(crate) platform: P,
+    pub(crate) root: PathBuf,
+    pub(crate) launcher_exe: Option<PathBuf>,
+    pub(crate) game_dir: String,
+    pub(crate) tab: Tab,
+    pub(crate) cfg: DopamineConfig,
+    pub(crate) saved_cfg: DopamineConfig,
+    pub(crate) manifest: Option<BuildManifest>,
+    pub(crate) telemetry: Option<TelemetrySnapshot>,
+    pub(crate) fps_history: VecDeque<f64>,
+    pub(crate) p99_history: VecDeque<f64>,
+    pub(crate) mods: Vec<ModEntry>,
+    pub(crate) mod_import_rx: Option<Receiver<Result<Option<String>, String>>>,
+    pub(crate) runner: TaskRunner,
+    pub(crate) progress: Option<(u32, u32, String)>,
+    pub(crate) status_banner: String,
+    pub(crate) logs: VecDeque<String>,
+    pub(crate) last_refresh: Instant,
+    pub(crate) extra_args_buf: String,
+    pub(crate) installed_version: String,
+    pub(crate) install_mode: String,
+    pub(crate) update_check_rx: Option<Receiver<Result<UpdateCheckResult, String>>>,
+    pub(crate) update_check: Option<UpdateCheckResult>,
+    pub(crate) update_check_error: Option<String>,
+    pub(crate) update_deps_opt: bool,
+    pub(crate) update_rebuild_client_opt: bool,
+    pub(crate) update_ready_to_restart: bool,
+    pub(crate) active_is_update: bool,
 }
 
 impl<P: PlatformLauncher> StudioApp<P> {
@@ -126,14 +121,14 @@ impl<P: PlatformLauncher> StudioApp<P> {
         }
     }
 
-    fn push_log(&mut self, line: String) {
+    pub(crate) fn push_log(&mut self, line: String) {
         if self.logs.len() >= 600 {
             self.logs.pop_front();
         }
         self.logs.push_back(line);
     }
 
-    fn refresh_disk_state(&mut self) {
+    pub(crate) fn refresh_disk_state(&mut self) {
         self.manifest = load_manifest(&self.root);
         if let Some(snap) = load_telemetry(&self.root) {
             if snap.fps > 0.0 {
@@ -164,7 +159,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
             .collect();
     }
 
-    fn has_unsaved_changes(&self) -> bool {
+    pub(crate) fn has_unsaved_changes(&self) -> bool {
         let parsed_args: Vec<String> = self
             .extra_args_buf
             .split_whitespace()
@@ -175,7 +170,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
         live != self.saved_cfg
     }
 
-    fn persist_config(&mut self) {
+    pub(crate) fn persist_config(&mut self) {
         self.sync_extra_args();
         match save_config(&self.root, &self.cfg) {
             Ok(()) => {
@@ -186,7 +181,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
         }
     }
 
-    fn run_action(&mut self, label: &str, mut args: Vec<String>) {
+    pub(crate) fn run_action(&mut self, label: &str, mut args: Vec<String>) {
         self.persist_config();
         if !self.game_dir.trim().is_empty()
             && matches!(
@@ -203,14 +198,14 @@ impl<P: PlatformLauncher> StudioApp<P> {
             .start_python(self.platform.python_command(), self.root.clone(), label, args);
     }
 
-    fn client_built(&self) -> bool {
+    pub(crate) fn client_built(&self) -> bool {
         self.root
             .join("build/client")
             .join(self.platform.client_binary_name())
             .is_file()
     }
 
-    fn start_mod_import(&mut self) {
+    pub(crate) fn start_mod_import(&mut self) {
         if self.mod_import_rx.is_some() {
             return;
         }
@@ -230,7 +225,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
         });
     }
 
-    fn start_update_check(&mut self) {
+    pub(crate) fn start_update_check(&mut self) {
         if self.update_check_rx.is_some() {
             return;
         }
@@ -245,7 +240,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
         });
     }
 
-    fn start_updater_run(&mut self, check: UpdateCheckResult) {
+    pub(crate) fn start_updater_run(&mut self, check: UpdateCheckResult) {
         if self.runner.is_busy() {
             return;
         }
@@ -428,7 +423,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
         });
     }
 
-    fn restart_launcher(&self) -> Result<(), String> {
+    pub(crate) fn restart_launcher(&self) -> Result<(), String> {
         let exe = self
             .launcher_exe
             .as_deref()
@@ -464,6 +459,28 @@ impl<P: PlatformLauncher> StudioApp<P> {
             .spawn()
             .map_err(|e| format!("failed to relaunch {}: {e}", exe.display()))?;
         Ok(())
+    }
+
+    /// Keyboard shortcuts shown in the footer hints.
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.wants_keyboard_input() || ctx.memory(|m| m.any_popup_open()) {
+            return;
+        }
+        let (back, overlay) = ctx.input(|i| {
+            (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::F10))
+        });
+        if back && self.tab != Tab::Dashboard {
+            self.tab = Tab::Dashboard;
+        }
+        if overlay {
+            let next = match self.cfg.perf_overlay.as_str() {
+                "off" => "compact",
+                "compact" => "full",
+                _ => "off",
+            };
+            self.cfg.perf_overlay = next.to_string();
+            self.status_banner = format!("In-game overlay: {next} (saved on next launch)");
+        }
     }
 }
 
@@ -501,7 +518,10 @@ impl<P: PlatformLauncher + 'static> eframe::App for StudioApp<P> {
                 match res {
                     Ok(info) => {
                         self.status_banner = if info.update_available {
-                            format!("Update available: {} -> {}", info.installed_version, info.latest_tag)
+                            format!(
+                                "Update available: {} -> {}",
+                                info.installed_version, info.latest_tag
+                            )
                         } else {
                             format!("Up to date ({})", info.latest_tag)
                         };
@@ -547,1268 +567,7 @@ impl<P: PlatformLauncher + 'static> eframe::App for StudioApp<P> {
     }
 }
 
-impl<P: PlatformLauncher> StudioApp<P> {
-    /// Keyboard shortcuts shown in the footer hints.
-    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.wants_keyboard_input() || ctx.memory(|m| m.any_popup_open()) {
-            return;
-        }
-        let (back, overlay) = ctx.input(|i| {
-            (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::F10))
-        });
-        if back && self.tab != Tab::Dashboard {
-            self.tab = Tab::Dashboard;
-        }
-        if overlay {
-            let next = match self.cfg.perf_overlay.as_str() {
-                "off" => "compact",
-                "compact" => "full",
-                _ => "off",
-            };
-            self.cfg.perf_overlay = next.to_string();
-            self.status_banner = format!("In-game overlay: {next} (saved on next launch)");
-        }
-    }
-
-    /// Window chrome: arena background, sidebar, footer and the current page.
-    fn render_shell(&mut self, ctx: &egui::Context) {
-        theme::paint_background(ctx);
-        let accent = self.platform.accent_color();
-        let built = self.client_built();
-
-        // Sidebar: logo, slanted navigation plates and the session summary
-        egui::SidePanel::left("studio_sidebar")
-            .resizable(false)
-            .exact_width(262.0)
-            .show_separator_line(false)
-            .frame(egui::Frame::new().inner_margin(Margin {
-                left: 18,
-                right: 26,
-                top: 22,
-                bottom: 16,
-            }))
-            .show(ctx, |ui| {
-                theme::brand(ui, &self.platform.edition_badge());
-                ui.add_space(30.0);
-                theme::sidebar_rail(ui, ui.cursor().top() + 4.0);
-
-                for (tab, label) in [
-                    (Tab::Dashboard, "Dashboard"),
-                    (Tab::Settings, "Settings"),
-                    (Tab::Mods, "Mods"),
-                    (Tab::Telemetry, "Telemetry"),
-                    (Tab::Updates, "Updates"),
-                    (Tab::Diagnostics, "Diagnostics"),
-                ] {
-                    if nav_button(ui, label, self.tab == tab, accent).clicked() {
-                        self.tab = tab;
-                    }
-                    ui.add_space(8.0);
-                }
-
-                // Session summary pinned to the bottom. In a bottom-up layout the first item
-                // added is the lowest one, so the panel is filled from its last line upwards.
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    theme::panel(ui, 14, 12.0, |ui| {
-                        let (badge_txt, badge_col) = if built {
-                            ("CLIENT READY", STATUS_OK)
-                        } else {
-                            ("BUILD REQUIRED", STATUS_WARN)
-                        };
-                        status_dot_pill(ui, badge_txt, badge_col);
-                        ui.add_space(4.0);
-
-                        let fps_str = if self.cfg.fps_cap == 0 {
-                            "Uncapped".to_string()
-                        } else {
-                            format!("{} Hz", self.cfg.fps_cap)
-                        };
-                        let mut rows = vec![
-                            ("Renderer".to_string(), self.cfg.renderer.to_uppercase()),
-                            ("FPS Cap".to_string(), fps_str),
-                            ("Audio".to_string(), self.cfg.audio_mode.clone()),
-                        ];
-                        rows.extend(self.platform.sidebar_highlights(&self.cfg));
-
-                        let rule = Stroke::new(1.0_f32, theme::with_alpha(theme::CAPTION, 38));
-                        for (k, v) in rows.into_iter().rev() {
-                            let row = ui
-                                .horizontal(|ui| {
-                                    ui.label(theme::heavy(&k, 11.5).color(TEXT_MUTED));
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            ui.label(
-                                                RichText::new(v)
-                                                    .size(12.5)
-                                                    .monospace()
-                                                    .color(TEXT_PRIMARY),
-                                            );
-                                        },
-                                    );
-                                })
-                                .response
-                                .rect;
-                            ui.painter().hline(row.x_range(), row.bottom() + 3.0, rule);
-                        }
-                        ui.add_space(2.0);
-                        ui.label(theme::heavy("Session", 15.0).color(theme::CYAN));
-                    });
-                });
-            });
-
-        // Footer: task status and progress on the left, input hints on the right
-        egui::TopBottomPanel::bottom("studio_status")
-            .show_separator_line(false)
-            .frame(egui::Frame::new().inner_margin(Margin {
-                left: 4,
-                right: 26,
-                top: 6,
-                bottom: 14,
-            }))
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let dot_col = if self.runner.is_busy() {
-                        accent
-                    } else if self.status_banner.to_lowercase().contains("error")
-                        || self.status_banner.to_lowercase().contains("fail")
-                    {
-                        STATUS_ERR
-                    } else {
-                        STATUS_OK
-                    };
-                    theme::status_strip(ui, dot_col, &self.status_banner);
-                    if let Some((cur, tot, ref label)) = self.progress {
-                        let frac = (cur as f32 / tot.max(1) as f32).clamp(0.0, 1.0);
-                        ui.add_space(6.0);
-                        theme::progress_strip(ui, frac, 180.0, &format!("{cur}/{tot}: {label}"));
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        theme::key_hints(ui, &[("F10", "Overlay"), ("Esc", "Back")]);
-                    });
-                });
-            });
-
-        // Main content viewport
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new().inner_margin(Margin {
-                    left: 4,
-                    right: 26,
-                    top: 20,
-                    bottom: 6,
-                }),
-            )
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| match self.tab {
-                        Tab::Dashboard => self.ui_dashboard(ui),
-                        Tab::Settings => self.ui_settings(ui),
-                        Tab::Mods => self.ui_mods(ui),
-                        Tab::Telemetry => self.ui_telemetry(ui),
-                        Tab::Updates => self.ui_updates(ui, ctx),
-                        Tab::Diagnostics => self.ui_diagnostics(ui),
-                    });
-            });
-    }
-}
-
-impl<P: PlatformLauncher> StudioApp<P> {
-    fn ui_dashboard(&mut self, ui: &mut egui::Ui) {
-        let accent = self.platform.accent_color();
-        let built = self.client_built();
-        let busy = self.runner.is_busy();
-
-        // Page header
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                page_header(ui, "Dashboard", "Build, launch, and monitor your native Brawlhalla client.");
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                match self.cfg.effective_online_mode() {
-                    "offline" => pill(ui, "OFFLINE ISOLATED", STATUS_WARN),
-                    "p2p" => pill(ui, "P2P TRAINING ONLY", accent),
-                    _ => pill(ui, "OFFICIAL + P2P", STATUS_OK),
-                }
-            });
-        });
-
-        ui.add_space(14.0);
-
-        // Hero launch card
-        accent_card(ui, accent, |ui| {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(theme::heavy("Brawlhalla Native Client", 27.0).color(TEXT_PRIMARY));
-                    ui.add_space(2.0);
-                    if let Some(ref m) = self.manifest {
-                        theme::meta_chips(
-                            ui,
-                            &[
-                                format!("Patch v{}", m.game_version),
-                                format!("{} / {}", m.os, m.arch),
-                                format!("Built {} · {:.1}s", m.built_at, m.build_seconds),
-                                format!(
-                                    "SWF {}…",
-                                    m.swf_sha256.chars().take(10).collect::<String>()
-                                ),
-                            ],
-                        );
-                    } else {
-                        ui.label(
-                            RichText::new("No native build found yet. Build once from your local Steam Brawlhalla install.")
-                                .size(12.0)
-                                .color(TEXT_MUTED),
-                        );
-                    }
-                });
-            });
-
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                ui.label(theme::heavy("Steam Path", 12.5).color(theme::CAPTION));
-                ui.add(
-                    theme::dark_input(egui::TextEdit::singleline(&mut self.game_dir))
-                        .desired_width((ui.available_width() - 120.0).max(200.0))
-                        .hint_text("Path to Brawlhalla directory containing BrawlhallaAir.swf"),
-                );
-                if secondary_button(ui, "Auto-Detect", Vec2::new(104.0, 28.0), !busy).clicked() {
-                    if let Some(p) = discover_game_dir(self.platform.steam_game_candidates()) {
-                        self.game_dir = p.to_string_lossy().to_string();
-                        self.status_banner = "Detected Steam Brawlhalla installation".to_string();
-                    } else {
-                        self.status_banner = "No Steam Brawlhalla installation found".to_string();
-                    }
-                }
-            });
-
-            ui.add_space(14.0);
-            ui.horizontal_wrapped(|ui| {
-                if primary_button(
-                    ui,
-                    "Play DopamineBH",
-                    accent,
-                    Vec2::new(172.0, 42.0),
-                    !busy && built,
-                )
-                .clicked()
-                {
-                    let args = build_run_args(self.cfg.effective_online_mode(), false);
-                    self.run_action("Launch", args);
-                }
-
-                if secondary_button(
-                    ui,
-                    "2v2 Online Training",
-                    Vec2::new(166.0, 42.0),
-                    !busy && built,
-                )
-                .clicked()
-                {
-                    let args = build_run_args(self.cfg.effective_online_mode(), true);
-                    self.run_action("2v2 Online Training", args);
-                }
-
-                if secondary_button(
-                    ui,
-                    "Offline Benchmark (15s)",
-                    Vec2::new(178.0, 42.0),
-                    !busy && built,
-                )
-                .clicked()
-                {
-                    self.run_action(
-                        "Offline Benchmark",
-                        vec![
-                            "bench".to_string(),
-                            "--seconds".to_string(),
-                            "15".to_string(),
-                            "--fps".to_string(),
-                            self.cfg.fps_cap.to_string(),
-                        ],
-                    );
-                }
-
-                let build_lbl = if built {
-                    "Rebuild Native Client"
-                } else {
-                    "Build Native Client"
-                };
-                if secondary_button(ui, build_lbl, Vec2::new(170.0, 42.0), !busy).clicked() {
-                    self.run_action("Native Build", vec!["build".to_string()]);
-                }
-            });
-        });
-
-        ui.add_space(14.0);
-
-        // KPI metrics strip
-        if let Some(ref t) = self.telemetry {
-            ui.columns(4, |cols| {
-                let fps_col = if t.fps >= (self.cfg.fps_cap.max(60) as f64) * 0.95 {
-                    STATUS_OK
-                } else {
-                    STATUS_WARN
-                };
-                kpi_tile(
-                    &mut cols[0],
-                    "Frame Rate",
-                    &format!("{:.1}", t.fps),
-                    &format!("avg {:.2} ms  |  {}", t.avg_ms, t.renderer.to_uppercase()),
-                    fps_col,
-                );
-                let p99_col = if t.hitches == 0 {
-                    accent
-                } else {
-                    STATUS_WARN
-                };
-                kpi_tile(
-                    &mut cols[1],
-                    "Frame Pacing",
-                    &format!("{:.2} ms", t.p99_ms),
-                    &format!("p50 {:.2}  |  p95 {:.2}  |  {} hitches", t.p50_ms, t.p95_ms, t.hitches),
-                    p99_col,
-                );
-                let hw_val = if t.cpu_percent >= 0.0 || t.gpu_percent >= 0.0 {
-                    let c = if t.cpu_percent >= 0.0 {
-                        format!("{:.0}%", t.cpu_percent)
-                    } else {
-                        "--".to_string()
-                    };
-                    let g = if t.gpu_percent >= 0.0 {
-                        format!("{:.0}%", t.gpu_percent)
-                    } else {
-                        "--".to_string()
-                    };
-                    format!("{c} / {g}")
-                } else {
-                    "--".to_string()
-                };
-                kpi_tile(
-                    &mut cols[2],
-                    "CPU / GPU Load",
-                    &hw_val,
-                    &t.arch,
-                    TEXT_PRIMARY,
-                );
-                let mem_val = if t.rss_mb > 0.0 {
-                    format!("{:.0} MiB", t.rss_mb)
-                } else {
-                    format!("{:.0} MiB", t.memory_mb)
-                };
-                kpi_tile(
-                    &mut cols[3],
-                    "Memory",
-                    &mem_val,
-                    &format!("GC {:.1} MiB  |  {} deferred", t.memory_mb, t.suppressed_gc_calls),
-                    TEXT_PRIMARY,
-                );
-            });
-            ui.add_space(14.0);
-        }
-
-        // Live console card
-        card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(theme::heavy("Live Output", 19.0).color(theme::CYAN));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if secondary_button(ui, "Clear", Vec2::new(64.0, 24.0), !self.logs.is_empty())
-                        .clicked()
-                    {
-                        self.logs.clear();
-                    }
-                });
-            });
-            ui.add_space(6.0);
-            render_console_box(ui, &self.logs, accent, 210.0);
-        });
-    }
-
-    fn ui_settings(&mut self, ui: &mut egui::Ui) {
-        let accent = self.platform.accent_color();
-        let dirty = self.has_unsaved_changes();
-
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                page_header(ui, "Settings", "Engine tuning, display pipeline, and OS-exclusive configuration.");
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if dirty {
-                    pill(ui, "UNSAVED CHANGES", STATUS_WARN);
-                } else {
-                    pill(ui, "SAVED", STATUS_OK);
-                }
-            });
-        });
-
-        ui.add_space(14.0);
-
-        // Two columns when the window is wide enough, as in the mockup; stacked otherwise.
-        if ui.available_width() >= 1060.0 {
-            ui.columns(2, |cols| {
-                let (left, right) = cols.split_at_mut(1);
-                self.settings_graphics_card(&mut left[0]);
-                left[0].add_space(14.0);
-                self.settings_engine_card(&mut left[0]);
-                self.settings_platform_card(&mut right[0]);
-            });
-        } else {
-            self.settings_graphics_card(ui);
-            ui.add_space(14.0);
-            self.settings_platform_card(ui);
-            ui.add_space(14.0);
-            self.settings_engine_card(ui);
-        }
-
-        ui.add_space(14.0);
-
-        ui.horizontal(|ui| {
-            if primary_button(ui, "Save Settings", accent, Vec2::new(144.0, 36.0), true).clicked() {
-                self.persist_config();
-            }
-            if secondary_button(ui, "Reset OS Defaults", Vec2::new(156.0, 36.0), true).clicked() {
-                self.cfg = DopamineConfig::for_platform(
-                    self.platform.default_renderer(),
-                    self.platform.default_audio_mode(),
-                );
-                self.extra_args_buf.clear();
-                self.persist_config();
-            }
-        });
-    }
-
-    fn settings_graphics_card(&mut self, ui: &mut egui::Ui) {
-        // 1. Graphics & Display card
-        card(ui, |ui| {
-            section_header(
-                ui,
-                "Graphics & Display",
-                "Renderer backend, frame rate ceiling, and in-game HUD overlay.",
-                None,
-            );
-
-            let renderers = self.platform.supported_renderers();
-            let selected_renderer_label = renderers
-                .iter()
-                .find(|(id, _)| *id == self.cfg.renderer)
-                .map(|(_, lbl)| (*lbl).to_string())
-                .unwrap_or_else(|| self.cfg.renderer.clone());
-
-            setting_row(
-                ui,
-                "Graphics Backend",
-                "Native rendering driver compiled for this OS.",
-                |ui| {
-                    egui::ComboBox::from_id_salt("renderer")
-                        .selected_text(selected_renderer_label)
-                        .show_ui(ui, |ui| {
-                            for (id, lbl) in renderers {
-                                ui.selectable_value(&mut self.cfg.renderer, (*id).to_string(), *lbl);
-                            }
-                        });
-                },
-            );
-            ui.separator();
-
-            setting_row(
-                ui,
-                "Display Mode",
-                "Window presentation mode on launch.",
-                |ui| {
-                    egui::ComboBox::from_id_salt("display_mode")
-                        .selected_text(&self.cfg.display_mode)
-                        .show_ui(ui, |ui| {
-                            for (val, lbl) in [
-                                ("game", "Game Default"),
-                                ("borderless", "Borderless Fullscreen"),
-                                ("fullscreen", "Exclusive Fullscreen"),
-                                ("windowed", "Windowed"),
-                            ] {
-                                ui.selectable_value(&mut self.cfg.display_mode, val.to_string(), lbl);
-                            }
-                        });
-                },
-            );
-            ui.separator();
-
-            setting_row(
-                ui,
-                "Target FPS Cap",
-                "Match or exceed your monitor refresh rate.",
-                |ui| {
-                    ui.add(
-                        egui::DragValue::new(&mut self.cfg.fps_cap)
-                            .range(0..=500)
-                            .suffix(" fps"),
-                    );
-                },
-            );
-            // Presets on their own line, as in the game's option pickers.
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                for preset in [60u32, 120, 144, 240, 0] {
-                    let lbl = if preset == 0 {
-                        "Max".to_string()
-                    } else {
-                        preset.to_string()
-                    };
-                    if choice_button(ui, &lbl, self.cfg.fps_cap == preset).clicked() {
-                        self.cfg.fps_cap = preset;
-                    }
-                }
-                ui.label(
-                    RichText::new("0 = uncapped")
-                        .monospace()
-                        .size(12.0)
-                        .color(TEXT_SECONDARY),
-                );
-            });
-            ui.add_space(4.0);
-            ui.separator();
-
-            setting_row(
-                ui,
-                "VSync",
-                "Synchronize swaps to vertical blank (adds 1-2 frames latency).",
-                |ui| {
-                    toggle(ui, &mut self.cfg.vsync);
-                },
-            );
-            ui.separator();
-
-            setting_row(
-                ui,
-                "Direct-Present Fast Path",
-                "Skip redundant fullscreen backbuffer blit copies when screenshots are inactive.",
-                |ui| {
-                    toggle(ui, &mut self.cfg.direct_present);
-                },
-            );
-            ui.separator();
-
-            setting_row(
-                ui,
-                "In-Game Performance Overlay",
-                "Press F10 live in-game to cycle off / compact / full.",
-                |ui| {
-                    if self.cfg.perf_overlay != "off" {
-                        egui::ComboBox::from_id_salt("perf_overlay_pos")
-                            .width(120.0)
-                            .selected_text(&self.cfg.perf_overlay_pos)
-                            .show_ui(ui, |ui| {
-                                for p in ["top-left", "top-right", "bottom-left", "bottom-right"] {
-                                    ui.selectable_value(
-                                        &mut self.cfg.perf_overlay_pos,
-                                        p.to_string(),
-                                        p,
-                                    );
-                                }
-                            });
-                    }
-                    egui::ComboBox::from_id_salt("perf_overlay")
-                        .width(150.0)
-                        .selected_text(&self.cfg.perf_overlay)
-                        .show_ui(ui, |ui| {
-                            for (val, desc) in [
-                                ("off", "Off"),
-                                ("compact", "Compact"),
-                                ("full", "Full + Graph"),
-                            ] {
-                                ui.selectable_value(
-                                    &mut self.cfg.perf_overlay,
-                                    val.to_string(),
-                                    desc,
-                                );
-                            }
-                        });
-                },
-            );
-        });
-    }
-
-    fn settings_platform_card(&mut self, ui: &mut egui::Ui) {
-        let accent = self.platform.accent_color();
-        // 2. OS-Exclusive settings card (rendered by the active OS launcher crate!)
-        accent_card(ui, accent, |ui| {
-            section_header(
-                ui,
-                self.platform.exclusive_section_title(),
-                self.platform.exclusive_section_subtitle(),
-                Some((&self.platform.edition_badge(), accent)),
-            );
-
-            // Audio bridge mode (valid modes filtered strictly per OS)
-            let audio_modes = self.platform.supported_audio_modes();
-            let selected_audio_label = audio_modes
-                .iter()
-                .find(|(id, _)| *id == self.cfg.audio_mode)
-                .map(|(_, lbl)| (*lbl).to_string())
-                .unwrap_or_else(|| self.cfg.audio_mode.clone());
-
-            setting_row(
-                ui,
-                "Wwise Audio Backend",
-                "Audio bridge mode supported on this platform.",
-                |ui| {
-                    egui::ComboBox::from_id_salt("audio_mode")
-                        .selected_text(selected_audio_label)
-                        .show_ui(ui, |ui| {
-                            for (id, lbl) in audio_modes {
-                                ui.selectable_value(
-                                    &mut self.cfg.audio_mode,
-                                    (*id).to_string(),
-                                    *lbl,
-                                );
-                            }
-                        });
-                },
-            );
-            ui.separator();
-
-            self.platform.render_exclusive_settings(ui, &mut self.cfg);
-        });
-    }
-
-    fn settings_engine_card(&mut self, ui: &mut egui::Ui) {
-        // 3. Engine, GC & Network card
-        card(ui, |ui| {
-            section_header(
-                ui,
-                "Engine, GC & Rollback Network",
-                "Low-level runtime tuning shared across all platforms.",
-                None,
-            );
-
-            setting_row(
-                ui,
-                "Precision Frame Pacer",
-                "Adaptive monotonic deadline sleep + micro-spin tail instead of busy yields.",
-                |ui| {
-                    toggle(ui, &mut self.cfg.precision_pacer);
-                },
-            );
-            ui.separator();
-
-            setting_row(
-                ui,
-                "GC Heap Floor",
-                "Minimum HashLink heap size before full collections trigger.",
-                |ui| {
-                    ui.add(
-                        egui::Slider::new(&mut self.cfg.gc_min_base_mb, 64..=512).suffix(" MiB"),
-                    );
-                },
-            );
-            ui.separator();
-
-            setting_row(
-                ui,
-                "Mid-Match GC Deferral",
-                "Suppress manual stop-the-world GC calls during active combat frames.",
-                |ui| {
-                    toggle(ui, &mut self.cfg.gc_defer_in_match);
-                },
-            );
-            ui.separator();
-
-            setting_row(
-                ui,
-                "Low-Latency Rollback UDP Socket",
-                "Dedicated receive ringbuffer thread + 512 KB buffers + DSCP EF QoS.",
-                |ui| {
-                    toggle(ui, &mut self.cfg.fast_net);
-                },
-            );
-            ui.separator();
-
-            setting_row(
-                ui,
-                "Online Mode",
-                "Official (BMG servers + Steam P2P training), P2P Only (blocks BMG servers, keeps Steam P2P), or Offline (no network).",
-                |ui| {
-                    let cur = self.cfg.effective_online_mode();
-                    let label = match cur {
-                        "p2p" => "P2P Only (No BMG)",
-                        "offline" => "Offline (Isolated)",
-                        _ => "Official + P2P",
-                    };
-                    let mut chosen = cur;
-                    egui::ComboBox::from_id_salt("online_mode_combo")
-                        .selected_text(label)
-                        .width(190.0)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut chosen, "official", "Official + P2P");
-                            ui.selectable_value(&mut chosen, "p2p", "P2P Only (No BMG)");
-                            ui.selectable_value(&mut chosen, "offline", "Offline (Isolated)");
-                        });
-                    if chosen != cur {
-                        self.cfg.set_online_mode(chosen);
-                    }
-                },
-            );
-            ui.separator();
-
-            setting_row(
-                ui,
-                "Extra Launch Flags",
-                "Space-separated raw arguments passed to the client binary.",
-                |ui| {
-                    ui.add(
-                        theme::dark_input(egui::TextEdit::singleline(&mut self.extra_args_buf))
-                            .desired_width(240.0)
-                            .hint_text("-unlockfps ..."),
-                    );
-                },
-            );
-        });
-    }
-
-    fn ui_mods(&mut self, ui: &mut egui::Ui) {
-        let accent = self.platform.accent_color();
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                page_header(ui, "Local Mod Overrides", "Non-destructive symlink overrides from build/mods/ into build/mods-active/ without modifying Steam files.",);
-            });
-        });
-
-        ui.add_space(12.0);
-        let importing = self.mod_import_rx.is_some();
-        ui.horizontal(|ui| {
-            if primary_button(
-                ui,
-                if importing { "Adding Mod..." } else { "Add Mod" },
-                accent,
-                Vec2::new(124.0, 34.0),
-                !importing,
-            )
-            .clicked()
-            {
-                self.start_mod_import();
-            }
-            if secondary_button(ui, "Open Mod Folder", Vec2::new(146.0, 34.0), true).clicked() {
-                let mods_dir = self.root.join("build/mods");
-                if let Err(e) = fs::create_dir_all(&mods_dir) {
-                    self.status_banner = format!("Failed to create mods folder: {e}");
-                } else {
-                    self.mods = scan_mods(&self.root);
-                    match self.platform.open_folder(&mods_dir) {
-                        Ok(()) => {
-                            self.status_banner =
-                                format!("Opened mods folder: {}", mods_dir.display());
-                        }
-                        Err(e) => self.status_banner = format!("Open folder error: {e}"),
-                    }
-                }
-            }
-            if secondary_button(ui, "Refresh List", Vec2::new(118.0, 34.0), true).clicked() {
-                self.mods = scan_mods(&self.root);
-            }
-        });
-
-        ui.add_space(14.0);
-
-        if self.mods.is_empty() {
-            card(ui, |ui| {
-                ui.label(theme::heavy("No local mods installed", 17.5));
-                ui.label(
-                    RichText::new("Place mod folders under build/mods/<ModName>/ or .bmod files in build/mods/ (map art, SWF, .bmod, or audio overrides), then click Refresh List.")
-                        .size(12.0)
-                        .color(TEXT_MUTED),
-                );
-            });
-            return;
-        }
-
-        let mods_clone = self.mods.clone();
-        for m in mods_clone {
-            card(ui, |ui| {
-                let mut enabled = m.enabled;
-                ui.horizontal(|ui| {
-                    let flipped = toggle(ui, &mut enabled).changed();
-                    ui.label(theme::heavy(&m.name, 17.0).color(TEXT_PRIMARY));
-                    if flipped {
-                        match set_mod_enabled(&self.root, &m, enabled) {
-                            Ok(()) => {
-                                self.status_banner = format!(
-                                    "Mod '{}' {}",
-                                    m.name,
-                                    if enabled { "enabled" } else { "disabled" }
-                                );
-                                self.mods = scan_mods(&self.root);
-                            }
-                            Err(e) => self.status_banner = format!("Mod toggle error: {e}"),
-                        }
-                    }
-                    ui.label(
-                        RichText::new(&m.summary)
-                            .monospace()
-                            .size(11.5)
-                            .color(TEXT_MUTED),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if m.enabled {
-                            pill(ui, "ACTIVE", STATUS_OK);
-                        } else {
-                            pill(ui, "DISABLED", TEXT_MUTED);
-                        }
-                    });
-                });
-            });
-            ui.add_space(8.0);
-        }
-    }
-
-    fn ui_telemetry(&mut self, ui: &mut egui::Ui) {
-        let accent = self.platform.accent_color();
-        let busy = self.runner.is_busy();
-        let built = self.client_built();
-
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                page_header(ui, "Frame-Time Telemetry", "Live metrics sampled from build/storage/dopamine-telemetry.json.");
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if primary_button(
-                    ui,
-                    "Run 20s Benchmark",
-                    accent,
-                    Vec2::new(164.0, 34.0),
-                    !busy && built,
-                )
-                .clicked()
-                {
-                    self.run_action(
-                        "Benchmark",
-                        vec![
-                            "bench".to_string(),
-                            "--seconds".to_string(),
-                            "20".to_string(),
-                            "--fps".to_string(),
-                            self.cfg.fps_cap.to_string(),
-                        ],
-                    );
-                }
-                if secondary_button(ui, "Refresh", Vec2::new(88.0, 34.0), true).clicked() {
-                    self.refresh_disk_state();
-                }
-            });
-        });
-
-        ui.add_space(14.0);
-
-        if let Some(ref t) = self.telemetry {
-            ui.columns(4, |cols| {
-                kpi_tile(
-                    &mut cols[0],
-                    "FPS",
-                    &format!("{:.1}", t.fps),
-                    &format!("{} frames  |  {:.1}s", t.total_frames, t.uptime_sec),
-                    STATUS_OK,
-                );
-                kpi_tile(
-                    &mut cols[1],
-                    "p50 / p95",
-                    &format!("{:.2} ms", t.p50_ms),
-                    &format!("p95 {:.2} ms  |  avg {:.2} ms", t.p95_ms, t.avg_ms),
-                    accent,
-                );
-                kpi_tile(
-                    &mut cols[2],
-                    "p99 / Max",
-                    &format!("{:.2} ms", t.p99_ms),
-                    &format!("max {:.2} ms  |  {} hitches", t.max_ms, t.hitches),
-                    if t.hitches == 0 { STATUS_OK } else { STATUS_WARN },
-                );
-                kpi_tile(
-                    &mut cols[3],
-                    "System",
-                    &format!(
-                        "{} / {}",
-                        if t.cpu_percent >= 0.0 {
-                            format!("{:.0}%", t.cpu_percent)
-                        } else {
-                            "--".to_string()
-                        },
-                        if t.gpu_percent >= 0.0 {
-                            format!("{:.0}%", t.gpu_percent)
-                        } else {
-                            "--".to_string()
-                        }
-                    ),
-                    &format!(
-                        "RAM {:.0} MiB  |  GC {:.1} MiB",
-                        if t.rss_mb > 0.0 { t.rss_mb } else { t.memory_mb },
-                        t.memory_mb
-                    ),
-                    TEXT_PRIMARY,
-                );
-            });
-
-            ui.add_space(14.0);
-            if t.frame_history_ms.len() >= 2 {
-                let hist: VecDeque<f64> = t.frame_history_ms.iter().copied().collect();
-                let target = if self.cfg.fps_cap > 0 {
-                    let ms = 1000.0 / self.cfg.fps_cap as f64;
-                    Some((ms, if self.cfg.fps_cap == 120 { "120 Hz (8.33 ms)" } else { "target cap" }))
-                } else {
-                    None
-                };
-                draw_area_chart(ui, "Recent Frame Times", " ms", &hist, accent, target);
-                ui.add_space(10.0);
-            }
-            draw_area_chart(ui, "Session FPS Trend", " fps", &self.fps_history, STATUS_OK, None);
-            ui.add_space(10.0);
-            draw_area_chart(
-                ui,
-                "p99 Frame Time Trend",
-                " ms",
-                &self.p99_history,
-                STATUS_WARN,
-                None,
-            );
-        } else {
-            card(ui, |ui| {
-                ui.label(theme::heavy("No telemetry recorded yet", 17.5));
-                ui.label(
-                    RichText::new("Launch the client or run a benchmark to populate dopamine-telemetry.json.")
-                        .size(12.0)
-                        .color(TEXT_MUTED),
-                );
-            });
-        }
-    }
-
-    fn ui_updates(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let accent = self.platform.accent_color();
-        let busy = self.runner.is_busy();
-        let checking = self.update_check_rx.is_some();
-        let expected_asset = self.platform.updater_asset_name();
-
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                page_header(ui, "Updates", "Pull the latest OS updater binary from GitHub Releases to update dependencies, pull modifications, and rebuild DopamineBH Studio.",);
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.update_ready_to_restart {
-                    pill(ui, "RESTART REQUIRED", STATUS_OK);
-                } else if busy && self.active_is_update {
-                    pill(ui, "UPDATING", accent);
-                } else if checking {
-                    pill(ui, "CHECKING", accent);
-                } else if let Some(ref info) = self.update_check {
-                    if info.update_available {
-                        pill(ui, "UPDATE AVAILABLE", STATUS_WARN);
-                    } else {
-                        pill(ui, "UP TO DATE", STATUS_OK);
-                    }
-                } else {
-                    pill(ui, "NOT CHECKED", TEXT_MUTED);
-                }
-            });
-        });
-
-        ui.add_space(14.0);
-
-        accent_card(ui, accent, |ui| {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_max_width((ui.available_width() - 220.0).max(240.0));
-                    ui.label(
-                        theme::heavy(&format!("Installed: {}", self.installed_version), 19.0)
-                            .color(TEXT_PRIMARY),
-                    );
-                    ui.label(
-                        RichText::new(format!(
-                            "{}  |  Repo: {}  |  Updater asset: {}",
-                            self.install_mode,
-                            update_repo(),
-                            expected_asset
-                        ))
-                        .monospace()
-                        .size(11.5)
-                        .color(TEXT_SECONDARY),
-                    );
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if secondary_button(
-                        ui,
-                        if checking {
-                            "Checking..."
-                        } else {
-                            "Check for Updates"
-                        },
-                        Vec2::new(152.0, 34.0),
-                        !checking && !busy,
-                    )
-                    .clicked()
-                    {
-                        self.start_update_check();
-                    }
-                });
-            });
-
-            if let Some(ref err) = self.update_check_error {
-                ui.add_space(10.0);
-                ui.label(RichText::new(err).size(12.0).color(STATUS_ERR));
-            }
-
-            if let Some(info) = self.update_check.clone() {
-                ui.add_space(10.0);
-                ui.separator();
-                ui.add_space(8.0);
-
-                ui.horizontal(|ui| {
-                    let heading = if info.release_name.trim().is_empty() {
-                        format!("Latest Release: {}", info.latest_tag)
-                    } else {
-                        format!("Latest Release: {} ({})", info.latest_tag, info.release_name)
-                    };
-                    ui.label(theme::heavy(&heading, 17.5).color(TEXT_PRIMARY));
-                    if !info.published_at.is_empty() {
-                        ui.label(
-                            RichText::new(format!("published {}", info.published_at))
-                                .monospace()
-                                .size(11.0)
-                                .color(TEXT_MUTED),
-                        );
-                    }
-                });
-
-                ui.add_space(6.0);
-                match &info.updater_asset {
-                    Some(asset) => {
-                        let mb = asset.size as f64 / (1024.0 * 1024.0);
-                        let sha_note = if info.checksums_asset.is_some() {
-                            "SHA256SUMS.txt verification enabled"
-                        } else {
-                            "no SHA256SUMS.txt in release"
-                        };
-                        ui.label(
-                            RichText::new(format!(
-                                "Matched updater: {} ({:.2} MB)  |  {}",
-                                asset.name, mb, sha_note
-                            ))
-                            .monospace()
-                            .size(11.5)
-                            .color(STATUS_OK),
-                        );
-                    }
-                    None => {
-                        ui.label(
-                            RichText::new(format!(
-                                "Release {} does not contain {}. Wait for a release built with the updater CI job.",
-                                info.latest_tag, info.expected_asset_name
-                            ))
-                            .size(12.0)
-                            .color(STATUS_WARN),
-                        );
-                    }
-                }
-
-                if !info.skipped_installers.is_empty() {
-                    ui.label(
-                        RichText::new(format!(
-                            "Ignored {} Setup installer asset(s): {}",
-                            info.skipped_installers.len(),
-                            info.skipped_installers.join(", ")
-                        ))
-                        .size(11.5)
-                        .color(TEXT_MUTED),
-                    );
-                }
-
-                if !info.notes.trim().is_empty() {
-                    ui.add_space(8.0);
-                    egui::Frame::new()
-                        .fill(BG_TERMINAL)
-        .stroke(Stroke::new(1.5_f32, theme::with_alpha(theme::CAPTION, 70)))
-                        .inner_margin(Margin::same(10))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            egui::ScrollArea::vertical()
-                                .id_salt("release_notes_scroll")
-                                .max_height(110.0)
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new(info.notes.trim())
-                                            .size(11.5)
-                                            .color(TEXT_SECONDARY),
-                                    );
-                                });
-                        });
-                }
-
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    let has_updater = info.updater_asset.is_some();
-                    let btn_lbl = if info.update_available {
-                        format!("Download & Update to {}", info.latest_tag)
-                    } else {
-                        format!("Re-run Updater ({})", info.latest_tag)
-                    };
-                    if primary_button(
-                        ui,
-                        &btn_lbl,
-                        accent,
-                        Vec2::new(230.0, 38.0),
-                        !busy && !checking && has_updater,
-                    )
-                    .clicked()
-                    {
-                        self.start_updater_run(info);
-                    }
-
-                    if self.update_ready_to_restart
-                        && primary_button(
-                            ui,
-                            "Restart DopamineBH Studio",
-                            STATUS_OK,
-                            Vec2::new(210.0, 38.0),
-                            !busy,
-                        )
-                        .clicked()
-                    {
-                        match self.restart_launcher() {
-                            Ok(()) => {
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                            }
-                            Err(e) => {
-                                self.status_banner = format!("Restart failed: {e}");
-                            }
-                        }
-                    }
-                });
-            }
-        });
-
-        ui.add_space(14.0);
-
-        card(ui, |ui| {
-            section_header(
-                ui,
-                "Update Process Options",
-                "Passed directly to the downloaded release updater binary.",
-                None,
-            );
-            setting_row(
-                ui,
-                "Update Dependencies If Needed",
-                "Checks system libraries, auto-installs Rust/cargo via rustup if missing, and syncs .tools/ via dopamine.py setup.",
-                |ui| {
-                    toggle(ui, &mut self.update_deps_opt);
-                },
-            );
-            ui.separator();
-            setting_row(
-                ui,
-                "Also Rebuild Native Brawlhalla Client",
-                "Runs `dopamine.py build` after rebuilding the launcher so game runtime changes take effect immediately.",
-                |ui| {
-                    toggle(ui, &mut self.update_rebuild_client_opt);
-                },
-            );
-        });
-
-        ui.add_space(14.0);
-        card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(theme::heavy("Updater Output", 19.0).color(theme::CYAN));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if secondary_button(ui, "Clear", Vec2::new(64.0, 24.0), !self.logs.is_empty())
-                        .clicked()
-                    {
-                        self.logs.clear();
-                    }
-                });
-            });
-            ui.add_space(6.0);
-            render_console_box(ui, &self.logs, accent, 220.0);
-        });
-    }
-
-    fn ui_diagnostics(&mut self, ui: &mut egui::Ui) {
-        let accent = self.platform.accent_color();
-        let busy = self.runner.is_busy();
-
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                page_header(ui, "Diagnostics & Toolchain", "");
-                ui.label(
-                    RichText::new(format!(
-                        "Workspace: {}   |   OS Launcher: {}",
-                        self.root.display(),
-                        self.platform.os_id()
-                    ))
-                    .monospace()
-                    .size(11.5)
-                    .color(TEXT_MUTED),
-                );
-            });
-        });
-
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            if primary_button(ui, "Run Doctor", accent, Vec2::new(124.0, 34.0), !busy).clicked() {
-                self.run_action("Doctor", vec!["doctor".to_string()]);
-            }
-            if secondary_button(ui, "Run All Tests", Vec2::new(132.0, 34.0), !busy).clicked() {
-                self.run_action("Test Suite", vec!["test".to_string()]);
-            }
-            if secondary_button(ui, "Clear Console", Vec2::new(124.0, 34.0), !self.logs.is_empty())
-                .clicked()
-            {
-                self.logs.clear();
-            }
-        });
-
-        ui.add_space(14.0);
-        card(ui, |ui| {
-            render_console_box(ui, &self.logs, accent, 420.0);
-        });
-    }
-}
-
-fn render_console_box(ui: &mut egui::Ui, logs: &VecDeque<String>, accent: Color32, height: f32) {
-    egui::Frame::new()
-        .fill(BG_TERMINAL)
-        .stroke(Stroke::new(1.5_f32, theme::with_alpha(theme::CAPTION, 70)))
-        .inner_margin(Margin::same(12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            egui::ScrollArea::vertical()
-                .stick_to_bottom(true)
-                .min_scrolled_height(height)
-                .max_height(height)
-                .show(ui, |ui| {
-                    if logs.is_empty() {
-                        ui.label(
-                            RichText::new("No output yet. Trigger a build, launch, or doctor check.")
-                                .monospace()
-                                .size(11.5)
-                                .color(TEXT_MUTED),
-                        );
-                        return;
-                    }
-                    for line in logs {
-                        let col = if line.starts_with("step ") {
-                            accent
-                        } else if line.starts_with("$ ") {
-                            TEXT_PRIMARY
-                        } else if line.contains("[err]") || line.contains("FAILED") || line.contains("ERROR") {
-                            STATUS_ERR
-                        } else if line.contains("[PASS]") || line.contains("complete") || line.trim() == "OK" {
-                            STATUS_OK
-                        } else {
-                            TEXT_SECONDARY
-                        };
-                        ui.label(RichText::new(line).monospace().size(11.5).color(col));
-                    }
-                });
-        });
-}
-
-fn build_run_args(online_mode: &str, open_online_training: bool) -> Vec<String> {
+pub(crate) fn build_run_args(online_mode: &str, open_online_training: bool) -> Vec<String> {
     let mut args = vec!["run".to_string()];
     if open_online_training {
         // Offline mode disables Steam P2P, so promote to P2P Only (BMG servers remain blocked).
@@ -1855,6 +614,7 @@ pub fn run_launcher<P: PlatformLauncher + 'static>(platform: P) -> eframe::Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eframe::egui::Color32;
 
     struct DummyPlatform;
     impl PlatformLauncher for DummyPlatform {

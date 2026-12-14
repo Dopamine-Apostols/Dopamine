@@ -51,6 +51,9 @@ class Clipboard {
 	}
 
 	public function setData(format:openfl.desktop.ClipboardFormats, data:flash.utils.Object, serializable:Bool = true):Bool {
+		#if dopamine_official
+		if (system && Std.isOfType(data, flash.display.BitmapData)) return port.runtime.NcWindow.clipboardBitmap(data);
+		#end
 		if (system && isText(format)) return hxd.System.setClipboardText(data == null ? "" : Std.string(data));
 		this.data.set(key(format), data);
 		return true;

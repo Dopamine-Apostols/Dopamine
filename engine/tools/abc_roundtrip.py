@@ -27,7 +27,12 @@ import tempfile
 import zlib
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+_SOURCE_ROOT = Path(__file__).resolve().parent.parent
+if str(_SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SOURCE_ROOT))
+from tools import workspace_paths
+
+ROOT = workspace_paths.work_root()
 EXE = ".exe" if os.name == "nt" else ""
 LOCAL_RABCDASM = ROOT / ".tools/rabcdasm/bin"
 

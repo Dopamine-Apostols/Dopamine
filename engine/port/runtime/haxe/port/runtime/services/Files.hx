@@ -5,7 +5,11 @@ import haxe.io.Bytes;
 class Files {
     public static function exists(path:String):Bool {
         #if sys
-        return path != "" && sys.FileSystem.exists(path);
+        if (path == "") return false;
+        #if dopamine_official
+        if (port.runtime.ModManager.existsOverride(path)) return true;
+        #end
+        return sys.FileSystem.exists(path);
         #else
         return false;
         #end
@@ -13,6 +17,9 @@ class Files {
 
     public static function isDirectory(path:String):Bool {
         #if sys
+        #if dopamine_official
+        if (port.runtime.ModManager.existsOverride(path)) return false;
+        #end
         return exists(path) && sys.FileSystem.isDirectory(path);
         #else
         return false;
@@ -21,6 +28,10 @@ class Files {
 
     public static function size(path:String):Float {
         #if sys
+        #if dopamine_official
+        var modSize = port.runtime.ModManager.sizeOverride(path);
+        if (modSize >= 0) return modSize;
+        #end
         return exists(path) && !isDirectory(path) ? sys.FileSystem.stat(path).size : 0;
         #else
         return 0;
@@ -104,6 +115,10 @@ class Files {
 
     public static function readBytes(path:String):Bytes {
         #if sys
+        #if dopamine_official
+        var modBytes = port.runtime.ModManager.readBytesOverride(path);
+        if (modBytes != null) return modBytes;
+        #end
         if (!exists(path) || isDirectory(path)) throw new ServiceError(3003, "File does not exist: " + path);
         return sys.io.File.getBytes(path);
         #else

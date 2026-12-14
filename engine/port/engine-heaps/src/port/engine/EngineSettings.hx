@@ -1,10 +1,10 @@
 package port.engine;
 
 class EngineSettings {
-	public static final RENDERERS = ["opengl", "dx11", "dx12", "vulkan"];
+	public static final RENDERERS = ["metal", "opengl", "dx11", "dx12", "vulkan"];
 	public static final DISPLAY_MODES = ["game", "windowed", "borderless", "fullscreen"];
 
-	public var renderer:String = #if hlsdl "opengl" #else "dx11" #end;
+	public var renderer:String = #if (hlsdl && dopamine_metal) "metal" #elseif hlsdl "opengl" #else "dx11" #end;
 	public var displayMode:String = "game";
 	public var vsync:Bool = true;
 	public var monitor:Int = -1;

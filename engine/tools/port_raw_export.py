@@ -28,13 +28,14 @@ import sys
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+_SOURCE_ROOT = Path(__file__).resolve().parents[1]
+if str(_SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SOURCE_ROOT))
 
-from tools import port_haxe_compile, port_hl_run
+from tools import port_haxe_compile, port_hl_run, workspace_paths
 
-DEFAULT_GAME = ROOT / "build" / "game-test" / "port"
+ROOT = workspace_paths.work_root()
+DEFAULT_GAME = workspace_paths.game_test_dir()
 MARKER = "bh-raw-game.txt"
 ENGINE_MARKER = "bh-port-engine.txt"
 HEAPS_MARKER = "bh-port-engine-heaps.txt"
@@ -390,7 +391,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-build", action="store_true", help="skip building with the engine's build.bat")
     parser.add_argument("--game-only", action="store_true",
                         help="only the raw game (the engine kit's Official build brings its own engine)")
-    parser.add_argument("--version", default="10.11",
+    parser.add_argument("--version", default=workspace_paths.default_version(),
                         help="the game version (11.00 through tools/port_version_build.py run; folders under "
                              "build/ only)")
     args = parser.parse_args(argv)

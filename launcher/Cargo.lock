@@ -789,7 +789,6 @@ version = "0.9.3"
 dependencies = [
  "dopamine-launcher-core",
  "eframe",
- "flate2",
 ]
 
 [[package]]
@@ -807,7 +806,6 @@ version = "0.9.3"
 dependencies = [
  "dopamine-launcher-core",
  "eframe",
- "flate2",
 ]
 
 [[package]]
@@ -815,6 +813,7 @@ name = "dopamine-launcher-core"
 version = "0.9.3"
 dependencies = [
  "eframe",
+ "flate2",
  "png",
  "serde",
  "serde_json",

@@ -5,11 +5,10 @@ mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 
+use dopamine_launcher_core::runner;
 use dopamine_launcher_core::updater::https_download_file;
-use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::thread;
+use std::process::Command;
 
 #[derive(Debug, Clone, Default)]
 pub struct DepStatus {
@@ -28,35 +27,7 @@ impl DepStatus {
     }
 }
 
-#[cfg(windows)]
-pub fn hide_window(cmd: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    cmd.creation_flags(CREATE_NO_WINDOW);
-}
-
-#[cfg(not(windows))]
-pub fn hide_window(_cmd: &mut Command) {}
-
-fn read_lossy_lines<R: Read, F: FnMut(String)>(reader: R, mut on_line: F) {
-    let mut br = BufReader::new(reader);
-    let mut buf = Vec::new();
-    loop {
-        buf.clear();
-        match br.read_until(b'\n', &mut buf) {
-            Ok(0) => break,
-            Ok(_) => {
-                while matches!(buf.last(), Some(b'\n' | b'\r')) {
-                    buf.pop();
-                }
-                on_line(String::from_utf8_lossy(&buf).into_owned());
-            }
-            Err(_) => break,
-        }
-    }
-}
-
-pub fn run_streamed(
+pub fn run_prefixed(
     program: &Path,
     args: &[String],
     cwd: Option<&Path>,
@@ -65,55 +36,21 @@ pub fn run_streamed(
 ) -> Result<i32, String> {
     println!("$ {} {}", program.display(), args.join(" "));
     let mut cmd = Command::new(program);
-    hide_window(&mut cmd);
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.args(args);
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
     for (k, v) in extra_env {
         cmd.env(k, v);
     }
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("failed to launch {}: {e}", program.display()))?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let err_prefix = prefix.to_string();
-
-    let err_thread = stderr.map(|se| {
-        thread::spawn(move || {
-            read_lossy_lines(se, |line| {
-                if err_prefix.is_empty() {
-                    println!("{line}");
-                } else {
-                    println!("{err_prefix} {line}");
-                }
-            });
-        })
-    });
-
-    if let Some(so) = stdout {
-        read_lossy_lines(so, |line| {
-            if prefix.is_empty() {
-                println!("{line}");
-            } else {
-                println!("{prefix} {line}");
-            }
-        });
-    }
-
-    if let Some(t) = err_thread {
-        let _ = t.join();
-    }
-
-    let status = child
-        .wait()
-        .map_err(|e| format!("wait failed for {}: {e}", program.display()))?;
-    Ok(status.code().unwrap_or(-1))
+    runner::run_streamed(&mut cmd, |line, _| {
+        if prefix.is_empty() {
+            println!("{line}");
+        } else {
+            println!("{prefix} {line}");
+        }
+    })
+    .map_err(|e| format!("{}: {e}", program.display()))
 }
 
 pub fn find_in_path(name: &str) -> Option<PathBuf> {
@@ -180,7 +117,7 @@ pub fn ensure_rust_toolchain() -> Result<PathBuf, String> {
             "--default-toolchain".to_string(),
             "stable-x86_64-pc-windows-gnullvm".to_string(),
         ];
-        let rc = run_streamed(&installer, &args, None, &[], "  [rustup]")?;
+        let rc = run_prefixed(&installer, &args, None, &[], "  [rustup]")?;
         let _ = std::fs::remove_file(&installer);
         if rc != 0 {
             return Err(format!("rustup-init.exe failed with exit code {rc}"));
@@ -200,7 +137,7 @@ pub fn ensure_rust_toolchain() -> Result<PathBuf, String> {
             "--default-toolchain".to_string(),
             "stable".to_string(),
         ];
-        let rc = run_streamed(Path::new("/bin/sh"), &args, None, &[], "  [rustup]")?;
+        let rc = run_prefixed(Path::new("/bin/sh"), &args, None, &[], "  [rustup]")?;
         let _ = std::fs::remove_file(&script);
         if rc != 0 {
             return Err(format!("rustup installer failed with exit code {rc}"));
@@ -260,7 +197,7 @@ pub fn sync_portable_toolchain(root: &Path, python: &Path) -> Result<(), String>
     }
     println!("Verifying/updating portable toolchain (.tools/) via dopamine.py setup...");
     let env = build_tool_env(Some(python));
-    let rc = run_streamed(
+    let rc = run_prefixed(
         python,
         &["-u".to_string(), cli.to_string_lossy().to_string(), "setup".to_string()],
         Some(root),

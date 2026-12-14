@@ -35,6 +35,11 @@ class Loader extends flash.display.DisplayObjectContainer {
 		var info = contentLoaderInfo;
 		var loaded:flash.display.DisplayObject;
 		if (isSwf(buffer)) {
+			#if dopamine_official
+			var swfSourcePath = port.runtime.ModManager.takeLoadedPath(buffer);
+			#else
+			var swfSourcePath:Null<String> = null;
+			#end
 			info.contentType = "application/x-shockwave-flash";
 			var domain = context != null && context.applicationDomain != null ? context.applicationDomain
 				: new flash.system.ApplicationDomain(flash.system.ApplicationDomain.currentDomain);
@@ -45,11 +50,11 @@ class Loader extends flash.display.DisplayObjectContainer {
 				info.bytesLoaded = buffer.length;
 				info.bytesTotal = buffer.length;
 				complete(job.wait, function() {
-					return swfLoaded(new port.runtime.swf.SwfLibrary(job.source, job.length, null, job.body), domain, job.length);
+					return swfLoaded(new port.runtime.swf.SwfLibrary(job.source, job.length, null, job.body), domain, job.length, swfSourcePath);
 				});
 				return;
 			}
-			loaded = swfLoaded(new port.runtime.swf.SwfLibrary(buffer, buffer.length), domain, buffer.length);
+			loaded = swfLoaded(new port.runtime.swf.SwfLibrary(buffer, buffer.length), domain, buffer.length, swfSourcePath);
 		} else {
 			var bytes = haxe.io.Bytes.alloc(buffer.length);
 			var source:haxe.io.Bytes = buffer;
@@ -76,8 +81,11 @@ class Loader extends flash.display.DisplayObjectContainer {
 		complete(null, function() return loaded);
 	}
 
-	function swfLoaded(library:port.runtime.swf.SwfLibrary, domain:flash.system.ApplicationDomain, length:Int):flash.display.DisplayObject {
+	function swfLoaded(library:port.runtime.swf.SwfLibrary, domain:flash.system.ApplicationDomain, length:Int, ?sourcePath:String):flash.display.DisplayObject {
 		port.runtime.swf.SwfSymbols.register(domain, library);
+		#if dopamine_official
+		port.runtime.ModManager.applySwfOverlays(sourcePath, domain, library);
+		#end
 		contentLoaderInfo.frameRate = library.frameRate;
 		if (traceLoads) port.engine.BootLog.log("load: SWF " + swfsLoaded + ", " + length + " bytes, "
 			+ library.tagCount + " tags, first symbol " + firstSymbol(library) + ", into "

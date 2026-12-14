@@ -21,13 +21,18 @@ import subprocess
 import sys
 import time
 
-ROOT = Path(__file__).resolve().parents[1]
+_SOURCE_ROOT = Path(__file__).resolve().parents[1]
+if str(_SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SOURCE_ROOT))
+from tools import workspace_paths
+
+ROOT = workspace_paths.work_root()
 LIME = ROOT / ".tools" / "haxelib" / "lime" / "8,3,2"
 RUN = ROOT / "build" / "port-hl" / "run"
 STORAGE = ROOT / "build" / "port-hl" / "storage"
-GAME = ROOT / "build" / "game-test" / "port"
+GAME = workspace_paths.game_test_dir()
 BOOT_LOG = Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Documents" / "Bifrost" / "bh-port-boot.txt"
-SMOKE_DIR = BOOT_LOG.parent / "bh-port-smoke"
+SMOKE_DIR = BOOT_LOG.parent / workspace_paths.smoke_dir_name()
 LINE_LIMIT = 400
 RUNTIME_FILES = ("hl.exe", "libhl.dll", "fmt.hdll", "ssl.hdll", "ui.hdll", "uv.hdll", "mysql.hdll")
 ANGLE_FILES = ("libEGL.dll", "libGLESv2.dll", "d3dcompiler_47.dll")
@@ -482,7 +487,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.lime:
         os.environ["BH_PORT_LIME"] = "stock" if str(args.lime) == "stock" else str(args.lime.resolve())
     if args.build:
-        built = subprocess.run([sys.executable, str(ROOT / "tools" / "port_haxe_compile.py"), "build-hl", "--smoke",
+        built = subprocess.run([sys.executable, str(workspace_paths.tools_dir() / "port_haxe_compile.py"), "build-hl", "--smoke",
                                 "--no-convert", "--out", str(args.hl.resolve())], cwd=ROOT, text=True,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         print(built.stdout.strip().splitlines()[-1] if built.stdout.strip() else "build-hl printed nothing")
