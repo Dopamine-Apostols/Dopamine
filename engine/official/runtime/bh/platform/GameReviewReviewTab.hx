@@ -192,6 +192,9 @@ class GameReviewReviewTab {
         UiKit.textAt(box, acc, 0, y + 66, 26, UiKit.CYAN, UiKit.HEAVY).x = x + 14;
         UiKit.textAt(box, "PRECISION", 0, y + 92, 9.5, UiKit.CAPTION, UiKit.HEAVY).x = x + 14;
         UiKit.chip(box, elo, x + w - 102, y + 68, UiKit.PANEL, 24, false, UiKit.YELLOW);
+        if (p.apiElo > 0) {
+            UiKit.textAt(box, "API " + p.apiElo, 0, y + 95, 9.0, UiKit.CAPTION, UiKit.HEAVY).x = x + w - 102;
+        }
     }
 
     static function countForRating(s:PlayerReviewSummary, r:String):Int {

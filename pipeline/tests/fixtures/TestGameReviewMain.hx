@@ -386,13 +386,16 @@ class TestGameReviewMain {
             {kind: GameReviewData.EV_HIT, tick: 3200, entA: 2, entB: 3, dirMask: 0, airborne: false, wasStunned: true, damage: 25.0, seq: 2, isThrow: false, atkKey: "D", atkName: "Sword Sair", weaponKey: "Sword"}
         ];
         var tRep = GameReviewAnalyzer.analyze(tMatch, "Lin Fei");
-        var sawTeam = false;
         var sawBlackhole = false;
+        var bhActors = new Map<Int, Bool>();
         for (a in tRep.actions) {
-            if (a.rule == "team_combo") sawTeam = true;
-            if (a.rule == "blackhole") sawBlackhole = true;
+            if (a.rule == "blackhole") {
+                sawBlackhole = true;
+                bhActors.set(a.entId, true);
+            }
         }
-        assertEq(sawTeam || sawBlackhole, true, "2v2 team combo / blackhole detected");
+        assertEq(sawBlackhole, true, "2v2 blackhole detected");
+        assertEq(bhActors.exists(1) && bhActors.exists(2), true, "2v2 blackhole credits both teammates");
 
         // 10. Evaluation rule gap coverage: passive missed dodge punish, grounded wasted dodge,
         // predictable_dodge severity escalation, and kill-percent punish context.
@@ -407,11 +410,11 @@ class TestGameReviewMain {
             {kind: GameReviewData.EV_HIT, tick: 2000, entA: 1, entB: 2, dirMask: 0, airborne: false, wasStunned: false, damage: 15.0, seq: 1, isThrow: false, atkKey: "A1", atkName: "Sword Side Light", weaponKey: "Sword"},
             // Grounded spot-dodge out of threat/pressure -> wasted_dodge
             {kind: GameReviewData.EV_DODGE, tick: 5000, entA: 2, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", threat: false, offStage: false},
-            // Close threat dodge where Hero fails to swing at all -> unpunished_dodge (R_INACCURACY)
-            {kind: GameReviewData.EV_DODGE, tick: 9000, entA: 2, entB: 0, dirMask: 8, airborne: false, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", threat: true, offStage: false},
-            // Close threat dodge where Hero swings and whiffs -> unpunished_dodge (R_MISTAKE)
+            // Close spot dodge where Hero fails to swing at all -> unpunished_dodge (R_INACCURACY)
+            {kind: GameReviewData.EV_DODGE, tick: 9000, entA: 2, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", threat: true, offStage: false},
+            // Close threat dodge where Hero swings a Heavy and whiffs -> unpunished_dodge (R_MISTAKE)
             {kind: GameReviewData.EV_DODGE, tick: 13000, entA: 2, entB: 0, dirMask: 4, airborne: false, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", threat: true, offStage: false},
-            {kind: GameReviewData.EV_POWER_USE, tick: 13300, entA: 1, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 2, isThrow: false, atkKey: "A2", atkName: "Sword Down Light", weaponKey: "Sword", threat: true, hitLanded: false},
+            {kind: GameReviewData.EV_POWER_USE, tick: 13300, entA: 1, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 2, isThrow: false, atkKey: "A2", atkName: "Sword Down Heavy", weaponKey: "Sword", threat: true, hitLanded: false},
             // On-stage light predictable dodge -> R_INACCURACY
             {kind: GameReviewData.EV_DODGE, tick: 16000, entA: 2, entB: 0, dirMask: 4, airborne: false, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", threat: true, offStage: false},
             {kind: GameReviewData.EV_HIT, tick: 16300, entA: 1, entB: 2, dirMask: 0, airborne: false, wasStunned: false, damage: 14.0, seq: 3, isThrow: false, atkKey: "A3", atkName: "Sword Neutral Light", weaponKey: "Sword"},
@@ -452,5 +455,24 @@ class TestGameReviewMain {
         assertEq(sawFatalOffPred, true, "off-stage KO predictable_dodge escalates to BLUNDER");
         assertEq(sawKillPctSubopt, true, "non-killing 22 dmg poke at 130% flagged as suboptimal_punish");
         assertEq(sawKillOpt, true, "18 dmg killing recovery whiff punish rated BEST optimal_punish");
+
+        // 11. 2v2 spatial filter: cross-map whiff (> 620px) is not blamed as unpunished_dodge
+        var dm = new GameReviewMatch();
+        dm.isTeams = true;
+        dm.durationMs = 20000;
+        var d1 = new GameReviewPlayer(); d1.entId = 1; d1.name = "A"; d1.team = 1;
+        var d2 = new GameReviewPlayer(); d2.entId = 2; d2.name = "B"; d2.team = 1;
+        var d3 = new GameReviewPlayer(); d3.entId = 3; d3.name = "C"; d3.team = 2;
+        var d4 = new GameReviewPlayer(); d4.entId = 4; d4.name = "D"; d4.team = 2;
+        dm.players = [d1, d2, d3, d4];
+        dm.events = [
+            {kind: GameReviewData.EV_HIT, tick: 1000, entA: 1, entB: 3, dirMask: 0, airborne: false, wasStunned: false, damage: 12.0, seq: 1, isThrow: false, atkKey: "A", atkName: "Sword Side Light", weaponKey: "Sword"},
+            {kind: GameReviewData.EV_DODGE, tick: 5000, entA: 1, entB: 0, dirMask: 4, airborne: true, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", x: 0, y: 0, threat: true, offStage: false},
+            {kind: GameReviewData.EV_POWER_USE, tick: 5200, entA: 4, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 2, isThrow: false, atkKey: "B", atkName: "Hammer Down Heavy", weaponKey: "Hammer", x: 1200, y: 0, threat: true, hitLanded: false}
+        ];
+        var dRep = GameReviewAnalyzer.analyze(dm, "Lin Fei");
+        var sawCrossMap = false;
+        for (a in dRep.actions) if (a.rule == "unpunished_dodge" && a.entId == 4) sawCrossMap = true;
+        assertEq(sawCrossMap, false, "cross-map >620px whiff not flagged as unpunished_dodge in 2v2");
     }
 }
