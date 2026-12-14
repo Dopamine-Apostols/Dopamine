@@ -474,5 +474,23 @@ class TestGameReviewMain {
         var sawCrossMap = false;
         for (a in dRep.actions) if (a.rule == "unpunished_dodge" && a.entId == 4) sawCrossMap = true;
         assertEq(sawCrossMap, false, "cross-map >620px whiff not flagged as unpunished_dodge in 2v2");
+
+        // 12. Habit discrimination: diverse dodges + low sig share scores higher Elo than repetitive dodge + sig spam
+        var hm = new GameReviewMatch();
+        hm.isTeams = false;
+        hm.durationMs = 30000;
+        var h1 = new GameReviewPlayer(); h1.entId = 1; h1.name = "Mixup"; h1.team = 1; h1.apsAvg = 5.8;
+        h1.dodgeGrid = [3, 3, 2, 3, 2, 3, 2, 2, 2]; // 8+ dirs, balanced mix
+        var h2 = new GameReviewPlayer(); h2.entId = 2; h2.name = "Habit"; h2.team = 2; h2.apsAvg = 5.8;
+        h2.dodgeGrid = [0, 0, 0, 0, 16, 0, 2, 2, 0]; // 3 dirs, 80% single dodge habit
+        hm.players = [h1, h2];
+        hm.events = [];
+        for (k in 0...10) {
+            var tk = 2000 + k * 2500;
+            hm.events.push({kind: GameReviewData.EV_POWER_USE, tick: tk, entA: 1, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: k, isThrow: false, atkKey: "L", atkName: k == 0 ? "Sword Side Heavy" : "Sword Side Light", weaponKey: "Sword", hitLanded: k < 5});
+            hm.events.push({kind: GameReviewData.EV_POWER_USE, tick: tk + 500, entA: 2, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: k, isThrow: false, atkKey: "H", atkName: k < 5 ? "Hammer Down Heavy" : "Hammer Side Light", weaponKey: "Hammer", hitLanded: k < 2});
+        }
+        var hRep = GameReviewAnalyzer.analyze(hm, "Lin Fei");
+        assertEq(hRep.byEnt.get(1).estElo > hRep.byEnt.get(2).estElo + 200, true, "dodge mixup + low sig share scores meaningfully higher Elo");
     }
 }

@@ -38,23 +38,26 @@ class GameReview {
         Hooks.gameCreated.add(function(main:Dynamic):Void {
             if (main != null) stage = main.stage;
         });
-        Hooks.matchStarted.add(function():Void {
-            GameReviewRecorder.onMatchStart();
-            onScoreboardCleared();
-            close();
-            #if !eval
-            try {
-                var core:Dynamic = ScreenManager.owner;
-                var st = core != null ? port.runtime.As3.toUInt(core.mGameState) : 0;
-                if ((st & (1024 | 2048 | 8192)) == 0) ReplayCoachOverlay.stop();
-            } catch (_:Dynamic) {
-                ReplayCoachOverlay.stop();
-            }
-            #end
-        });
+        Hooks.matchStarted.add(onNewMatch);
         Hooks.frameStarting.add(onFrame);
         Hooks.keyDown.add(onKeyDown);
         Hooks.uiInput.add(onUiInput);
+    }
+
+    public static function onNewMatch():Void {
+        GameReviewRecorder.onMatchStart();
+        activeMatch = null;
+        onScoreboardCleared();
+        close();
+        #if !eval
+        try {
+            var core:Dynamic = ScreenManager.owner;
+            var st = core != null ? port.runtime.As3.toUInt(core.mGameState) : 0;
+            if ((st & (1024 | 2048 | 8192)) == 0) ReplayCoachOverlay.stop();
+        } catch (_:Dynamic) {
+            ReplayCoachOverlay.stop();
+        }
+        #end
     }
 
     public static function isOpen():Bool {

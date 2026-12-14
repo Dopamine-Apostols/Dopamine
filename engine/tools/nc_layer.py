@@ -241,6 +241,9 @@ GAME_PATCHES = [
      "      }\n"),
     # Game Review: live match recording, rollback sync, replay sidecar save, and scoreboard/replays buttons
     ("GameCore.hx",
+     "      public function InitReplayWrite(param1:UInt, param2:UInt, param3:Bool):Void\n      {\n",
+     "      public function InitReplayWrite(param1:UInt, param2:UInt, param3:Bool):Void\n      {\n         bh.platform.GameReview.onNewMatch();\n"),
+    ("GameCore.hx",
      "            mCombatManager.ClearHitQueue();\n",
      "            mCombatManager.ClearHitQueue();\n"
      "            bh.platform.GameReviewRecorder.onRollback(this,_loc7_);\n"),

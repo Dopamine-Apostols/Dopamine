@@ -24,11 +24,13 @@ class GameReviewRecorder {
     static var fold:GameReviewFold = new GameReviewFold();
     static var roster:Array<GameReviewRosterEntry> = [];
     static var rosterByEnt:Map<Int, GameReviewRosterEntry> = new Map();
+    static var rosterEntityRefs:Map<Int, Dynamic> = new Map();
     static var attackSeqByEnt:Map<Int, Int> = new Map();
     static var throwSeqByEnt:Map<Int, Int> = new Map();
 
     static var recording:Bool = false;
     static var startTick:Int = -1;
+    static var lastRecordedTick:Int = -1;
     static var matchMode:String = "STOCK";
     static var matchMap:String = "";
     static var matchIsTeams:Bool = false;
@@ -73,15 +75,19 @@ class GameReviewRecorder {
         fold.reset();
         roster = [];
         rosterByEnt = new Map();
+        rosterEntityRefs = new Map();
         attackSeqByEnt = new Map();
         throwSeqByEnt = new Map();
         recording = false;
         startTick = -1;
+        lastRecordedTick = -1;
         matchMode = "STOCK";
         matchMap = "";
         matchIsTeams = false;
         finalized = null;
+        lastMatchReview = null;
         savedReplayPath = null;
+        lastReplayPath = null;
         stageBoundsInit = false;
         stageMinX = 0.0;
         stageMaxX = 0.0;
@@ -112,9 +118,44 @@ class GameReviewRecorder {
         return false;
     }
 
+    static function isNewMatchState(core:Dynamic, isFinalized:Bool):Bool {
+        try {
+            var ents:Dynamic = core.mEntities;
+            if (ents == null) return false;
+            var len = port.runtime.As3.toInt(ents.length);
+            var playerCount = 0;
+            var matchedRefs = 0;
+            for (i in 0...len) {
+                var ent:Dynamic = port.runtime.As3.index(ents, i);
+                if (!GameReviewEntityReflect.hasGameStats(ent)) continue;
+                var eid = GameReviewEntityReflect.resolveEntId(core, ent);
+                if (eid <= 0) continue;
+                playerCount++;
+                if (rosterEntityRefs.exists(eid)) {
+                    if (rosterEntityRefs.get(eid) != ent) return true;
+                    matchedRefs++;
+                }
+            }
+            if (isFinalized && playerCount > 0 && matchedRefs == 0) return true;
+        } catch (_:Dynamic) {}
+        return false;
+    }
+
     public static function onSimTick(core:Dynamic, tickTime:UInt):Void {
         if (!isRecordableCore(core)) return;
         var t = port.runtime.As3.toInt(tickTime);
+        if (finalized != null) {
+            // Do not mutate a finished match; only start fresh if new entities or a backward clock indicate a new match.
+            if ((lastRecordedTick >= 0 && t + 500 < lastRecordedTick) || isNewMatchState(core, true)) {
+                onMatchStart();
+            } else {
+                return;
+            }
+        } else if (recording && ((lastRecordedTick >= 0 && t + 2000 < lastRecordedTick) || isNewMatchState(core, false))) {
+            // Handle back-to-back match / spectate swaps that skipped explicit reset hooks.
+            onMatchStart();
+        }
+        lastRecordedTick = t;
         if (!recording) {
             recording = true;
             startTick = t;
@@ -140,6 +181,7 @@ class GameReviewRecorder {
             if (!rosterByEnt.exists(entId)) {
                 addRosterEntity(core, ent, entId);
             }
+            rosterEntityRefs.set(entId, ent);
             var slot = fold.slotFor(entId);
             if (slot < 0) continue;
             var bit = 1 << slot;

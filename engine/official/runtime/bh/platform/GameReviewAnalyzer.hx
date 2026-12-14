@@ -54,7 +54,7 @@ class GameReviewAnalyzer {
     // Window & threshold constants (documented for calibration against mixed-Elo replays).
     public static inline var OPENING_MAX_MS:Int = 15000;
     public static inline var DODGE_READ_MIN_MS:Int = 120;
-    public static inline var DODGE_READ_MAX_MS:Int = 780;
+    public static inline var DODGE_READ_MAX_MS:Int = 580;
     public static inline var PUNISH_MIN_MS:Int = 100;
     public static inline var PUNISH_MAX_MS:Int = 950;
     public static inline var NEUTRAL_RESET_MS:Int = 1800;
@@ -89,16 +89,16 @@ class GameReviewAnalyzer {
     public static inline var W_MISTAKE:Float = 0.20;
     public static inline var W_BLUNDER:Float = 0.00;
 
-    /** Parameterized (accuracy%, baseElo) anchors calibrated across mixed-Elo 1v1 & 2v2 API-Elo datasets. */
+    /** Parameterized (accuracy%, baseElo) anchors calibrated across mixed-Elo 1v1 & 2v2 API-Elo datasets (1320–2470). */
     public static final ELO_ANCHORS:Array<{acc:Float, elo:Int}> = [
-        {acc: 18.0, elo: 920},
-        {acc: 32.0, elo: 1280},
-        {acc: 46.0, elo: 1520},
-        {acc: 60.0, elo: 1800},
-        {acc: 71.0, elo: 2060},
-        {acc: 78.0, elo: 2280},
-        {acc: 86.0, elo: 2400},
-        {acc: 95.0, elo: 2520}
+        {acc: 18.0, elo: 860},
+        {acc: 32.0, elo: 1180},
+        {acc: 46.0, elo: 1450},
+        {acc: 60.0, elo: 1750},
+        {acc: 71.0, elo: 1990},
+        {acc: 78.0, elo: 2170},
+        {acc: 86.0, elo: 2320},
+        {acc: 95.0, elo: 2460}
     ];
 
     public static function badgeFor(rating:String):String {
@@ -779,29 +779,56 @@ class GameReviewAnalyzer {
             }
         }
 
-        // Compute per-player attack hit rate ("fighting the air" penalty when hit rate is poor).
+        // Compute per-player attack hit rate, signature discipline, combo stun follow-up, and dodge mixup spread.
         var pwrHits = 0;
         var pwrTotal = 0;
+        var sigTotal = 0;
+        var hitTotal = 0;
+        var stunHits = 0;
         for (ev in events) {
-            if (ev.kind == GameReviewData.EV_POWER_USE && ev.entA == p.entId && !ev.isThrow) {
+            if (ev.entA != p.entId) continue;
+            if (ev.kind == GameReviewData.EV_POWER_USE && !ev.isThrow) {
                 pwrTotal++;
                 if (ev.hitLanded == true) pwrHits++;
+                if (ev.atkName != null && StringTools.endsWith(ev.atkName, " Heavy")) sigTotal++;
+            } else if (ev.kind == GameReviewData.EV_HIT && ev.entB != p.entId) {
+                hitTotal++;
+                if (ev.wasStunned) stunHits++;
             }
         }
         var atkRate = pwrTotal >= 5 ? (pwrHits / pwrTotal) : 0.45;
         var atkAdjust = pwrTotal >= 5 ? Math.max(-9.0, Math.min(4.0, (atkRate - 0.35) * 28.0)) : 0.0;
+        var sigShare = pwrTotal >= 8 ? (sigTotal / pwrTotal) : 0.14;
+        var sigAdjust = pwrTotal >= 8 ? Math.max(-5.0, Math.min(2.0, (0.14 - sigShare) * 22.0)) : 0.0;
+        var stunRatio = hitTotal >= 8 ? (stunHits / hitTotal) : 0.65;
 
-        // Blend action accuracy with attack hit rate & match dominance.
+        var dgSum = 0; var dgMax = 0; var dgDirs = 0;
+        if (p.dodgeGrid != null) {
+            for (c in p.dodgeGrid) {
+                dgSum += c;
+                if (c > dgMax) dgMax = c;
+                if (c > 0) dgDirs++;
+            }
+        }
+        var dgMaxPct = dgSum >= 8 ? (dgMax / dgSum) : 0.30;
+        var dgAdjust = dgSum >= 8
+            ? Math.max(-7.0, Math.min(3.0, (dgDirs - 6.0) * 1.1 + (0.33 - dgMaxPct) * 12.0))
+            : 0.0;
+
+        // Blend action accuracy with attack hit rate, match dominance, speed, and defensive/sig habits.
         var rawAcc = cnt > 0 ? (wSum / cnt) * 100.0 : 60.0;
         var netKos = p.kos - p.falls;
         var dmgEff = (p.damageDealt + p.damageTaken) > 0
             ? ((p.damageDealt - p.damageTaken) / (p.damageDealt + p.damageTaken)) * 4.0
             : 0.0;
         var koFactor = Math.max(-5.0, Math.min(6.0, netKos * 1.0 + dmgEff));
-        var apsBonus = p.apsAvg > 0 ? Math.max(-2.5, Math.min(2.5, (p.apsAvg - 4.5) * 1.0)) : 0.0;
+        var apsBonus = p.apsAvg > 0 ? Math.max(-2.5, Math.min(2.5, (p.apsAvg * atkRate - 1.85) * 2.5)) : 0.0;
 
-        var acc = Math.max(12.0, Math.min(99.5, Math.round((rawAcc + atkAdjust + koFactor + apsBonus) * 10.0) / 10.0));
-        var elo = estimateElo(acc, cnt > 0 ? bl / cnt : 0.0, cnt > 0 ? mi / cnt : 0.0, p.selfKos, p.apsAvg);
+        var acc = Math.max(12.0, Math.min(99.5, Math.round((rawAcc + atkAdjust + sigAdjust + dgAdjust + koFactor + apsBonus) * 10.0) / 10.0));
+        var dgElo = dgSum >= 8 ? Math.max(-160.0, Math.min(90.0, (dgDirs - 6.0) * 32.0 + (0.33 - dgMaxPct) * 280.0)) : 0.0;
+        var sigElo = pwrTotal >= 8 ? Math.max(-140.0, Math.min(40.0, (0.14 - sigShare) * 520.0)) : 0.0;
+        var stunElo = hitTotal >= 8 ? Math.max(-70.0, Math.min(50.0, (stunRatio - 0.65) * 200.0)) : 0.0;
+        var elo = estimateElo(acc, cnt > 0 ? bl / cnt : 0.0, cnt > 0 ? mi / cnt : 0.0, p.selfKos, p.apsAvg, atkRate, dgElo + sigElo + stunElo);
 
         var verdict = if (bl >= 2) {
             coachName + ": Too many costly blunders — clean up throws and recovery.";
@@ -830,7 +857,15 @@ class GameReviewAnalyzer {
         };
     }
 
-    public static function estimateElo(accuracy:Float, blunderRate:Float, mistakeRate:Float, selfKos:Int, apsAvg:Float = 0.0):Int {
+    public static function estimateElo(
+        accuracy:Float,
+        blunderRate:Float,
+        mistakeRate:Float,
+        selfKos:Int,
+        apsAvg:Float = 0.0,
+        atkRate:Float = 0.45,
+        habitDelta:Float = 0.0
+    ):Int {
         var base = ELO_ANCHORS[0].elo * 1.0;
         if (accuracy >= ELO_ANCHORS[ELO_ANCHORS.length - 1].acc) {
             base = ELO_ANCHORS[ELO_ANCHORS.length - 1].elo;
@@ -845,9 +880,10 @@ class GameReviewAnalyzer {
                 }
             }
         }
-        var apsDelta = apsAvg > 0 ? Math.max(-70.0, Math.min(90.0, (apsAvg - 4.5) * 30.0)) : 0.0;
-        var penalty = blunderRate * 160.0 + mistakeRate * 75.0 + selfKos * 25.0;
-        var elo = Math.round((base + apsDelta - penalty) / 10.0) * 10;
+        var usefulAps = apsAvg > 0 ? apsAvg * atkRate : 0.0;
+        var apsDelta = apsAvg > 0 ? Math.max(-90.0, Math.min(65.0, (usefulAps - 1.85) * 90.0)) : 0.0;
+        var penalty = blunderRate * 150.0 + mistakeRate * 70.0 + selfKos * 25.0;
+        var elo = Math.round((base + apsDelta + habitDelta - penalty) / 10.0) * 10;
         if (elo < 700) elo = 700;
         if (elo > 2600) elo = 2600;
         return elo;

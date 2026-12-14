@@ -29,6 +29,8 @@ class TestGameReview(unittest.TestCase):
                 self.assertNotIn("method_", new, f"FFDec method_ in GameReview replacement for {rel}")
         platform = (ROOT / "engine" / "official" / "runtime" / "bh" / "platform" / "Platform.hx").read_text(encoding="utf-8")
         self.assertIn("GameReview.init", platform)
+        patches_text = "\n".join(new for _, _, new in nc_layer.GAME_PATCHES)
+        self.assertIn("bh.platform.GameReview.onNewMatch();", patches_text)
         for fname in (
             "GameReviewData.hx",
             "GameReviewMoments.hx",
