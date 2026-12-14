@@ -398,8 +398,8 @@ GAME_PATCHES = [
      "            _loc17_ = port.runtime.As3.toUInt(port.runtime.As3.numeric('+', _loc17_, 16));\n"
      "            bh.platform.GameReviewRecorder.onSimTick(this,_loc17_);\n"),
     ("Entity.hx",
-     "         mDodgeDelay = port.runtime.As3.toUInt(param2);\n",
-     "         mDodgeDelay = port.runtime.As3.toUInt(param2);\n"
+     "         mDodgeDuration = port.runtime.As3.toUInt(param2);\n",
+     "         mDodgeDuration = port.runtime.As3.toUInt(param2);\n"
      "         bh.platform.GameReviewRecorder.onDodge(this,param1,param2);\n"),
     ("Entity.hx",
      "            mbCosmetic_WasHitThisFrame = true;\n",
@@ -474,7 +474,7 @@ GAME_PATCHES = [
     ("SubScreenReplays.hx",
      "            PreviewFile(_loc4_.mFile.name,_loc8_);\n",
      "            PreviewFile(_loc4_.mFile.name,_loc8_);\n"
-     "            bh.platform.GameReview.onReplayPreviewed(_loc4_.mFile.name);\n"),
+     "            bh.platform.GameReview.onReplayPreviewed(_loc4_.mFile.name, _loc4_.mFile.nativePath);\n"),
     ("SubScreenReplays.hx",
      "         RenderFolderPreview();\n",
      "         RenderFolderPreview();\n"

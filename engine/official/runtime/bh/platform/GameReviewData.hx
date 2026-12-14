@@ -72,6 +72,10 @@ class GameReviewPlayer {
     public var apsAvg:Float;
     public var apsMedian:Float;
     public var apsLowest:Int;
+    /** Ground-truth Ranked 1v1 Elo / peak / tier from Brawlhalla v1 API for Elo calibration (0 / "" when unavailable). */
+    public var apiElo:Int;
+    public var apiPeakElo:Int;
+    public var apiTier:String;
     public var damageCurve:Array<GameReviewDamagePoint>;
     public var attacks:Array<GameReviewAttack>;
 
@@ -109,13 +113,16 @@ class GameReviewPlayer {
         apsAvg = 0.0;
         apsMedian = 0.0;
         apsLowest = 0;
+        apiElo = 0;
+        apiPeakElo = 0;
+        apiTier = "";
         damageCurve = [];
         attacks = [];
     }
 }
 
 class GameReviewMatch {
-    public static inline var VERSION:Int = 2;
+    public static inline var VERSION:Int = 3;
 
     public var version:Int;
     public var mode:String;
@@ -165,7 +172,12 @@ typedef GameReviewEvent = {
     isThrow:Bool,
     atkKey:String,
     atkName:String,
-    weaponKey:String
+    weaponKey:String,
+    ?x:Int,
+    ?y:Int,
+    ?offStage:Bool,
+    ?threat:Bool,
+    ?hitLanded:Bool
 };
 
 private class FoldAttackAcc {
@@ -346,7 +358,7 @@ class GameReviewData {
                     u: a.uses
                 });
             }
-            pList.push({
+            var po:Dynamic = {
                 entId: p.entId,
                 userId: p.userId,
                 name: p.name,
@@ -382,7 +394,11 @@ class GameReviewData {
                 apsLowest: p.apsLowest,
                 damageCurve: curve,
                 attacks: atks
-            });
+            };
+            if (p.apiElo > 0) po.apiElo = p.apiElo;
+            if (p.apiPeakElo > 0) po.apiPeakElo = p.apiPeakElo;
+            if (p.apiTier != null && p.apiTier != "") po.apiTier = p.apiTier;
+            pList.push(po);
         }
         var evList:Array<Dynamic> = [];
         if (match.events != null) {
@@ -399,6 +415,11 @@ class GameReviewData {
                 if (ev.atkKey != null && ev.atkKey != "") o.ak = ev.atkKey;
                 if (ev.atkName != null && ev.atkName != "") o.an = ev.atkName;
                 if (ev.weaponKey != null && ev.weaponKey != "") o.wk = ev.weaponKey;
+                if (ev.x != null && ev.x != 0) o.x = ev.x;
+                if (ev.y != null && ev.y != 0) o.y = ev.y;
+                if (ev.offStage == true) o.off = 1;
+                if (ev.threat == true) o.thr = 1;
+                if (ev.hitLanded == true) o.hl = 1;
                 evList.push(o);
             }
         }
@@ -473,6 +494,9 @@ class GameReviewData {
                 p.apsAvg = asFloat(item.apsAvg, 0.0);
                 p.apsMedian = asFloat(item.apsMedian, 0.0);
                 p.apsLowest = asInt(item.apsLowest, 0);
+                p.apiElo = asInt(item.apiElo, 0);
+                p.apiPeakElo = asInt(item.apiPeakElo, 0);
+                p.apiTier = asStr(item.apiTier, "");
 
                 if (item.damageCurve != null && Std.isOfType(item.damageCurve, Array)) {
                     var cArr:Array<Dynamic> = cast item.damageCurve;
@@ -521,7 +545,12 @@ class GameReviewData {
                         isThrow: eo.th == 1 || eo.th == true,
                         atkKey: asStr(eo.ak, ""),
                         atkName: asStr(eo.an, ""),
-                        weaponKey: asStr(eo.wk, "")
+                        weaponKey: asStr(eo.wk, ""),
+                        x: eo.x != null ? asInt(eo.x, 0) : null,
+                        y: eo.y != null ? asInt(eo.y, 0) : null,
+                        offStage: eo.off == 1 || eo.off == true,
+                        threat: eo.thr == 1 || eo.thr == true,
+                        hitLanded: eo.hl == 1 || eo.hl == true
                     });
                 }
             }
@@ -598,7 +627,16 @@ class GameReviewFold {
         wallMasks.push(wallMask);
     }
 
-    public function recordDodge(tick:Int, entId:Int, dirMask:Int, airborne:Bool):Void {
+    public function recordDodge(
+        tick:Int,
+        entId:Int,
+        dirMask:Int,
+        airborne:Bool,
+        x:Int = 0,
+        y:Int = 0,
+        offStage:Bool = false,
+        threat:Bool = false
+    ):Void {
         events.push({
             kind: GameReviewData.EV_DODGE,
             tick: tick,
@@ -612,7 +650,11 @@ class GameReviewFold {
             isThrow: false,
             atkKey: "",
             atkName: "",
-            weaponKey: ""
+            weaponKey: "",
+            x: x,
+            y: y,
+            offStage: offStage,
+            threat: threat
         });
     }
 
@@ -679,7 +721,19 @@ class GameReviewFold {
         });
     }
 
-    public function recordPowerUse(tick:Int, entId:Int, atkKey:String, atkName:String, weaponKey:String, seq:Int):Void {
+    public function recordPowerUse(
+        tick:Int,
+        entId:Int,
+        atkKey:String,
+        atkName:String,
+        weaponKey:String,
+        seq:Int,
+        isThrow:Bool = false,
+        x:Int = 0,
+        y:Int = 0,
+        offStage:Bool = false,
+        threat:Bool = false
+    ):Void {
         events.push({
             kind: GameReviewData.EV_POWER_USE,
             tick: tick,
@@ -690,10 +744,15 @@ class GameReviewFold {
             wasStunned: false,
             damage: 0.0,
             seq: seq,
-            isThrow: false,
+            isThrow: isThrow,
             atkKey: atkKey,
             atkName: atkName,
-            weaponKey: weaponKey
+            weaponKey: weaponKey,
+            x: x,
+            y: y,
+            offStage: offStage,
+            threat: threat,
+            hitLanded: false
         });
     }
 
@@ -707,7 +766,10 @@ class GameReviewFold {
         atkName:String,
         weaponKey:String,
         seq:Int,
-        isThrow:Bool
+        isThrow:Bool,
+        x:Int = 0,
+        y:Int = 0,
+        offStage:Bool = false
     ):Void {
         events.push({
             kind: GameReviewData.EV_HIT,
@@ -722,11 +784,14 @@ class GameReviewFold {
             isThrow: isThrow,
             atkKey: atkKey,
             atkName: atkName,
-            weaponKey: weaponKey
+            weaponKey: weaponKey,
+            x: x,
+            y: y,
+            offStage: offStage
         });
     }
 
-    public function recordKill(tick:Int, victimId:Int, killerId:Int):Void {
+    public function recordKill(tick:Int, victimId:Int, killerId:Int, x:Int = 0, y:Int = 0, offStage:Bool = false):Void {
         events.push({
             kind: GameReviewData.EV_KILL,
             tick: tick,
@@ -740,7 +805,10 @@ class GameReviewFold {
             isThrow: false,
             atkKey: "",
             atkName: "",
-            weaponKey: ""
+            weaponKey: "",
+            x: x,
+            y: y,
+            offStage: offStage
         });
     }
 
@@ -911,10 +979,11 @@ class GameReviewFold {
             return ch;
         }
 
+        var powerBySeq = new Map<String, GameReviewEvent>();
         for (ev in events) {
             var relMs = ev.tick > t0 ? (ev.tick - t0) : 0;
             if (ev.kind != GameReviewData.EV_INPUT) {
-                match.events.push({
+                var copy:GameReviewEvent = {
                     kind: ev.kind,
                     tick: relMs,
                     entA: ev.entA,
@@ -927,8 +996,20 @@ class GameReviewFold {
                     isThrow: ev.isThrow,
                     atkKey: ev.atkKey,
                     atkName: ev.atkName,
-                    weaponKey: ev.weaponKey
-                });
+                    weaponKey: ev.weaponKey,
+                    x: ev.x,
+                    y: ev.y,
+                    offStage: ev.offStage,
+                    threat: ev.threat,
+                    hitLanded: ev.hitLanded
+                };
+                match.events.push(copy);
+                if (copy.kind == GameReviewData.EV_POWER_USE && copy.seq > 0) {
+                    powerBySeq.set(copy.entA + ":" + (copy.isThrow ? "T" : "A") + ":" + copy.seq, copy);
+                } else if (copy.kind == GameReviewData.EV_HIT && copy.seq > 0 && copy.entA != copy.entB) {
+                    var src = powerBySeq.get(copy.entA + ":" + (copy.isThrow ? "T" : "A") + ":" + copy.seq);
+                    if (src != null) src.hitLanded = true;
+                }
             }
             switch (ev.kind) {
                 case GameReviewData.EV_DODGE:

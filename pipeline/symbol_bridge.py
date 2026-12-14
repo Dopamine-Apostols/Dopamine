@@ -99,26 +99,72 @@ def _align_unequal_span(ra: list[list], la: list[list]) -> list[tuple[list, list
     return pairs
 
 
-def _align_member_lists(ref_m: list[list], loc_m: list[list]) -> list[tuple[list, list]]:
-    """Align member traits of the same class; exact zip when (scope, kind) matches, else per-(scope, kind) anchored."""
-    if [(m[0], m[2]) for m in ref_m] == [(m[0], m[2]) for m in loc_m]:
-        return list(zip(ref_m, loc_m))
+def _monotone_anchors(ra: list[list], la: list[list]) -> list[tuple[int, int]]:
+    """Return strictly increasing (ri, li) anchor pairs for unique un-obfuscated names."""
+    r_cnt: dict[str, int] = {}
+    l_cnt: dict[str, int] = {}
+    for m in ra:
+        r_cnt[m[3]] = r_cnt.get(m[3], 0) + 1
+    for m in la:
+        l_cnt[m[3]] = l_cnt.get(m[3], 0) + 1
+    l_pos = {m[3]: i for i, m in enumerate(la) if l_cnt[m[3]] == 1}
+    cands: list[tuple[int, int]] = []
+    for ri, m in enumerate(ra):
+        name = m[3]
+        # Obfuscated `_-*` identifiers are randomized per build; matching them causes false anchors on hash collisions.
+        if name.startswith("_-") or r_cnt[name] != 1 or name not in l_pos:
+            continue
+        cands.append((ri, l_pos[name]))
+    if not cands:
+        return []
+    n = len(cands)
+    dp = [1] * n
+    prev = [-1] * n
+    for i in range(n):
+        for j in range(i):
+            if cands[j][1] < cands[i][1] and dp[j] + 1 > dp[i]:
+                dp[i] = dp[j] + 1
+                prev[i] = j
+    best_i = max(range(n), key=lambda i: dp[i])
+    out: list[tuple[int, int]] = []
+    cur = best_i
+    while cur >= 0:
+        out.append(cands[cur])
+        cur = prev[cur]
+    out.reverse()
+    return out
 
+
+def _align_member_lists(ref_m: list[list], loc_m: list[list]) -> list[tuple[list, list]]:
+    """Align member traits of the same class; anchor by unique names even when lengths match."""
     pairs: list[tuple[list, list]] = []
     keys = []
     for m in ref_m:
         k = (m[0], m[2])
         if k not in keys:
             keys.append(k)
+    loc_has_all = {(m[0], m[2]) for m in loc_m}
+    if [(m[0], m[2]) for m in ref_m] == [(m[0], m[2]) for m in loc_m]:
+        # Fast path only when no shared anchor moved index within any (scope, kind) group.
+        any_shifted = False
+        for k in keys:
+            ra = [m for m in ref_m if (m[0], m[2]) == k]
+            la = [m for m in loc_m if (m[0], m[2]) == k]
+            if any(ri != li for ri, li in _monotone_anchors(ra, la)):
+                any_shifted = True
+                break
+        if not any_shifted:
+            return list(zip(ref_m, loc_m))
+
     for k in keys:
+        if k not in loc_has_all:
+            continue
         ra = [m for m in ref_m if (m[0], m[2]) == k]
         la = [m for m in loc_m if (m[0], m[2]) == k]
-        if len(ra) == len(la):
+        matched_anchors = _monotone_anchors(ra, la)
+        if not matched_anchors and len(ra) == len(la):
             pairs.extend(zip(ra, la))
             continue
-        r_anchors = [(i, m[3]) for i, m in enumerate(ra) if not m[3].startswith("_-")]
-        l_idx_by_name = {m[3]: i for i, m in enumerate(la) if not m[3].startswith("_-")}
-        matched_anchors = [(ri, l_idx_by_name[name]) for ri, name in r_anchors if name in l_idx_by_name]
         prev_r, prev_l = 0, 0
         for ri, li in matched_anchors + [(len(ra), len(la))]:
             r_span = ra[prev_r:ri]

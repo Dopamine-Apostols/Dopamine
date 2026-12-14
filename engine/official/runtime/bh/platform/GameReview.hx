@@ -25,6 +25,7 @@ class GameReview {
     static var scoreboardScreen:Dynamic = null;
     static var replaysScreen:Dynamic = null;
     static var selectedReplayName:Null<String> = null;
+    static var selectedReplayPath:Null<String> = null;
     static var activeMatch:Null<GameReviewMatch> = null;
     static var btnContext:Int = 0; // 0 = none, 1 = scoreboard, 2 = replays
     static var btnEnabled:Bool = false;
@@ -41,6 +42,15 @@ class GameReview {
             GameReviewRecorder.onMatchStart();
             onScoreboardCleared();
             close();
+            #if !eval
+            try {
+                var core:Dynamic = ScreenManager.owner;
+                var st = core != null ? port.runtime.As3.toUInt(core.mGameState) : 0;
+                if ((st & (1024 | 2048 | 8192)) == 0) ReplayCoachOverlay.stop();
+            } catch (_:Dynamic) {
+                ReplayCoachOverlay.stop();
+            }
+            #end
         });
         Hooks.frameStarting.add(onFrame);
         Hooks.keyDown.add(onKeyDown);
@@ -78,11 +88,13 @@ class GameReview {
     public static function onReplaysOpened(screen:Dynamic):Void {
         replaysScreen = screen;
         selectedReplayName = null;
+        selectedReplayPath = null;
         if (btnContext == 2) hideButton();
     }
 
-    public static function onReplayPreviewed(fileName:Null<String>):Void {
+    public static function onReplayPreviewed(fileName:Null<String>, ?fullPath:Null<String>):Void {
         selectedReplayName = fileName;
+        selectedReplayPath = fullPath;
         if (replaysScreen == null || fileName == null || fileName == "") {
             if (btnContext == 2) hideButton();
             return;
@@ -100,6 +112,7 @@ class GameReview {
     public static function onReplaysCleared():Void {
         replaysScreen = null;
         selectedReplayName = null;
+        selectedReplayPath = null;
         if (btnContext == 2) hideButton();
         if (modalSource == 2) close();
     }
@@ -181,10 +194,67 @@ class GameReview {
     public static function openActive():Void {
         if (stage == null || !btnEnabled || activeMatch == null) return;
         modalSource = btnContext;
+        var rPath = resolveReplayPath(activeMatch);
+        panel.onWatchReplay = rPath != null ? function(seekMs:Int):Void launchReplayReview(rPath, seekMs) : null;
         panel.open(activeMatch, stage, close);
     }
 
+    static function resolveReplayPath(m:Null<GameReviewMatch>):Null<String> {
+        #if (sys && !eval)
+        if (btnContext == 2 && selectedReplayPath != null && selectedReplayPath != "" && sys.FileSystem.exists(selectedReplayPath)) {
+            return selectedReplayPath;
+        }
+        if (btnContext == 1 && GameReviewRecorder.lastReplayPath != null && GameReviewRecorder.lastReplayPath != ""
+            && sys.FileSystem.exists(GameReviewRecorder.lastReplayPath)) {
+            return GameReviewRecorder.lastReplayPath;
+        }
+        if (m != null && m.replayFile != null && m.replayFile != "") {
+            var cand1 = haxe.io.Path.join([port.runtime.services.Launch.storageDirectory(), "User", "BrawlhallaReplays", m.replayFile]);
+            if (sys.FileSystem.exists(cand1)) return cand1;
+            try {
+                var docDir = flash.filesystem.File.documentsDirectory;
+                if (docDir != null) {
+                    var f = docDir.resolvePath("BrawlhallaReplays/" + m.replayFile);
+                    if (f != null && f.nativePath != null && sys.FileSystem.exists(f.nativePath)) return f.nativePath;
+                }
+            } catch (_:Dynamic) {}
+        }
+        #end
+        return null;
+    }
+
+    static function launchReplayReview(replayPath:String, initialSeekMs:Int):Void {
+        #if (sys && !eval)
+        if (stage == null || activeMatch == null || replayPath == null || !sys.FileSystem.exists(replayPath)) return;
+        try {
+            var core:Dynamic = ScreenManager.owner;
+            if (core == null) return;
+            var raw = sys.io.File.getBytes(replayPath);
+            var ba = new flash.utils.ByteArray();
+            for (i in 0...raw.length) ba.writeByte(raw.get(i));
+            var fname = haxe.io.Path.withoutDirectory(replayPath);
+            if (fname.indexOf("[sdr]") < 0) {
+                ba.uncompress();
+                ReplayWrite.EncryptDecryptReplay(ba);
+            }
+            ba.position = 0;
+            var reviewData = activeMatch;
+            close();
+            if (scoreboardScreen != null) {
+                try scoreboardScreen.Hide() catch (_:Dynamic) {}
+            }
+            ReplayCoachOverlay.start(reviewData, stage, initialSeekMs);
+            core.ReplaySelected(fname, new BitStream(ba, 0));
+        } catch (e:Dynamic) {
+            Platform.log("launchReplayReview failed: " + e);
+        }
+        #end
+    }
+
     static function onFrame():Void {
+        if (ReplayCoachOverlay.active) {
+            ReplayCoachOverlay.tick();
+        }
         if (panel.isOpen) {
             panel.tick();
         }
@@ -219,7 +289,7 @@ class GameReview {
             switch (code) {
                 case 27, 90: // Esc or Z
                     close();
-                case 49, 50, 51: // 1 - 3
+                case 49, 50, 51, 52: // 1 - 4
                     panel.setTab(Std.int(code) - 49);
                 case 9: // Tab / Shift+Tab
                     if (port.runtime.As3.toBool(event.shiftKey)) panel.prevTab() else panel.nextTab();
@@ -232,24 +302,29 @@ class GameReview {
                 case 187, 107: // = / Numpad +
                     panel.cycleRightPlayer(1);
                 case 37: // Left
-                    if (panel.activeTab == 1 && panel.hasMoments()) panel.stepMoment(-1)
-                    else if (panel.hasMultiPlayers() && panel.activeTab != 1) panel.cycleLeftPlayer(-1)
+                    if (panel.activeTab == 2 && panel.hasMoments()) panel.stepMoment(-1)
+                    else if (panel.hasMultiPlayers() && panel.activeTab != 2) panel.cycleLeftPlayer(-1)
                     else panel.prevTab();
                 case 39: // Right
-                    if (panel.activeTab == 1 && panel.hasMoments()) panel.stepMoment(1)
-                    else if (panel.hasMultiPlayers() && panel.activeTab != 1) panel.cycleRightPlayer(1)
+                    if (panel.activeTab == 2 && panel.hasMoments()) panel.stepMoment(1)
+                    else if (panel.hasMultiPlayers() && panel.activeTab != 2) panel.cycleRightPlayer(1)
                     else panel.nextTab();
                 case 38: // Up
-                    panel.scrollAttacks(-2, 0);
+                    if (panel.activeTab == 0) panel.stepReviewMove(-1) else panel.scrollAttacks(-2, 0);
                 case 40: // Down
-                    panel.scrollAttacks(2, 0);
+                    if (panel.activeTab == 0) panel.stepReviewMove(1) else panel.scrollAttacks(2, 0);
                 case 33: // PageUp
-                    panel.scrollAttacks(-6, 0);
+                    if (panel.activeTab == 0) panel.scrollReviewMoves(-5) else panel.scrollAttacks(-6, 0);
                 case 34: // PageDown
-                    panel.scrollAttacks(6, 0);
+                    if (panel.activeTab == 0) panel.scrollReviewMoves(5) else panel.scrollAttacks(6, 0);
                 default:
             }
             return true;
+        }
+
+        if (ReplayCoachOverlay.active && event != null) {
+            var code = port.runtime.As3.toUInt(event.keyCode);
+            if (ReplayCoachOverlay.onKeyDown(code)) return true;
         }
 
         if (event != null && btnContext != 0 && btnEnabled) {
@@ -275,23 +350,27 @@ class GameReview {
                 case 25, 27, 57: // RB / R1
                     panel.nextTab();
                 case 1: // D-Pad Left
-                    if (panel.activeTab == 1 && panel.hasMoments()) panel.stepMoment(-1)
-                    else if (panel.hasMultiPlayers() && panel.activeTab != 1) panel.cycleLeftPlayer(-1)
+                    if (panel.activeTab == 2 && panel.hasMoments()) panel.stepMoment(-1)
+                    else if (panel.hasMultiPlayers() && panel.activeTab != 2) panel.cycleLeftPlayer(-1)
                     else panel.prevTab();
                 case 2: // D-Pad Right
-                    if (panel.activeTab == 1 && panel.hasMoments()) panel.stepMoment(1)
-                    else if (panel.hasMultiPlayers() && panel.activeTab != 1) panel.cycleRightPlayer(1)
+                    if (panel.activeTab == 2 && panel.hasMoments()) panel.stepMoment(1)
+                    else if (panel.hasMultiPlayers() && panel.activeTab != 2) panel.cycleRightPlayer(1)
                     else panel.nextTab();
                 case 4: // D-Pad Up
-                    panel.scrollAttacks(-2, 0);
+                    if (panel.activeTab == 0) panel.stepReviewMove(-1) else panel.scrollAttacks(-2, 0);
                 case 5: // D-Pad Down
-                    panel.scrollAttacks(2, 0);
+                    if (panel.activeTab == 0) panel.stepReviewMove(1) else panel.scrollAttacks(2, 0);
                 case 20: // X / Square
                     if (panel.hasMultiPlayers()) panel.cycleLeftPlayer(1);
                 case 21: // Y / Triangle
                     if (panel.hasMultiPlayers()) panel.cycleRightPlayer(1);
                 default:
             }
+            return true;
+        }
+
+        if (ReplayCoachOverlay.active && ReplayCoachOverlay.onUiInput(code)) {
             return true;
         }
 
