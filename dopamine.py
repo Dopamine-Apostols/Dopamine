@@ -40,6 +40,7 @@ DEFAULT_CONFIG = {
     "extraArgs": [],
     "linux": {
         "sdlVideoDriver": "auto",
+        "preferDedicatedGpu": True,
         "gamemode": False,
         "wineBinary": "",
         "winePrefix": "",

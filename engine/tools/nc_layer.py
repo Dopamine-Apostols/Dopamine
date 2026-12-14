@@ -249,6 +249,12 @@ GAME_PATCHES = [
     ("ScreenTrainingMenu.hx",
      "                  if(!(!port.runtime.As3.toBool(_loc15_) && _loc7_))\n",
      "                  if(!(!port.runtime.As3.toBool(_loc15_) && _loc7_ && (!bh.platform.OnlineTraining.active || bh.platform.OnlineTraining.isBot(_loc14_))))\n"),
+    ("ScreenTrainingMenu.hx",
+     "      public function BeginTrainingMode():Void\n      {\n",
+     "      public function BeginTrainingMode():Void\n      {\n         bh.platform.Hooks.trainingStarting.fire1(this);\n"),
+    ("ScreenTrainingMenu.hx",
+     "         if((_loc4_))\n         {\n            method_602(param1);\n         }\n         return _loc4_;\n",
+     "         if((_loc4_))\n         {\n            method_602(param1);\n            bh.platform.Hooks.trainingRowChanged.fire2(this,param1);\n         }\n         return _loc4_;\n"),
     # Ranked 1v1 & 2v2 and unranked/private 1v1 loading screens: stat panels alongside/above the legend cards (cards untouched)
     ("ScreenMatchPreviewRanked1v1.hx", PREVIEW_START,
      PREVIEW_START + "         bh.platform.Hooks.rankedPreviewShown.fire1(this);\n"),

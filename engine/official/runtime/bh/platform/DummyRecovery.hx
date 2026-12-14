@@ -27,6 +27,7 @@ class DummyRecovery {
     public static var lastEnd:String = "";
 
     public static var mode(get, set):UInt;
+    static var syncedMode:Int = -1;
 
     public static function init():Void {
         Hooks.keyDown.add(onKey);
@@ -40,13 +41,20 @@ class DummyRecovery {
     }
 
     static function get_mode():UInt {
+        if (OnlineTraining.active && syncedMode >= 0) return cast syncedMode;
+        if (!OnlineTraining.active) syncedMode = -1;
         var v = port.runtime.As3.toUInt(ModSettings.value("dummyRecovery"));
         return v < NAMES.length ? v : 0;
     }
 
     static function set_mode(v:UInt):UInt {
         var next:UInt = v % NAMES.length;
-        ModSettings.setValue("dummyRecovery", next);
+        if (OnlineTraining.suppressSave || (OnlineTraining.active && OnlineTraining.localSlot != 0)) {
+            syncedMode = cast next;
+        } else {
+            syncedMode = -1;
+            ModSettings.setValue("dummyRecovery", next);
+        }
         Platform.log("dummy recovery " + NAMES[next]);
         DummyDrift.show("Dummy recovery: " + NAMES[next] + "  (Shift+F4)");
         return next;

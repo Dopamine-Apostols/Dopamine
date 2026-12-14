@@ -22,6 +22,20 @@ import dopamine
 from pipeline import hashlink_patch, paths, platforms, symbol_bridge, toolchain
 from pipeline.platforms import linux as linux_platform
 
+# The real sysfs reader, for TestHybridGpuOffload. setUpModule pins the module attribute below.
+_real_list_drm_gpus = linux_platform.list_drm_gpus
+_gpu_pin = mock.patch.object(linux_platform, "list_drm_gpus", return_value=[])
+
+
+def setUpModule() -> None:
+    # Every Linux launch env built here would otherwise read this machine's /sys and pick up
+    # PRIME offload variables on a hybrid laptop. Tests that need GPUs patch their own list.
+    _gpu_pin.start()
+
+
+def tearDownModule() -> None:
+    _gpu_pin.stop()
+
 
 def _native_steam_probe() -> linux_platform.SteamClientProbe:
     """A host with native Steam: keeps online-mode tests independent of the machine running them."""
@@ -509,6 +523,128 @@ class TestFlatpakSteamGuard(unittest.TestCase):
             self.assertEqual(rc, 2)
             call.assert_not_called()
             self.assertIn("steam guard: blocked", err.getvalue())
+
+
+class TestHybridGpuOffload(unittest.TestCase):
+    """Linux: on a hybrid laptop, render on the dedicated GPU (PRIME render offload)."""
+
+    # (node, PCI slot, PCI id, driver, PCI class, dev major:minor)
+    INTEL_IGPU = ("card1", "0000:00:02.0", "8086:46A3", "i915", "30000", "226:1")
+    NVIDIA_DGPU = ("card0", "0000:01:00.0", "10DE:28A0", "nvidia", "30200", "226:0")
+    AMD_DGPU = ("card0", "0000:03:00.0", "1002:73DF", "amdgpu", "30000", "226:0")
+
+    def _sysfs(self, d: Path, *cards: tuple[str, ...], tagged: tuple[str, ...] = ()) -> tuple[Path, Path]:
+        sysfs, udev = d / "sys", d / "run" / "udev"
+        drm = sysfs / "class" / "drm"
+        for node, slot, pci_id, driver, pci_class, devnum in cards:
+            dev = drm / node / "device"
+            dev.mkdir(parents=True)
+            (dev / "uevent").write_text(
+                f"DRIVER={driver}\nPCI_CLASS={pci_class}\nPCI_ID={pci_id}\nPCI_SLOT_NAME={slot}\n",
+                encoding="utf-8",
+            )
+            (drm / node / "dev").write_text(devnum + "\n", encoding="utf-8")
+            (drm / f"{node}-DP-1").mkdir()  # connectors are not GPUs
+        (drm / "renderD128").mkdir()
+        simpledrm = drm / "card9" / "device"  # firmware framebuffer: no PCI slot
+        simpledrm.mkdir(parents=True)
+        (simpledrm / "uevent").write_text("DRIVER=simple-framebuffer\n", encoding="utf-8")
+        tag_dir = udev / "tags" / linux_platform.SWITCHEROO_DISCRETE_TAG
+        tag_dir.mkdir(parents=True)
+        (tag_dir / "+drm:card0-DP-1").write_text("", encoding="utf-8")
+        for devnum in tagged:
+            (tag_dir / f"c{devnum}").write_text("", encoding="utf-8")
+        return sysfs, udev
+
+    @staticmethod
+    def _gpu(slot: str, driver: str, discrete: bool, pci_id: str = "0000:0000") -> linux_platform.DrmGpu:
+        return linux_platform.DrmGpu(card="card0", slot=slot, pci_id=pci_id, driver=driver, discrete=discrete)
+
+    def _extras(self, gpus, *, env: dict[str, str] | None = None, cfg: dict | None = None):
+        env = dict(env or {})
+        out = io.StringIO()
+        with mock.patch.object(linux_platform, "list_drm_gpus", return_value=gpus) as lister, \
+                contextlib.redirect_stdout(out):
+            platforms.get_platform("Linux", "x86_64").launch_env_extras(
+                Path("/res"), Path("/client"), env, offline=True, cfg=cfg if cfg is not None else {},
+            )
+        return env, out.getvalue(), lister
+
+    @unittest.skipIf(os.name == "nt", "udev tag files are named c<major>:<minor>, not a valid Windows name")
+    def test_reads_optimus_laptop_from_sysfs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            gpus = _real_list_drm_gpus(*self._sysfs(Path(td), self.NVIDIA_DGPU, self.INTEL_IGPU))
+        self.assertEqual([(g.card, g.slot, g.driver, g.discrete) for g in gpus], [
+            ("card0", "0000:01:00.0", "nvidia", True),   # "3D controller" class still counts
+            ("card1", "0000:00:02.0", "i915", False),
+        ])
+        self.assertEqual(gpus[0].vendor_name, "NVIDIA")
+
+    @unittest.skipIf(os.name == "nt", "udev tag files are named c<major>:<minor>, not a valid Windows name")
+    def test_amd_dgpu_needs_switcheroo_verdict(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            gpus = _real_list_drm_gpus(*self._sysfs(Path(td), self.AMD_DGPU, self.INTEL_IGPU, tagged=("226:0",)))
+        self.assertEqual([(g.driver, g.discrete) for g in gpus], [("amdgpu", True), ("i915", False)])
+        with tempfile.TemporaryDirectory() as td:
+            # Without it, an amdgpu card may be an APU's iGPU: never claim it is dedicated.
+            gpus = _real_list_drm_gpus(*self._sysfs(Path(td), self.AMD_DGPU, self.INTEL_IGPU))
+        self.assertEqual([(g.driver, g.discrete) for g in gpus], [("amdgpu", False), ("i915", False)])
+
+    def test_missing_sysfs_means_no_gpus(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            self.assertEqual(_real_list_drm_gpus(Path(td) / "sys", Path(td) / "udev"), [])
+
+    def test_pick_only_offloads_hybrid_machines(self) -> None:
+        igpu = self._gpu("0000:00:02.0", "i915", False)
+        nvidia = self._gpu("0000:01:00.0", "nvidia", True)
+        arc = self._gpu("0000:03:00.0", "i915", True)
+        radeon = self._gpu("0000:05:00.0", "amdgpu", True)
+        pick = linux_platform.pick_dedicated_gpu
+        self.assertIs(pick([igpu, nvidia]), nvidia)
+        self.assertIs(pick([nvidia, igpu]), nvidia)
+        self.assertIs(pick([igpu, arc]), arc)
+        self.assertIs(pick([igpu, radeon, nvidia]), nvidia)  # several: lowest PCI slot
+        self.assertIsNone(pick([igpu]))             # iGPU-only laptop
+        self.assertIsNone(pick([nvidia]))           # desktop, one card
+        self.assertIsNone(pick([radeon, nvidia]))   # desktop, no iGPU to move off
+        self.assertIsNone(pick([]))
+
+    def test_prime_variables_depend_on_driver(self) -> None:
+        nv = linux_platform.prime_offload_env(self._gpu("0000:01:00.0", "nvidia", True))
+        self.assertEqual(nv, {
+            "__NV_PRIME_RENDER_OFFLOAD": "1",
+            "__GLX_VENDOR_LIBRARY_NAME": "nvidia",
+            "__VK_LAYER_NV_optimus": "NVIDIA_only",
+        })
+        # DRI_PRIME on the proprietary driver would yield zink, not NVIDIA's own GL.
+        self.assertNotIn("DRI_PRIME", nv)
+        mesa = linux_platform.prime_offload_env(self._gpu("0000:03:00.0", "amdgpu", True))
+        self.assertEqual(mesa, {"DRI_PRIME": "pci-0000_03_00_0"})
+
+    def test_launch_env_offloads_to_dedicated_gpu(self) -> None:
+        gpus = [self._gpu("0000:00:02.0", "i915", False, "8086:46A3"),
+                self._gpu("0000:01:00.0", "nvidia", True, "10DE:28A0")]
+        env, out, _ = self._extras(gpus)
+        self.assertEqual(env.get("__NV_PRIME_RENDER_OFFLOAD"), "1")
+        self.assertEqual(env.get("__GLX_VENDOR_LIBRARY_NAME"), "nvidia")
+        self.assertIn("gpu: hybrid graphics: rendering on the dedicated NVIDIA GPU (10DE:28A0", out)
+
+    def test_launch_env_keeps_gpu_chosen_by_environment(self) -> None:
+        for preset in ({"DRI_PRIME": "0"}, {"__NV_PRIME_RENDER_OFFLOAD": "1", "__GLX_VENDOR_LIBRARY_NAME": "nvidia"}):
+            with self.subTest(preset=preset):
+                env, out, lister = self._extras([], env=preset)
+                self.assertEqual({k: env[k] for k in preset}, preset)
+                self.assertEqual(set(env) & set(linux_platform.PRIME_ENV_KEYS), set(preset))
+                lister.assert_not_called()
+                self.assertIn("keeping the GPU the environment picked", out)
+
+    def test_launch_env_toggle_off_keeps_system_gpu(self) -> None:
+        gpus = [self._gpu("0000:00:02.0", "i915", False), self._gpu("0000:01:00.0", "nvidia", True)]
+        env, out, lister = self._extras(gpus, cfg={"linux": {"preferDedicatedGpu": False}})
+        self.assertFalse(set(env) & {"DRI_PRIME", "__NV_PRIME_RENDER_OFFLOAD", "__GLX_VENDOR_LIBRARY_NAME"})
+        lister.assert_not_called()
+        self.assertEqual(out, "")
+        self.assertIs(dopamine.DEFAULT_CONFIG["linux"]["preferDedicatedGpu"], True)
 
 
 class TestRankedPreviewHooks(unittest.TestCase):
@@ -2151,6 +2287,7 @@ class As3 {
     public static function coerceString(v:Dynamic):String return v == null ? "" : Std.string(v);
     public static function index(a:Dynamic, i:Int):Dynamic return a[i];
     public static function imapGet(m:Dynamic, k:Dynamic):Dynamic return m != null ? m.get(k) : null;
+    public static function getTimer():Int return 0;
 }
 """,
                 "bh/platform/Platform.hx": """package bh.platform;
@@ -5115,6 +5252,328 @@ class TestBenchmarkSuite(unittest.TestCase):
             self.assertEqual(host["compositor"], "Quartz")
             self.assertTrue(host.get("cpu_model"))
             self.assertGreater((host.get("monitor") or {}).get("refresh_hz", 0), 0)
+
+
+class TestTrainingSettingsPersistence(unittest.TestCase):
+    def test_training_settings_persistence_and_online_isolation_in_haxe(self) -> None:
+        haxe_bin = ROOT / ".tools" / "haxe" / ("haxe.exe" if sys.platform == "win32" else "haxe")
+        if not haxe_bin.exists():
+            self.skipTest("portable haxe not installed")
+
+        sys.path.insert(0, str(ROOT / "engine" / "tools"))
+        import nc_layer  # type: ignore
+
+        stm_patches = [new for rel, _old, new in nc_layer.GAME_PATCHES if rel == "ScreenTrainingMenu.hx"]
+        self.assertTrue(any("Hooks.trainingStarting.fire1(this)" in p for p in stm_patches))
+        self.assertTrue(any("Hooks.trainingRowChanged.fire2(this,param1)" in p for p in stm_patches))
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            storage_dir = d / "storage"
+            storage_dir.mkdir(parents=True, exist_ok=True)
+            stubs = {
+                "port/runtime/As3.hx": """package port.runtime;
+class As3 {
+    public static function toInt(v:Dynamic):Int return v == null ? 0 : Std.int(v);
+    public static function toUInt(v:Dynamic):UInt return cast toInt(v);
+    public static function toFloat(v:Dynamic):Float return v == null ? 0.0 : (v : Float);
+    public static function toBool(v:Dynamic):Bool return v == true || v == 1;
+    public static function coerceString(v:Dynamic):String return v == null ? "" : Std.string(v);
+    public static function index(a:Dynamic, i:Int):Dynamic return a[i];
+    public static function imapGet(m:Dynamic, k:Dynamic):Dynamic return m != null ? m.get(k) : null;
+    public static function getTimer():Int return 0;
+}
+""",
+                "bh/platform/Platform.hx": f"""package bh.platform;
+class Platform {{
+    public static var matchRunning:Bool = false;
+    public static var logs:Array<String> = [];
+    public static var dataDir:String = "{storage_dir.as_posix()}";
+    public static function dataPath(name:String):String return haxe.io.Path.join([dataDir, name]);
+    public static function log(s:String):Void logs.push(s);
+}}
+""",
+                "bh/platform/UiKit.hx": """package bh.platform;
+class UiKit {
+    public static inline var WHITE:Int = 0xFFFFFF;
+    public static inline var BOLD:Int = 1;
+    public static function text(_p:Dynamic, _t:String, _x:Float, _y:Float, _s:Float, _c:Int, _f:Int, _w:Float = 0, _c2:Bool = false):Dynamic {
+        return {x: 0.0, y: 0.0, width: 10.0, height: 10.0};
+    }
+}
+""",
+                "bh/platform/net/RemoteInput.hx": """package bh.platform.net;
+class RemoteInput {
+    public static function bitsAt(_s:Dynamic, _t:UInt):UInt return 0;
+    public static function feed(_s:Dynamic, _t:UInt, _b:UInt):Void {}
+}
+""",
+                "bh/platform/net/P2PSession.hx": """package bh.platform.net;
+class P2PSession {
+    public static var ready:Bool = false;
+    public static var onCommand:Dynamic = null;
+    public static var onSimCommand:Dynamic = null;
+    public static var onBeforeRollback:Dynamic = null;
+    public static var onDesync:Dynamic = null;
+    public static function isActive():Bool return false;
+    public static function scheduleCommand(_c:Dynamic, _cmd:Int, _a1:Int, _a2:Int, _f:Int):Void {}
+    public static function onSimStep(_c:Dynamic, _t:UInt):Void {}
+    public static function currentFrame(_c:Dynamic):Int return 0;
+}
+""",
+                "flash/display/Sprite.hx": "package flash.display;\nclass Sprite { public var mouseEnabled:Bool=false; public var mouseChildren:Bool=false; public var parent:Dynamic=null; public var graphics:Dynamic={beginFill:function(_a:Int,_b:Float=1){},drawRect:function(_a:Float,_b:Float,_c:Float,_d:Float){},endFill:function(){}}; public function new(){} }\n",
+                "flash/display/Stage.hx": "package flash.display;\nclass Stage { public var stageWidth:Float=1280; public var stageHeight:Float=720; public function addChild(_c:Dynamic):Void{} }\n",
+                "flash/text/TextField.hx": "package flash.text;\nclass TextField { public var x:Float=0; public var y:Float=0; public var width:Float=10; public var height:Float=10; }\n",
+                "ScreenTrainingMenu.hx": """class ScreenTrainingMenu {
+    public static var DAMAGE_MIN:Int = 0;
+    public static var DAMAGE_MAX:Int = 700;
+    public static var BOT_ATTACK_LABELS:Array<Int> = [10,11,12,13,14,9,3,4,5,6,7,8];
+    public static var var_3973:Array<Int> = [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15];
+    public static var BOT_CPU_LABELS:Array<Int> = [9999,0,1,8,2,4,9,10,6,5,8888];
+    public static var BOT_JUMP_LABELS:Array<Int> = [9999,0,8,4,8888];
+    public static var BOT_DODGE_LABELS:Array<Int> = [9999,1,2,3,11,7,8,8888];
+}
+""",
+                "Entity.hx": "class Entity { public static inline var BOT:UInt = 2; }\n",
+                "HeroType.hx": "class HeroType { public static var var_10900:Array<Dynamic>=[]; public static var gHeroTypesByID:Array<Dynamic>=[]; public static var var_2206:haxe.ds.IntMap<Dynamic>=new haxe.ds.IntMap(); public static function method_5755(_a:Dynamic,_b:Dynamic):Int return 0; public static function method_2114(_a:Int,_b:Int):Int return _a; }\n",
+                "ColorSchemeType.hx": "class ColorSchemeType { public static var NO_COLOR_SCHEME:Dynamic={mColorSchemeID:0}; public static var gColorSchemeById:Array<Dynamic>=[]; }\n",
+                "Class_709.hx": "class Class_709 { public var var_5222:Dynamic; public function new(){} }\n",
+                "ScreenManager.hx": "class ScreenManager { public static var owner:Dynamic=null; public static var screenTrainingMenu:Dynamic=null; }\n",
+                "TestTrainingSettingsMain.hx": """
+import bh.platform.DummyDrift;
+import bh.platform.DummyRecovery;
+import bh.platform.Hooks;
+import bh.platform.ModSettings;
+import bh.platform.OnlineTraining;
+import bh.platform.Platform;
+import bh.platform.TrainingSettings;
+import bh.platform.net.P2PSession;
+import bh.platform.net.TrainingSync;
+
+class FakeScreen {
+    public var var_12992:Bool = false;
+    public var var_8694:Bool = false;
+    public var var_15222:Bool = false;
+    public var var_863:Bool = false;
+    public var var_15724:Bool = false;
+    public var var_904:Bool = false;
+    public var var_2848:Bool = true;
+    public var var_1685:UInt = 0;
+    public var var_13060:UInt = 0;
+    public var var_1079:UInt = 0;
+    public var var_12820:UInt = 0;
+    public var var_10648:UInt = 0;
+    public var var_3068:Int = 0;
+    public var var_2845:Bool = false;
+    public var var_8162:Bool = false;
+    public var var_11971:Bool = false;
+    public var spawnRefreshCalls:Int = 0;
+    public var owner:Dynamic;
+
+    public function new() {
+        var self = this;
+        owner = {mItemManager: {method_2267: function():Void self.spawnRefreshCalls++}};
+    }
+    public function method_2973(_r:Dynamic, _d:Int):Bool return true;
+    public function method_602(_r:Dynamic):Void {}
+    public function method_7868():Void {}
+    public function method_2229():Void {}
+    public function method_5041():Void {}
+    public function method_1050():Void {}
+    public function method_3680():Void {}
+    public function UpdateValuesFromExternalSource(_r:Dynamic):Void {}
+    public function method_7548(_r:Dynamic):Void {}
+    public function ForceUpdate():Void {}
+    public function Refresh():Void {}
+}
+
+class TestTrainingSettingsMain {
+    static function assertEq(a:Dynamic, b:Dynamic, msg:String):Void {
+        if (a != b) throw msg + ": expected " + Std.string(b) + ", got " + Std.string(a);
+    }
+
+    static function row(tag:String, index:Int):Dynamic {
+        return {var_5222: {tag: tag, index: index}};
+    }
+
+    static function main():Void {
+        var mode = Sys.getEnv("DOPAMINE_TEST_MODE");
+        TrainingSettings.init();
+        var s = new FakeScreen();
+
+        if (mode == "missing") {
+            assertEq(OnlineTraining.teamDamage, true, "default teamDamage is true when file missing");
+            Hooks.trainingStarting.fire1(s);
+            assertEq(s.var_12992, false, "ShowDamage stays default");
+            assertEq(s.var_2848, true, "ItemsToggle stays default");
+            assertEq(s.var_1685, 0, "Bot_Difficulty stays default");
+            assertEq(s.var_8162, false, "PositionReset stays false");
+        } else if (mode == "write") {
+            s.var_12992 = true;
+            Hooks.trainingRowChanged.fire2(s, row("Player_ShowDamage", 6));
+            s.var_8694 = true;
+            Hooks.trainingRowChanged.fire2(s, row("Player_ShowImpulse", 7));
+            s.var_15222 = true;
+            Hooks.trainingRowChanged.fire2(s, row("Player_ShowStun", 8));
+            s.var_863 = true;
+            Hooks.trainingRowChanged.fire2(s, row("Player_ShowHitboxes", 9));
+            s.var_15724 = true;
+            Hooks.trainingRowChanged.fire2(s, row("Player_ShowHurtBoxes", 10));
+            s.var_904 = true;
+            Hooks.trainingRowChanged.fire2(s, row("Player_ShowSpawnPoints", 11));
+            s.var_2848 = false;
+            Hooks.trainingRowChanged.fire2(s, row("Player_ItemsToggle", 12));
+            s.var_1685 = 7;
+            s.var_13060 = 4;
+            Hooks.trainingRowChanged.fire2(s, row("Bot_Difficulty", 18));
+            Hooks.trainingRowChanged.fire2(s, row("Bot_Constraint", 19));
+            s.var_1079 = 5;
+            Hooks.trainingRowChanged.fire2(s, row("Bot_ReactionDodge", 20));
+            s.var_12820 = 3;
+            Hooks.trainingRowChanged.fire2(s, row("Bot_ReactionJump", 21));
+            s.var_10648 = 6;
+            Hooks.trainingRowChanged.fire2(s, row("Bot_ReactionAttack", 22));
+            s.var_3068 = 140;
+            Hooks.trainingRowChanged.fire2(s, row("Bot_SetDamage", 23));
+            s.var_2845 = true;
+            Hooks.trainingRowChanged.fire2(s, row("Bot_HealthResetToggle", 24));
+            s.var_11971 = true;
+            Hooks.trainingRowChanged.fire2(s, row("Bot_ResetMode", 26));
+
+            // Excluded rows must never be persisted
+            s.var_8162 = true;
+            Hooks.trainingRowChanged.fire2(s, row("Bot_PositionResetToggle", 25));
+            Hooks.trainingRowChanged.fire2(s, row("Bot_ControlBot", 13));
+            Hooks.trainingRowChanged.fire2(s, row("Player_SpawnWeapon", 4));
+            Hooks.trainingRowChanged.fire2(s, row("Player_GameModeType", 0));
+
+            TrainingSync.setTeamDamage(false);
+            DummyDrift.mode = 3;
+            DummyRecovery.mode = 2;
+        } else if (mode == "reload") {
+            assertEq(OnlineTraining.teamDamage, false, "teamDamage persisted across restart");
+            Hooks.trainingStarting.fire1(s);
+            assertEq(s.var_12992, true, "Player_ShowDamage restored");
+            assertEq(s.var_8694, true, "Player_ShowImpulse restored");
+            assertEq(s.var_15222, true, "Player_ShowStun restored");
+            assertEq(s.var_863, true, "Player_ShowHitboxes restored");
+            assertEq(s.var_15724, true, "Player_ShowHurtBoxes restored");
+            assertEq(s.var_904, true, "Player_ShowSpawnPoints restored");
+            assertEq(s.spawnRefreshCalls, 1, "ShowSpawnPoints triggers ItemManager refresh");
+            assertEq(s.var_2848, false, "Player_ItemsToggle restored");
+            assertEq(s.var_1685, 7, "Bot_Difficulty restored");
+            assertEq(s.var_13060, 4, "Bot_Constraint restored");
+            assertEq(s.var_1079, 5, "Bot_ReactionDodge restored");
+            assertEq(s.var_12820, 3, "Bot_ReactionJump restored");
+            assertEq(s.var_10648, 6, "Bot_ReactionAttack restored");
+            assertEq(s.var_3068, 140, "Bot_SetDamage restored");
+            assertEq(s.var_2845, true, "Bot_HealthResetToggle restored");
+            assertEq(s.var_11971, true, "Bot_ResetMode restored");
+            assertEq(s.var_8162, false, "Bot_PositionResetToggle excluded from persistence");
+            assertEq(DummyDrift.mode, 3, "DummyDrift persisted");
+            assertEq(DummyRecovery.mode, 2, "DummyRecovery persisted");
+
+            // Guest receiving Host's settings online must NOT overwrite Guest's saved file
+            var guestCore:Dynamic = {mGameSettings: {mFlags: (0 : UInt)}};
+            ScreenManager.owner = guestCore;
+            ScreenManager.screenTrainingMenu = s;
+            OnlineTraining.active = true;
+            OnlineTraining.localSlot = 1;
+            TrainingSync.init();
+            // Simulate Guest receiving Host CMD_TEAM_DAMAGE(1), CMD_DRIFT(6), CMD_RECOVERY(4), CMD_SETTING(Bot_SetDamage=0)
+            (P2PSession.onSimCommand)(10, 0, 1, TrainingSync.CMD_TEAM_DAMAGE, 1, 0, false);
+            (P2PSession.onSimCommand)(10, 0, 2, TrainingSync.CMD_DRIFT, 6, 0, false);
+            (P2PSession.onSimCommand)(10, 0, 3, TrainingSync.CMD_RECOVERY, 4, 0, false);
+            assertEq(OnlineTraining.teamDamage, true, "Guest live teamDamage reflects Host");
+            assertEq(DummyDrift.mode, 6, "Guest live DummyDrift reflects Host");
+            assertEq(DummyRecovery.mode, 4, "Guest live DummyRecovery reflects Host");
+            // Local change while OnlineTraining.active (e.g. from applied sync) must not write vanilla
+            s.var_3068 = 0;
+            Hooks.trainingRowChanged.fire2(s, row("Bot_SetDamage", 23));
+        } else if (mode == "verify_guest_untouched") {
+            assertEq(OnlineTraining.teamDamage, false, "Guest teamDamage on disk stayed false");
+            assertEq(DummyDrift.mode, 3, "Guest DummyDrift on disk stayed 3");
+            assertEq(DummyRecovery.mode, 2, "Guest DummyRecovery on disk stayed 2");
+            Hooks.trainingStarting.fire1(s);
+            assertEq(s.var_3068, 140, "Guest Bot_SetDamage on disk stayed 140");
+        } else if (mode == "corrupt") {
+            assertEq(OnlineTraining.teamDamage, true, "corrupt JSON falls back to teamDamage=true");
+            Hooks.trainingStarting.fire1(s);
+            assertEq(s.var_12992, false, "corrupt JSON leaves defaults");
+            var sawLog = false;
+            for (l in Platform.logs) if (l.indexOf("mod settings unreadable") >= 0) sawLog = true;
+            assertEq(sawLog, true, "corrupt JSON logs error");
+        } else if (mode == "unknown_and_oob") {
+            assertEq(OnlineTraining.teamDamage, true, "invalid teamDamage bool ignored -> true");
+            Hooks.trainingStarting.fire1(s);
+            assertEq(s.var_12992, false, "out-of-range bool 99 ignored");
+            assertEq(s.var_1685, 0, "negative Bot_Difficulty ignored");
+            assertEq(s.var_13060, 0, "out-of-range Bot_Constraint ignored");
+            assertEq(s.var_3068, 0, "out-of-range Bot_SetDamage 900 ignored");
+            assertEq(s.var_12820, 0, "wrong-type Bot_ReactionJump ignored");
+            assertEq(s.var_11971, true, "valid bool Bot_ResetMode=true applied");
+            // Saving a change preserves unknown keys
+            s.var_12992 = true;
+            Hooks.trainingRowChanged.fire2(s, row("Player_ShowDamage", 6));
+            var saved:Dynamic = ModSettings.value("training");
+            assertEq(Reflect.field(saved.vanilla, "Unknown_Future_Row"), 42, "unknown key preserved");
+        }
+    }
+}
+""",
+            }
+            for rel, code in stubs.items():
+                p = d / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(code, encoding="utf-8")
+
+            def run_mode(mode: str) -> None:
+                res = subprocess.run(
+                    [
+                        str(haxe_bin),
+                        "-cp", str(ROOT / "engine" / "official" / "runtime"),
+                        "-cp", str(d),
+                        "--macro", "allowPackage('flash')",
+                        "--main", "TestTrainingSettingsMain",
+                        "--interp",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    env={**os.environ, "HAXE_STD_PATH": str(haxe_bin.parent / "std"), "DOPAMINE_TEST_MODE": mode},
+                )
+                self.assertEqual(res.returncode, 0, f"TrainingSettings Haxe test ({mode}) failed:\n{res.stdout}\n{res.stderr}")
+
+            settings_file = storage_dir / "bh-mod-settings.json"
+            if settings_file.exists():
+                settings_file.unlink()
+            run_mode("missing")
+            run_mode("write")
+            self.assertTrue(settings_file.exists())
+            run_mode("reload")
+            run_mode("verify_guest_untouched")
+
+            settings_file.write_text("{broken json!!!", encoding="utf-8")
+            run_mode("corrupt")
+
+            settings_file.write_text(
+                json.dumps({
+                    "training": {
+                        "version": 1,
+                        "teamDamage": "not-a-bool",
+                        "vanilla": {
+                            "Unknown_Future_Row": 42,
+                            "Player_ShowDamage": 99,
+                            "Bot_Difficulty": -1,
+                            "Bot_Constraint": 999,
+                            "Bot_SetDamage": 900,
+                            "Bot_ReactionJump": "bad",
+                            "Bot_ResetMode": True,
+                        },
+                    }
+                }),
+                encoding="utf-8",
+            )
+            run_mode("unknown_and_oob")
 
 
 if __name__ == "__main__":
