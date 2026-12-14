@@ -75,6 +75,7 @@ class TrainingSync {
     static inline var SETTING_ABS_FLAG:Int = 0x10000;
 
     public static var paused:Bool = false;
+    public static var onTeamDamageSaved:Null<Bool->Void> = null;
     public static var usable(get, never):Bool;
     static var hooksAdded:Bool = false;
     static var applyingRemote:Bool = false;
@@ -365,7 +366,9 @@ class TrainingSync {
             }
             if (firstSnap != null) {
                 var prevApplying = applyingRemote;
+                var prevSuppress = OnlineTraining.suppressSave;
                 applyingRemote = true;
+                OnlineTraining.suppressSave = true;
                 try {
                     var m:Dynamic = ScreenManager.screenTrainingMenu;
                     if (m != null) {
@@ -390,6 +393,7 @@ class TrainingSync {
                     OnlineTraining.applyTeamFlags(c, firstSnap.teamDamage);
                 } catch (_:Dynamic) {}
                 applyingRemote = prevApplying;
+                OnlineTraining.suppressSave = prevSuppress;
             }
         }
     }
@@ -607,6 +611,9 @@ class TrainingSync {
         } else {
             OnlineTraining.applyTeamFlags(OnlineTraining.core(), on);
         }
+        if ((!OnlineTraining.active || OnlineTraining.localSlot == 0) && onTeamDamageSaved != null) {
+            onTeamDamageSaved(on);
+        }
     }
 
     public static function setDrift(mode:Int):Void {
@@ -705,7 +712,9 @@ class TrainingSync {
         var c = OnlineTraining.core();
         if (c == null) return;
         var prevApplying = applyingRemote;
+        var prevSuppress = OnlineTraining.suppressSave;
         applyingRemote = true;
+        OnlineTraining.suppressSave = isReplay || OnlineTraining.localSlot != 0 || senderSlot != OnlineTraining.localSlot;
         try {
             switch (cmdId) {
                 case CMD_SETTING:
@@ -745,6 +754,7 @@ class TrainingSync {
             Platform.log("training sync sim " + cmdId + ": " + Std.string(e));
         }
         applyingRemote = prevApplying;
+        OnlineTraining.suppressSave = prevSuppress;
     }
 
     static function applyMenuSetting(c:Dynamic, arg1:Int, arg2:Int, isReplay:Bool):Void {

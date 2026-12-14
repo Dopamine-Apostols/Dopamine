@@ -7,6 +7,7 @@ class OnlineTraining {
 
     public static var active:Bool = false;
     public static var teamDamage:Bool = true;
+    public static var suppressSave:Bool = false;
     public static var localSlot:Int = 0;
     public static var partnerName:String = "";
     public static var seed:UInt = 0;
