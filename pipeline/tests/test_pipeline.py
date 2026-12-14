@@ -139,6 +139,55 @@ class TestSymbolBridge(unittest.TestCase):
             self.assertIn("HeroMgr.tick.as", rec)
             self.assertEqual(rec["HeroMgr.tick.as"]["lines"][1], "   var x = var_77;")
 
+    def test_obfuscated_collision_ignored_while_public_shifts_align(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            ref_sym = d / "ref.json"
+            loc_sym = d / "loc.json"
+            ref_sym.write_text(json.dumps({
+                "blocks": [{
+                    "index": 0,
+                    "classes": [[1, "_-WinCls", "class_10"]],
+                    "members": [
+                        ["instance", 1, "method", "_-A", "method_10", "", 0],
+                        ["instance", 1, "method", "_-B", "method_20", "", 1],
+                        ["instance", 1, "slot", "_-X", "var_30", "", 0],
+                        ["instance", 1, "slot", "mPub", "mPub", "", 0],
+                    ],
+                    "methods": [
+                        [0, "method", "instance", 1, "_-A", "method_10", 0],
+                        [1, "method", "instance", 1, "_-B", "method_20", 1],
+                    ],
+                    "strings": [],
+                    "namespaces": [],
+                }]
+            }), encoding="utf-8")
+            loc_sym.write_text(json.dumps({
+                "blocks": [{
+                    "index": 0,
+                    "classes": [[1, "_-MacCls", "class_10"]],
+                    "members": [
+                        ["instance", 1, "method", "_-B", "method_10", "", 0],
+                        ["instance", 1, "method", "_-C", "method_20", "", 1],
+                        ["instance", 1, "slot", "_-Z", "var_99", "", 0],
+                        ["instance", 1, "slot", "_-Y", "var_31", "", 0],
+                        ["instance", 1, "slot", "mPub", "mPub", "", 0],
+                    ],
+                    "methods": [
+                        [0, "method", "instance", 1, "_-B", "method_10", 0],
+                        [1, "method", "instance", 1, "_-C", "method_20", 1],
+                    ],
+                    "strings": [],
+                    "namespaces": [],
+                }]
+            }), encoding="utf-8")
+
+            r2l = symbol_bridge.build_ref_to_local(ref_sym, loc_sym)
+            self.assertEqual(r2l["method_10"], "method_10")
+            self.assertEqual(r2l["method_20"], "method_20")
+            self.assertEqual(r2l["mPub"], "mPub")
+            self.assertEqual(r2l["var_30"], "var_31")
+
 
 class TestLaunchEnv(unittest.TestCase):
     def test_launch_env_sets_performance_knobs(self) -> None:

@@ -100,7 +100,7 @@ def _align_unequal_span(ra: list[list], la: list[list]) -> list[tuple[list, list
 
 
 def _monotone_anchors(ra: list[list], la: list[list]) -> list[tuple[int, int]]:
-    """Return strictly increasing (ri, li) anchor pairs, preferring un-obfuscated names."""
+    """Return strictly increasing (ri, li) anchor pairs for unique un-obfuscated names."""
     r_cnt: dict[str, int] = {}
     l_cnt: dict[str, int] = {}
     for m in ra:
@@ -108,31 +108,28 @@ def _monotone_anchors(ra: list[list], la: list[list]) -> list[tuple[int, int]]:
     for m in la:
         l_cnt[m[3]] = l_cnt.get(m[3], 0) + 1
     l_pos = {m[3]: i for i, m in enumerate(la) if l_cnt[m[3]] == 1}
-    same_patch = abs(len(ra) - len(la)) <= 16
-    cands: list[tuple[int, int, int]] = []
+    cands: list[tuple[int, int]] = []
     for ri, m in enumerate(ra):
         name = m[3]
-        if r_cnt[name] != 1 or name not in l_pos:
+        # Obfuscated `_-*` identifiers are randomized per build; matching them causes false anchors on hash collisions.
+        if name.startswith("_-") or r_cnt[name] != 1 or name not in l_pos:
             continue
-        li = l_pos[name]
-        is_pub = not name.startswith("_-")
-        if is_pub or (same_patch and abs(ri - li) <= 12):
-            cands.append((ri, li, 1000 if is_pub else 1))
+        cands.append((ri, l_pos[name]))
     if not cands:
         return []
     n = len(cands)
-    dp = [c[2] for c in cands]
+    dp = [1] * n
     prev = [-1] * n
     for i in range(n):
         for j in range(i):
-            if cands[j][1] < cands[i][1] and dp[j] + cands[i][2] > dp[i]:
-                dp[i] = dp[j] + cands[i][2]
+            if cands[j][1] < cands[i][1] and dp[j] + 1 > dp[i]:
+                dp[i] = dp[j] + 1
                 prev[i] = j
     best_i = max(range(n), key=lambda i: dp[i])
     out: list[tuple[int, int]] = []
     cur = best_i
     while cur >= 0:
-        out.append((cands[cur][0], cands[cur][1]))
+        out.append(cands[cur])
         cur = prev[cur]
     out.reverse()
     return out
