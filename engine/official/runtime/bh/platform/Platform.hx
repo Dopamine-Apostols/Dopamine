@@ -15,6 +15,7 @@ class Platform {
         Hooks.gameStateChanging.add(onGameStateChanging);
         safeInit("DummyDrift", DummyDrift.init);
         safeInit("DummyRecovery", DummyRecovery.init);
+        safeInit("BotHumaniser", BotHumaniser.init);
         safeInit("TrainingSettings", TrainingSettings.init);
         safeInit("TrainingMenu", TrainingMenu.init);
         safeInit("InputDisplay", InputDisplay.init);
