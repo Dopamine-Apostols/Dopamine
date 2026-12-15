@@ -178,7 +178,7 @@ class TrainingSync {
             }
         } catch (_:Dynamic) {
             switch (idx) {
-                case 18: 12;
+                case 18: 16;
                 case 19: 16;
                 case 20: 11;
                 case 21: 5;
@@ -493,7 +493,7 @@ class TrainingSync {
             if (idx == 18) {
                 try {
                     var diff = port.runtime.As3.toUInt(port.runtime.As3.index(ScreenTrainingMenu.BOT_ATTACK_LABELS, nextVal));
-                    if (diff < 2 || diff > 8) setPendingMenuVal(19, 0);
+                    if (diff < 2 || (diff > 8 && (diff < 101 || diff > 104))) setPendingMenuVal(19, 0);
                 } catch (_:Dynamic) {}
             }
             P2PSession.scheduleCommand(OnlineTraining.core(), CMD_SETTING, idx, dir, -1);

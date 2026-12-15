@@ -1,17 +1,38 @@
-"""Haxe --interp unit tests for BotHumaniser."""
+"""Haxe --interp and wiring tests for BotHumaniser and BotHumanMetrics."""
+from __future__ import annotations
 
-from pathlib import Path
+import sys
 import tempfile
 import unittest
+from pathlib import Path
 
-import _helpers
+_ROOT = Path(__file__).resolve().parents[2]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
 
-ROOT = Path(__file__).resolve().parents[2]
+from pipeline.tests import _helpers
+
+ROOT = _helpers.ROOT
 
 
 class TestBotHumaniser(unittest.TestCase):
-    def test_bot_humaniser_interp(self) -> None:
+    def test_nc_layer_and_no_ffdec_in_metrics(self) -> None:
+        _helpers.ensure_engine_tools_path()
+        import nc_layer  # type: ignore
+
+        patches_text = "\n".join(new for _, _, new in nc_layer.GAME_PATCHES)
+        self.assertIn("BotHumaniser.filterSample", patches_text)
+        self.assertIn("BotHumaniser.bindBrain", patches_text)
+        self.assertIn("BotHumaniser.isHumanRank", patches_text)
+
+        metrics_src = (ROOT / "engine/official/runtime/bh/platform/BotHumanMetrics.hx").read_text(encoding="utf-8")
+        self.assertNotIn("var_", metrics_src)
+        self.assertNotIn("method_", metrics_src)
+
+    def test_bot_humaniser_and_metrics_interp(self) -> None:
         haxe_bin = _helpers.find_haxe_bin()
+        if haxe_bin is None:
+            self.skipTest("portable haxe not installed")
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             _helpers.write_files(
@@ -19,6 +40,18 @@ class TestBotHumaniser(unittest.TestCase):
                 {
                     "bh/platform/BotHumaniser.hx": (
                         ROOT / "engine/official/runtime/bh/platform/BotHumaniser.hx"
+                    ).read_text(encoding="utf-8"),
+                    "bh/platform/BotHumanMetrics.hx": (
+                        ROOT / "engine/official/runtime/bh/platform/BotHumanMetrics.hx"
+                    ).read_text(encoding="utf-8"),
+                    "bh/platform/GameReviewData.hx": (
+                        ROOT / "engine/official/runtime/bh/platform/GameReviewData.hx"
+                    ).read_text(encoding="utf-8"),
+                    "bh/platform/GameReviewFoldBuilder.hx": (
+                        ROOT / "engine/official/runtime/bh/platform/GameReviewFoldBuilder.hx"
+                    ).read_text(encoding="utf-8"),
+                    "bh/platform/GameReviewCodec.hx": (
+                        ROOT / "engine/official/runtime/bh/platform/GameReviewCodec.hx"
                     ).read_text(encoding="utf-8"),
                     "bh/platform/Hooks.hx": (
                         ROOT / "engine/official/runtime/bh/platform/Hooks.hx"
@@ -47,11 +80,19 @@ class Platform {
 """,
                     "port/runtime/As3.hx": """package port.runtime;
 class As3 {
+    public static function toInt(v:Dynamic):Int {
+        return v == null ? 0 : Std.int(v);
+    }
     public static function toUInt(v:Dynamic):UInt {
         if (v == null) return 0;
         var n:Int = Std.int(v);
         return n < 0 ? 0 : cast n;
     }
+}
+""",
+                    "port/runtime/services/Launch.hx": """package port.runtime.services;
+class Launch {
+    public static function storageDirectory():String return ".";
 }
 """,
                     "TestBotHumaniserMain.hx": _helpers.load_fixture(

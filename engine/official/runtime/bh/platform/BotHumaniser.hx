@@ -1,56 +1,127 @@
 package bh.platform;
 
+typedef BotHumanProfile = {
+    minFrames:Int,
+    maxFrames:Int,
+    errorPct:Int
+};
+
+private typedef BufferedSample = {
+    srcFrame:Int,
+    deliverFrame:Int,
+    raw:UInt,
+    bits:UInt
+};
+
 /**
- * Deterministic humanisation foundation for CPU/training bots (Epic #17 / #14).
+ * Deterministic humanisation layer for CPU/training bots (Epic #17 / #14).
  *
- * Buffers bot input bits by a seeded reaction-time delay and optionally injects
- * execution errors. When disabled (mode == 0), returns inputs unchanged.
+ * Buffers bot input bits by a seeded reaction-time delay without mutating Brain's
+ * internal KeyboardInput state, injects execution errors on fresh input transitions,
+ * and maps Human (Easy..Chosen) ranks to real vanilla Brain difficulties.
  */
 class BotHumaniser {
     public static final NAMES:Array<String> = ["Off", "Auto (Difficulty)", "Pushover", "Medium", "Hard", "Godlike"];
+    static inline var HISTORY_WINDOW:Int = 96;
 
     public static var seed:UInt = 0;
     public static var reactionMinFrames:Int = 6;
     public static var reactionMaxFrames:Int = 15;
     public static var errorRatePct:Int = 5;
 
-    static var queues:Map<Int, Array<{frame:UInt, bits:UInt}>> = new Map();
-    static var lastOutput:Map<Int, UInt> = new Map();
+    static var histories:Map<Int, Array<BufferedSample>> = new Map();
+    static var entityRanks:Map<Int, UInt> = new Map();
+    static var seededFromCore:Bool = false;
 
     public static var mode(get, set):UInt;
-
     public static var enabled(get, never):Bool;
 
     public static function init():Void {
         Hooks.matchStarted.add(function():Void {
             reset(OnlineTraining.active ? OnlineTraining.seed : 0);
         });
-        Hooks.inputSampling.add(onSampling);
+        Hooks.matchEnded.add(function(_:Dynamic):Void {
+            entityRanks = new Map();
+            reset(0);
+        });
     }
 
-    static function onSampling(playerInput:Dynamic, timeMs:Dynamic):Bool {
-        if (playerInput == null) return false;
-        var bot:Dynamic = playerInput.mBotInput;
+    public static inline function isHumanRank(rank:UInt):Bool {
+        return rank >= 101 && rank <= 104;
+    }
+
+    public static function vanillaDifficulty(rank:UInt):UInt {
+        return switch (rank) {
+            case 101: 4; // Human (Easy)
+            case 102: 5; // Human (Medium)
+            case 103: 6; // Human (Hard)
+            case 104: 8; // Human (Chosen)
+            default: rank;
+        };
+    }
+
+    /**
+     * Records a bot entity's Human rank (101..104) before Brain.InitializeDifficulty()
+     * runs and returns the underlying vanilla difficulty (4/5/6/8) so Brain and its
+     * state classes execute with full capability flags and tier behaviour.
+     */
+    public static function bindBrain(brain:Dynamic, rawDiff:UInt):UInt {
+        var eid = 0;
+        if (brain != null) {
+            try {
+                var ent:Dynamic = brain.mOwnerEnt;
+                if (ent != null) eid = Std.int(ent.mEntID);
+            } catch (_:Dynamic) {}
+        }
+        if (eid > 0) {
+            if (isHumanRank(rawDiff)) {
+                entityRanks.set(eid, rawDiff);
+            } else if (rawDiff != 1) {
+                entityRanks.remove(eid);
+            }
+        }
+        return vanillaDifficulty(rawDiff);
+    }
+
+    public static function rankForEntity(entityId:Int):UInt {
+        return entityRanks.exists(entityId) ? entityRanks.get(entityId) : 0;
+    }
+
+    /**
+     * Filters sampled mBotInput bits inside PlayerInput without mutating Brain's
+     * KeyboardInput state. Returns rawBits unchanged when humanisation is inactive.
+     */
+    public static function filterSample(playerInput:Dynamic, timeMs:Dynamic, rawBits:UInt):UInt {
+        if (playerInput == null) return rawBits;
         var ent:Dynamic = playerInput.mPlayerEnt;
-        if (bot == null || ent == null) return false;
+        if (ent == null) return rawBits;
+
+        if (!seededFromCore) {
+            if (OnlineTraining.active) {
+                seed = OnlineTraining.seed;
+                seededFromCore = true;
+            } else {
+                try {
+                    var core:Dynamic = playerInput.owner;
+                    if (core != null) {
+                        seed = port.runtime.As3.toUInt(core.mRandomSeed);
+                        seededFromCore = true;
+                    }
+                } catch (_:Dynamic) {}
+            }
+        }
+
+        var eid:Int = Std.int(ent.mEntID);
+        var rank:UInt = rankForEntity(eid);
+        var curMode:UInt = mode;
+        if (!isHumanRank(rank) && curMode == 0) return rawBits;
 
         var brain:Dynamic = ent.m18kwNUcbJumped_protected;
         var diff:UInt = brain != null ? port.runtime.As3.toUInt(brain.mDifficulty) : 0;
-        var isHumanRank = (diff >= 101 && diff <= 104);
-        if (!isHumanRank && !enabled) return false;
-
-        if (isHumanRank) {
-            applyProfile(0, diff);
-        } else {
-            applyProfile(mode, diff);
-        }
-        var bits:UInt = port.runtime.As3.toUInt(bot.mIsDownState) | port.runtime.As3.toUInt(bot.mActionThisFrame);
+        var effectiveMode:UInt = (isHumanRank(rank) && curMode < 2) ? 0 : curMode;
+        var prof = profileFor(effectiveMode, isHumanRank(rank) ? rank : diff);
         var frame:UInt = cast Std.int(port.runtime.As3.toUInt(timeMs) / 16);
-        var eid:Int = Std.int(ent.mEntID);
-        var outBits:UInt = processInput(eid, frame, bits);
-        bot.mIsDownState = outBits;
-        bot.mActionThisFrame = 0;
-        return false;
+        return processInputProfile(eid, frame, rawBits, prof.minFrames, prof.maxFrames, prof.errorPct);
     }
 
     static function get_mode():UInt {
@@ -68,37 +139,38 @@ class BotHumaniser {
         return mode != 0;
     }
 
-    public static function applyProfile(selectedMode:UInt, difficulty:UInt):Void {
+    public static function profileFor(selectedMode:UInt, difficulty:UInt):BotHumanProfile {
         var effDiff:UInt = switch (selectedMode) {
-            case 2: 2;  // Pushover
-            case 3: 5;  // Medium
-            case 4: 6;  // Hard
-            case 5: 16; // Godlike
-            default: switch (difficulty) {
-                case 101: 4;  // Human (Easy)
-                case 102: 5;  // Human (Medium)
-                case 103: 6;  // Human (Hard)
-                case 104: 16; // Human (Chosen)
-                default: difficulty;
-            };
+            case 2: 2; // Pushover
+            case 3: 5; // Medium
+            case 4: 6; // Hard
+            case 5: 8; // Godlike (Chosen)
+            default: vanillaDifficulty(difficulty);
         };
         if (effDiff <= 2) {
-            reactionMinFrames = 14; reactionMaxFrames = 24; errorRatePct = 18;
+            return {minFrames: 14, maxFrames: 24, errorPct: 18};
         } else if (effDiff <= 4) {
-            reactionMinFrames = 10; reactionMaxFrames = 18; errorRatePct = 10;
+            return {minFrames: 10, maxFrames: 18, errorPct: 10};
         } else if (effDiff == 5) {
-            reactionMinFrames = 7; reactionMaxFrames = 14; errorRatePct = 5;
+            return {minFrames: 7, maxFrames: 14, errorPct: 5};
         } else if (effDiff <= 7) {
-            reactionMinFrames = 5; reactionMaxFrames = 10; errorRatePct = 2;
+            return {minFrames: 5, maxFrames: 10, errorPct: 2};
         } else {
-            reactionMinFrames = 3; reactionMaxFrames = 7; errorRatePct = 1;
+            return {minFrames: 3, maxFrames: 7, errorPct: 1};
         }
+    }
+
+    public static function applyProfile(selectedMode:UInt, difficulty:UInt):Void {
+        var prof = profileFor(selectedMode, difficulty);
+        reactionMinFrames = prof.minFrames;
+        reactionMaxFrames = prof.maxFrames;
+        errorRatePct = prof.errorPct;
     }
 
     public static function reset(matchSeed:UInt = 0):Void {
         seed = matchSeed;
-        queues = new Map();
-        lastOutput = new Map();
+        histories = new Map();
+        seededFromCore = OnlineTraining.active || matchSeed != 0;
     }
 
     // Deterministic hash-based PRNG in [0, bound) matching OnlineTraining.detRand.
@@ -113,36 +185,68 @@ class BotHumaniser {
     }
 
     /**
-     * Processes a bot's intended input bits for `frame` and returns the
-     * delayed/perturbed bits to apply this frame.
+     * Processes a bot's intended input bits for `frame` using the active static
+     * reaction/error configuration and returns the delayed/perturbed bits.
      */
     public static function processInput(entityId:Int, frame:UInt, bits:UInt):UInt {
-        if (!enabled) return bits;
+        var rank = rankForEntity(entityId);
+        if (!enabled && !isHumanRank(rank)) return bits;
+        return processInputProfile(entityId, frame, bits, reactionMinFrames, reactionMaxFrames, errorRatePct);
+    }
 
-        var minF = reactionMinFrames < 0 ? 0 : reactionMinFrames;
-        var maxF = reactionMaxFrames < minF ? minF : reactionMaxFrames;
+    public static function processInputProfile(
+        entityId:Int,
+        frame:UInt,
+        bits:UInt,
+        minFrames:Int,
+        maxFrames:Int,
+        errorPct:Int
+    ):UInt {
+        var minF = minFrames < 0 ? 0 : minFrames;
+        var maxF = maxFrames < minF ? minF : maxFrames;
         var span = maxF - minF + 1;
-        var delay:UInt = cast (minF + detRand(frame, (cast entityId) ^ 0xB07, span));
+        var frameInt:Int = cast frame;
 
-        var effectiveBits = bits;
-        if (bits != 0 && errorRatePct > 0) {
-            if (detRand(frame, (cast entityId) ^ 0xE22, 100) < errorRatePct) {
-                effectiveBits = 0;
+        var hist = histories.get(entityId);
+        if (hist == null) {
+            hist = [];
+            histories.set(entityId, hist);
+        }
+
+        // Rewind on P2P rollback or duplicate same-frame evaluation.
+        while (hist.length > 0 && hist[hist.length - 1].srcFrame >= frameInt) {
+            hist.pop();
+        }
+
+        var prevRaw:UInt = hist.length > 0 ? hist[hist.length - 1].raw : 0;
+        var newEdges:UInt = bits & (~prevRaw);
+
+        var delay:Int = minF + detRand(frame, (cast entityId) ^ 0xB07, span);
+        var effectiveBits:UInt = bits;
+        if (newEdges != 0 && errorPct > 0) {
+            if (detRand(frame, (cast entityId) ^ 0xE22, 100) < errorPct) {
+                effectiveBits = bits & (~newEdges);
             }
         }
 
-        var q = queues.get(entityId);
-        if (q == null) {
-            q = [];
-            queues.set(entityId, q);
-        }
-        q.push({frame: frame + delay, bits: effectiveBits});
+        hist.push({
+            srcFrame: frameInt,
+            deliverFrame: frameInt + delay,
+            raw: bits,
+            bits: effectiveBits
+        });
 
-        var out:UInt = lastOutput.exists(entityId) ? lastOutput.get(entityId) : 0;
-        while (q.length > 0 && q[0].frame <= frame) {
-            out = q.shift().bits;
+        while (hist.length > HISTORY_WINDOW && hist[1].deliverFrame <= frameInt) {
+            hist.shift();
         }
-        lastOutput.set(entityId, out);
-        return out;
+
+        var i = hist.length - 1;
+        while (i >= 0) {
+            if (hist[i].deliverFrame <= frameInt) {
+                return hist[i].bits;
+            }
+            i--;
+        }
+        return 0;
     }
 }
