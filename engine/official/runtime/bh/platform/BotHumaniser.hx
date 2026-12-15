@@ -7,7 +7,7 @@ package bh.platform;
  * execution errors. When disabled (mode == 0), returns inputs unchanged.
  */
 class BotHumaniser {
-    public static final NAMES:Array<String> = ["Off", "On"];
+    public static final NAMES:Array<String> = ["Off", "Auto (Difficulty)", "Pushover", "Medium", "Hard", "Godlike"];
 
     public static var seed:UInt = 0;
     public static var reactionMinFrames:Int = 6;
@@ -25,6 +25,32 @@ class BotHumaniser {
         Hooks.matchStarted.add(function():Void {
             reset(OnlineTraining.active ? OnlineTraining.seed : 0);
         });
+        Hooks.inputSampling.add(onSampling);
+    }
+
+    static function onSampling(playerInput:Dynamic, timeMs:Dynamic):Bool {
+        if (playerInput == null) return false;
+        var bot:Dynamic = playerInput.mBotInput;
+        var ent:Dynamic = playerInput.mPlayerEnt;
+        if (bot == null || ent == null) return false;
+
+        var brain:Dynamic = ent.m18kwNUcbJumped_protected;
+        var diff:UInt = brain != null ? port.runtime.As3.toUInt(brain.mDifficulty) : 0;
+        var isHumanRank = (diff >= 101 && diff <= 104);
+        if (!isHumanRank && !enabled) return false;
+
+        if (isHumanRank) {
+            applyProfile(0, diff);
+        } else {
+            applyProfile(mode, diff);
+        }
+        var bits:UInt = port.runtime.As3.toUInt(bot.mIsDownState) | port.runtime.As3.toUInt(bot.mActionThisFrame);
+        var frame:UInt = cast Std.int(port.runtime.As3.toUInt(timeMs) / 16);
+        var eid:Int = Std.int(ent.mEntID);
+        var outBits:UInt = processInput(eid, frame, bits);
+        bot.mIsDownState = outBits;
+        bot.mActionThisFrame = 0;
+        return false;
     }
 
     static function get_mode():UInt {
@@ -40,6 +66,33 @@ class BotHumaniser {
 
     static function get_enabled():Bool {
         return mode != 0;
+    }
+
+    public static function applyProfile(selectedMode:UInt, difficulty:UInt):Void {
+        var effDiff:UInt = switch (selectedMode) {
+            case 2: 2;  // Pushover
+            case 3: 5;  // Medium
+            case 4: 6;  // Hard
+            case 5: 16; // Godlike
+            default: switch (difficulty) {
+                case 101: 4;  // Human (Easy)
+                case 102: 5;  // Human (Medium)
+                case 103: 6;  // Human (Hard)
+                case 104: 16; // Human (Chosen)
+                default: difficulty;
+            };
+        };
+        if (effDiff <= 2) {
+            reactionMinFrames = 14; reactionMaxFrames = 24; errorRatePct = 18;
+        } else if (effDiff <= 4) {
+            reactionMinFrames = 10; reactionMaxFrames = 18; errorRatePct = 10;
+        } else if (effDiff == 5) {
+            reactionMinFrames = 7; reactionMaxFrames = 14; errorRatePct = 5;
+        } else if (effDiff <= 7) {
+            reactionMinFrames = 5; reactionMaxFrames = 10; errorRatePct = 2;
+        } else {
+            reactionMinFrames = 3; reactionMaxFrames = 7; errorRatePct = 1;
+        }
     }
 
     public static function reset(matchSeed:UInt = 0):Void {
