@@ -317,7 +317,13 @@ pub fn probe() -> DepStatus {
         missing.push("pkg-config".to_string());
     }
 
-    const LIB_CHECKS: &[(&str, &[&str], &[&str], &[&str])] = &[
+    type LibCheck = (
+        &'static str,
+        &'static [&'static str],
+        &'static [&'static str],
+        &'static [&'static str],
+    );
+    const LIB_CHECKS: &[LibCheck] = &[
         ("sdl2", &["sdl2"], &["SDL2/SDL.h"], &["sdl2-compat", "sdl2"]),
         ("gl", &["gl", "opengl"], &["GL/gl.h"], &["mesa"]),
         ("libpng", &["libpng"], &["png.h"], &["libpng"]),
