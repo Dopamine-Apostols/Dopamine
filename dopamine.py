@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import platform
@@ -325,23 +326,45 @@ def cmd_bench(args: argparse.Namespace) -> int:
         return 1
 
 
-def _ensure_native_test_binary() -> Path | None:
+def _find_llvm_tool(plat: platforms.PlatformBackend, name: str) -> list[str] | None:
+    if found := shutil.which(name):
+        return [found]
+    if plat.name == "macos":
+        res = subprocess.run(["xcrun", "--find", name], capture_output=True, text=True)
+        if res.returncode == 0 and res.stdout.strip():
+            return [res.stdout.strip()]
+    elif plat.name == "windows":
+        cc = Path(shutil.which(plat.c_compiler()) or plat.c_compiler())
+        cand = cc.parent / f"{name}{plat.exe_suffix}"
+        if cand.is_file():
+            return [str(cand)]
+    return None
+
+
+def _ensure_native_test_binary(coverage: bool | None = None) -> Path | None:
     plat = platforms.current()
     native_dir = ROOT / "native"
     sources = plat.native_test_sources(native_dir)
     if not all(s.is_file() for s in sources):
         return None
+    use_cov = (os.environ.get("DOPAMINE_COVERAGE") == "1") if coverage is None else coverage
     test_dir = ROOT / "build" / "native-test"
     test_dir.mkdir(parents=True, exist_ok=True)
     test_bin = test_dir / f"test_native{plat.exe_suffix}"
+    mode_file = test_dir / ".cov-mode"
+    want_mode = "1" if use_cov else "0"
+    cur_mode = mode_file.read_text(encoding="utf-8").strip() if mode_file.is_file() else None
     headers = list((native_dir / "common").glob("*.h")) + list((native_dir / plat.name).glob("*.h"))
     newest_src = max(p.stat().st_mtime for p in sources + headers)
-    if not test_bin.exists() or test_bin.stat().st_mtime < newest_src:
+    if not test_bin.exists() or test_bin.stat().st_mtime < newest_src or cur_mode != want_mode:
         cc = plat.c_compiler()
         cmd = [cc, *[str(s) for s in sources], "-o", str(test_bin), *plat.test_native_flags(native_dir)]
+        if use_cov:
+            cmd.extend(["-fprofile-instr-generate", "-fcoverage-mapping"])
         res = subprocess.run(cmd, cwd=ROOT)
         if res.returncode != 0:
             return None
+        mode_file.write_text(want_mode, encoding="utf-8")
     return test_bin
 
 
@@ -374,25 +397,108 @@ def cmd_replay_sim(args: argparse.Namespace) -> int:
     return subprocess.call([str(bin_path), str(replay), str(out_file)], cwd=client_dir, env=env)
 
 
-def cmd_test(_args: argparse.Namespace) -> int:
+def _export_c_coverage(plat: platforms.PlatformBackend, test_bin: Path, cov_dir: Path) -> int:
+    profraws = sorted(cov_dir.glob("native-*.profraw"))
+    profdata = cov_dir / "native.profdata"
+    llvm_profdata = _find_llvm_tool(plat, "llvm-profdata")
+    llvm_cov = _find_llvm_tool(plat, "llvm-cov")
+    if not profraws or not llvm_profdata or not llvm_cov:
+        print("=== FAILED collecting C coverage (missing profraw or llvm-profdata/llvm-cov) ===", file=sys.stderr, flush=True)
+        return 1
+    merge_rc = subprocess.call([*llvm_profdata, "merge", "-sparse", *(str(p) for p in profraws), "-o", str(profdata)], cwd=ROOT)
+    if merge_rc != 0:
+        return merge_rc
+    res = subprocess.run(
+        [
+            *llvm_cov, "export", "-format=lcov",
+            f"-instr-profile={profdata}",
+            r"-ignore-filename-regex=native[/\\]tests[/\\]",
+            str(test_bin),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+    )
+    if res.returncode != 0:
+        sys.stderr.write(res.stderr.decode("utf-8", errors="replace"))
+        return res.returncode
+    out_lcov = cov_dir / "c.lcov"
+    out_lcov.write_bytes(res.stdout)
+    print(f"C coverage written: {out_lcov}", flush=True)
+    return 0
+
+
+def cmd_test(args: argparse.Namespace) -> int:
     rc = 0
+    use_cov = bool(getattr(args, "coverage", False)) or os.environ.get("DOPAMINE_COVERAGE") == "1"
+    cov_dir = ROOT / "build" / "coverage"
+    if use_cov:
+        cov_dir.mkdir(parents=True, exist_ok=True)
+
     # 1. Native C unit tests (auto-rebuilt if sources changed)
-    test_bin = _ensure_native_test_binary()
+    test_bin = _ensure_native_test_binary(coverage=use_cov)
     if test_bin is not None and test_bin.exists():
         print("=== Running native C test suite ===", flush=True)
-        rc |= subprocess.call([str(test_bin)], cwd=ROOT)
+        c_env = os.environ.copy()
+        if use_cov:
+            for old in cov_dir.glob("native-*.profraw"):
+                old.unlink(missing_ok=True)
+            c_env["LLVM_PROFILE_FILE"] = str(cov_dir / "native-%p.profraw")
+        c_rc = subprocess.call([str(test_bin)], cwd=ROOT, env=c_env)
+        rc |= c_rc
+        if use_cov and c_rc == 0:
+            rc |= _export_c_coverage(platforms.current(), test_bin, cov_dir)
     else:
         print("=== FAILED building native C test suite ===", file=sys.stderr, flush=True)
         rc |= 1
+
     # 2. Python pipeline tests
     py_tests = ROOT / "pipeline" / "tests"
     if py_tests.is_dir():
         print("=== Running Python pipeline test suite ===", flush=True)
-        rc |= subprocess.call([sys.executable, "-m", "unittest", "discover", "-s", "pipeline/tests"], cwd=ROOT)
+        if use_cov:
+            if importlib.util.find_spec("coverage") is None:
+                print("=== FAILED: Python 'coverage' package not installed (pip install coverage) ===", file=sys.stderr, flush=True)
+                rc |= 1
+            else:
+                py_env = os.environ.copy()
+                py_env["COVERAGE_FILE"] = str(cov_dir / ".coverage")
+                py_env.pop("DOPAMINE_COVERAGE", None)
+                py_rc = subprocess.call(
+                    [sys.executable, "-m", "coverage", "run", "-m", "unittest", "discover", "-s", "pipeline/tests"],
+                    cwd=ROOT, env=py_env,
+                )
+                rc |= py_rc
+                if py_rc == 0:
+                    xml_out = cov_dir / "python.xml"
+                    xml_rc = subprocess.call(
+                        [sys.executable, "-m", "coverage", "xml", "-o", str(xml_out)],
+                        cwd=ROOT, env=py_env,
+                    )
+                    rc |= xml_rc
+                    if xml_rc == 0:
+                        print(f"Python coverage written: {xml_out}", flush=True)
+        else:
+            rc |= subprocess.call([sys.executable, "-m", "unittest", "discover", "-s", "pipeline/tests"], cwd=ROOT)
+
     # 3. Rust OS launcher workspace tests (core + linux + macos + windows)
     if (ROOT / "launcher" / "Cargo.toml").exists() and shutil.which("cargo"):
         print("=== Running Rust launcher workspace tests ===", flush=True)
-        rc |= subprocess.call(["cargo", "test", "--workspace"], cwd=ROOT / "launcher")
+        if use_cov:
+            chk = subprocess.run(["cargo", "llvm-cov", "--version"], capture_output=True)
+            if chk.returncode != 0:
+                print("=== FAILED: 'cargo-llvm-cov' not installed (cargo install cargo-llvm-cov) ===", file=sys.stderr, flush=True)
+                rc |= 1
+            else:
+                lcov_out = cov_dir / "rust.lcov"
+                rust_rc = subprocess.call(
+                    ["cargo", "llvm-cov", "--workspace", "--lcov", "--output-path", str(lcov_out)],
+                    cwd=ROOT / "launcher",
+                )
+                rc |= rust_rc
+                if rust_rc == 0:
+                    print(f"Rust coverage written: {lcov_out}", flush=True)
+        else:
+            rc |= subprocess.call(["cargo", "test", "--workspace"], cwd=ROOT / "launcher")
     return 0 if rc == 0 else 1
 
 
@@ -631,7 +737,8 @@ def main(argv: list[str] | None = None) -> int:
     p_bench.add_argument("--out", type=Path, default=None)
     p_bench.add_argument("--out-dir", type=Path, default=ROOT / "build" / "bench")
 
-    sub.add_parser("test", help="Run C, Python, and Rust test suites")
+    p_test = sub.add_parser("test", help="Run C, Python, and Rust test suites")
+    p_test.add_argument("--coverage", action="store_true", help="Collect C, Python, and Rust coverage into build/coverage/")
 
     p_rsim = sub.add_parser("replay-sim", help="Simulate a saved .replay headlessly and export Game Review JSON/JSONL")
     p_rsim.add_argument("replay", type=Path, help="Path to .replay file")

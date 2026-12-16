@@ -73,8 +73,10 @@ python3 dopamine.py online --ticket
 python3 dopamine.py installer
 python3 dopamine.py updater
 
-# 8. Run C, Python, and Rust test suites
+# 8. Run C, Python, and Rust test suites (use --coverage or DOPAMINE_COVERAGE=1 to write C/Python/Rust reports to build/coverage/;
+#    --coverage requires `pip install coverage`, `cargo install cargo-llvm-cov`, `rustup component add llvm-tools-preview`, and `llvm-cov`)
 python3 dopamine.py test
+python3 dopamine.py test --coverage
 
 # 9. Simulate a saved .replay headlessly and export Game Review v2 JSON (or .jsonl)
 python3 dopamine.py replay-sim path/to/match.replay out.json
