@@ -1,0 +1,40 @@
+name: Feature Request
+description: Propose a new capability, performance improvement, or workflow change.
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: context
+    attributes:
+      label: Context / need
+      description: What problem does this solve or what workflow does it unblock?
+    validations:
+      required: true
+
+  - type: textarea
+    id: current_behaviour
+    attributes:
+      label: Current behaviour
+      description: How DopamineBH behaves today or what workaround you currently use.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposed_solution
+    attributes:
+      label: Proposed solution
+      description: Concrete behaviour, CLI flags, API surface, or architecture you have in mind.
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance_criteria
+    attributes:
+      label: Acceptance criteria
+      description: How we will verify the feature is complete.
+      placeholder: |
+        - [ ] Criterion 1
+        - [ ] Criterion 2
+    validations:
+      required: false

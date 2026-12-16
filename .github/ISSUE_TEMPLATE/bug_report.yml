@@ -1,0 +1,98 @@
+name: Bug Report
+description: Report a crash, build failure, rendering issue, or runtime bug in DopamineBH.
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Before submitting:**
+        - Strip personal filesystem paths, usernames, and Steam IDs from any logs or screenshots.
+        - **NEVER attach game files** (`.swf`, `.swz`, `.bnk`, `.wem`, `.replay`, `.hl`, binaries, or decompiled sources).
+        - Run `python3 dopamine.py doctor` first to verify your environment.
+
+  - type: dropdown
+    id: os_arch
+    attributes:
+      label: OS and architecture
+      options:
+        - Windows x86_64
+        - Linux x86_64
+        - macOS arm64
+        - macOS x86_64
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: dopamine_version
+    attributes:
+      label: DopamineBH / DopamineBH Studio version or git commit
+      description: Output of `git rev-parse --short HEAD` or release tag.
+      placeholder: e.g. v0.4.0 or a1b2c3d
+    validations:
+      required: true
+
+  - type: input
+    id: brawlhalla_version
+    attributes:
+      label: Brawlhalla version
+      placeholder: e.g. 11.01.17529
+    validations:
+      required: true
+
+  - type: dropdown
+    id: renderer
+    attributes:
+      label: Renderer
+      options:
+        - metal
+        - opengl
+        - dx11
+        - dx12
+        - vulkan
+    validations:
+      required: true
+
+  - type: dropdown
+    id: launch_mode
+    attributes:
+      label: Launch mode
+      options:
+        - official
+        - --offline
+        - p2p
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Exact commands, flags, or UI actions that trigger the bug.
+      placeholder: |
+        1. Run `python3 dopamine.py ...`
+        2. Launch in ... mode
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: Expected vs actual behaviour
+      description: What you expected to happen and what happened instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and diagnostics
+      description: |
+        Paste relevant excerpts from `build/work/dopamine-build.log`, `<storage>/boot.txt`, and `python3 dopamine.py doctor`.
+        Remember to strip personal paths/usernames and never attach game-derived files (`.swf`, `.swz`, `.replay`, `.hl`, binaries, or decompiled sources).
+      render: text
+    validations:
+      required: false
