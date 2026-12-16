@@ -401,6 +401,78 @@ class TestReleaseAutomation(unittest.TestCase):
             with self.assertRaises(ValueError):
                 dopamine._bump_workspace_version(cargo, "not-a-version")
 
+    def test_native_test_coverage_flag_and_ci_config(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            (d / "native" / "common").mkdir(parents=True)
+            (d / "native" / "tests").mkdir(parents=True)
+            (d / "native" / "macos").mkdir(parents=True)
+            fake_src = d / "native" / "tests" / "test_native.c"
+            fake_src.write_text("int main(void) { return 0; }\n", encoding="utf-8")
+
+            fake_plat = mock.Mock()
+            fake_plat.name = "macos"
+            fake_plat.exe_suffix = ""
+            fake_plat.native_test_sources.return_value = [fake_src]
+            fake_plat.c_compiler.return_value = "clang"
+            fake_plat.test_native_flags.return_value = ["-O2"]
+
+            cmds: list[list[str]] = []
+
+            def fake_run(cmd: list[str], cwd: Path | None = None) -> mock.Mock:
+                del cwd
+                cmds.append(cmd)
+                out_idx = cmd.index("-o") + 1
+                Path(cmd[out_idx]).write_bytes(b"bin")
+                return mock.Mock(returncode=0)
+
+            with mock.patch.object(dopamine, "ROOT", d), \
+                    mock.patch.object(dopamine.platforms, "current", return_value=fake_plat), \
+                    mock.patch.object(dopamine.subprocess, "run", side_effect=fake_run), \
+                    mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("DOPAMINE_COVERAGE", None)
+                dopamine._ensure_native_test_binary()
+                self.assertNotIn("-fprofile-instr-generate", cmds[-1])
+
+                # Toggling DOPAMINE_COVERAGE=1 must force a rebuild with coverage flags even when mtime is unchanged.
+                os.environ["DOPAMINE_COVERAGE"] = "1"
+                dopamine._ensure_native_test_binary()
+                self.assertIn("-fprofile-instr-generate", cmds[-1])
+                self.assertIn("-fcoverage-mapping", cmds[-1])
+                self.assertEqual(len(cmds), 2)
+
+                # Explicit coverage=False overrides DOPAMINE_COVERAGE=1 (e.g. for benchmarks).
+                dopamine._ensure_native_test_binary(coverage=False)
+                self.assertNotIn("-fprofile-instr-generate", cmds[-1])
+                self.assertEqual(len(cmds), 3)
+
+        ci_yml = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        for expected in (
+            "ubuntu-24.04",
+            "macos-15",
+            "windows-latest",
+            "python dopamine.py test --coverage",
+            "codecov/codecov-action@v5",
+            "flags: c",
+            "flags: python",
+            "flags: rust",
+        ):
+            self.assertIn(expected, ci_yml)
+        self.assertNotIn("continue-on-error", ci_yml)
+
+        bench_yml = (ROOT / ".github" / "workflows" / "benchmark-ci.yml").read_text(encoding="utf-8")
+        self.assertIn("macos-15", bench_yml)
+        self.assertNotIn("continue-on-error", bench_yml)
+
+        rel_yml = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        self.assertNotIn("if: false", rel_yml)
+        self.assertIn("needs: [build-windows, build-linux, build-macos]", rel_yml)
+
+        codecov_yml = (ROOT / "codecov.yml").read_text(encoding="utf-8")
+        for flag in ("c:", "python:", "rust:"):
+            self.assertIn(flag, codecov_yml)
+        self.assertIn("informational: true", codecov_yml)
+
 
 if __name__ == "__main__":
     unittest.main()
