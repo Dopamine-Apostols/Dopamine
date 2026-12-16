@@ -2,4 +2,5 @@ target-version = "py311"
 extend-exclude = ["engine", ".tools", "build", "dist"]
 
 [lint]
+select = ["E4", "E7", "E9", "F"]
 ignore = ["E402"]
