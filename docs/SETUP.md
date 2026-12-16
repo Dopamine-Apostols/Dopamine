@@ -34,7 +34,8 @@
 
 ### macOS (`arm64` Apple Silicon / `x86_64` Intel — no admin required)
 
-- **One-Click Installer**: Build or open `dist/DopamineBH-Setup-macos-arm64.dmg` (`python3 dopamine.py installer`) and run `Install DopamineBH Studio.app`. The self-contained Setup wizard installs **DopamineBH Studio.app** into `~/Applications/DopamineBH Studio.app` (or `/Applications`), ad-hoc signs the bundle, verifies Xcode CLT / Homebrew / Python 3.11+ / native HashLink libraries (`sdl2-compat`, `libpng`, `jpeg-turbo`, `libuv`, `zlib`) and optional Rosetta 2 (for the out-of-process `x86_64` Wwise audio helper), and bootstraps the portable `.tools/` toolchain (`dopamine.py setup`). Supports headless CLI flags (`DopamineBH-Setup-macos --silent --dir <path>`).
+- **CI & Prebuilt Releases**: GitHub Actions CI and prebuilt GitHub Releases cover **macOS (`arm64` Apple Silicon)** (`macos-15`) only; GitHub retired `macos-13` Intel runners in December 2025. **macOS (`x86_64` Intel)** is supported via **source build only** (use Manual Setup + `python3 dopamine.py setup && python3 dopamine.py build` / `launcher` / `installer` locally).
+- **One-Click Installer (`arm64`)**: Build or open `dist/DopamineBH-Setup-macos-arm64.dmg` (`python3 dopamine.py installer`) and run `Install DopamineBH Studio.app`. The self-contained Setup wizard installs **DopamineBH Studio.app** into `~/Applications/DopamineBH Studio.app` (or `/Applications`), ad-hoc signs the bundle, verifies Xcode CLT / Homebrew / Python 3.11+ / native HashLink libraries (`sdl2-compat`, `libpng`, `jpeg-turbo`, `libuv`, `zlib`) and optional Rosetta 2 (for the out-of-process `x86_64` Wwise audio helper), and bootstraps the portable `.tools/` toolchain (`dopamine.py setup`). Supports headless CLI flags (`DopamineBH-Setup-macos --silent --dir <path>`).
 - **Manual Setup (Homebrew)**:
   ```bash
   brew install python@3.12 sdl2-compat libpng jpeg-turbo libuv zlib
@@ -68,7 +69,7 @@ python3 dopamine.py online --ticket
 
 # 7. Package the self-contained OS installer or standalone updater into dist/
 #    Linux   -> dist/DopamineBH-Setup-linux-x86_64       / dist/DopamineBH-Updater-linux-x86_64
-#    macOS   -> dist/DopamineBH-Setup-macos-<arch>.dmg   / dist/DopamineBH-Updater-macos-<arch>
+#    macOS   -> dist/DopamineBH-Setup-macos-<arch>.dmg   / dist/DopamineBH-Updater-macos-<arch>  (Releases ship arm64 only; x86_64 is source-build only)
 #    Windows -> dist/DopamineBH-Setup-x64.exe            / dist/DopamineBH-Updater-windows-x64.exe
 python3 dopamine.py installer
 python3 dopamine.py updater
@@ -128,3 +129,10 @@ When running `DopamineBH-Updater-*` directly from a terminal:
 --restart             Relaunch DopamineBH Studio after a successful update
 --check-deps          Inspect required dependencies and print JSON summary
 ```
+
+---
+
+## CI & Release Policy
+
+- **Supported CI & Prebuilt Release Targets**: `Windows x86_64` (`windows-latest`), `Linux x86_64` (`ubuntu-24.04`), and `macOS arm64` (`macos-15`). `macOS x86_64` (Intel) is source-build only since GitHub retired `macos-13` runners.
+- **Release Gating**: `release.yml` runs a `verify-ci` job requiring `ci.yml` to succeed on the tagged commit before building or publishing assets. Repository admins should also configure GitHub Rulesets to require `ci.yml` status checks on `main` and restrict `v*` tag pushes to maintainers.

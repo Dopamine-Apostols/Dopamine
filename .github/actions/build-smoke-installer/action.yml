@@ -1,0 +1,117 @@
+name: Build and Smoke-Test Installer & Updater
+description: Build the platform Studio installer and standalone updater into dist/ and smoke-test both.
+
+runs:
+  using: composite
+  steps:
+    - name: Build platform installer
+      shell: bash
+      run: python -u dopamine.py installer
+
+    - name: Smoke-test Windows installer
+      if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        python -u - <<'PY'
+        import pathlib, shutil, subprocess
+
+        exe = pathlib.Path("dist/DopamineBH-Setup-x64.exe").resolve()
+        r = subprocess.run([str(exe), "--help"], capture_output=True, text=True)
+        assert r.returncode == 0 and "DopamineBH Studio" in r.stdout, r
+        smoke = pathlib.Path("build/ci-smoke").resolve()
+        r2 = subprocess.run(
+            [
+                str(exe),
+                "--silent",
+                "--dir",
+                str(smoke),
+                "--skip-deps",
+                "--skip-toolchain",
+                "--no-shortcuts",
+                "--no-uninstall-entry",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert r2.returncode == 0, f"{r2.stdout}\n{r2.stderr}"
+        assert (smoke / "dopamine-studio-windows.exe").is_file()
+        assert (smoke / "dopamine.py").is_file()
+        shutil.rmtree(smoke)
+        PY
+
+    - name: Smoke-test Linux installer
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        ./dist/DopamineBH-Setup-linux-x86_64 --help
+        ./dist/DopamineBH-Setup-linux-x86_64 --silent --dir build/ci-smoke --skip-deps --skip-toolchain --no-shortcuts
+        test -x build/ci-smoke/dopamine-studio-linux
+        test -f build/ci-smoke/dopamine.py
+        python - <<'PY'
+        import re, subprocess
+
+        for path in ("dist/DopamineBH-Setup-linux-x86_64", "build/ci-smoke/dopamine-studio-linux"):
+            out = subprocess.check_output(["readelf", "-V", path], text=True)
+            vers = [tuple(int(x) for x in m.split(".")) for m in re.findall(r"GLIBC_(\d+\.\d+)", out)]
+            assert vers and max(vers) <= (2, 39), f"{path} requires glibc > 2.39: {max(vers)}"
+        PY
+        rm -rf build/ci-smoke
+
+    - name: Smoke-test macOS installer DMG
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        test -f dist/DopamineBH-Setup-macos-arm64.dmg
+        MOUNT_DIR="$(mktemp -d)"
+        trap 'hdiutil detach "$MOUNT_DIR" >/dev/null 2>&1 || true; rm -rf build/ci-smoke "$MOUNT_DIR"' EXIT
+        hdiutil attach dist/DopamineBH-Setup-macos-arm64.dmg -nobrowse -mountpoint "$MOUNT_DIR"
+        APP="$MOUNT_DIR/Install DopamineBH Studio.app"
+        test -d "$APP"
+        codesign --verify --deep --strict "$APP"
+        "$APP/Contents/MacOS/DopamineBH-Setup-macos" --help
+        "$APP/Contents/MacOS/DopamineBH-Setup-macos" --silent --dir "build/ci-smoke/DopamineBH Studio.app" --skip-deps --skip-rosetta --skip-toolchain
+        test -x "build/ci-smoke/DopamineBH Studio.app/Contents/MacOS/dopamine-studio-macos"
+        test -f "build/ci-smoke/DopamineBH Studio.app/Contents/Resources/dopamine.py"
+
+    - name: Build platform updater
+      shell: bash
+      run: python -u dopamine.py updater
+
+    - name: Smoke-test Windows updater
+      if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        python -u - <<'PY'
+        import json, pathlib, subprocess
+
+        exe = pathlib.Path("dist/DopamineBH-Updater-windows-x64.exe").resolve()
+        r = subprocess.run([str(exe), "--help"], capture_output=True, text=True)
+        assert r.returncode == 0 and "DopamineBH Studio Updater" in r.stdout, r
+        r2 = subprocess.run([str(exe), "--check-deps"], capture_output=True, text=True)
+        assert r2.returncode == 0, r2
+        info = json.loads(r2.stdout)
+        assert info["os"] == "windows", info
+        PY
+
+    - name: Smoke-test Linux updater
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        ./dist/DopamineBH-Updater-linux-x86_64 --help | grep -q "DopamineBH Studio Updater"
+        ./dist/DopamineBH-Updater-linux-x86_64 --check-deps | python -c "import json, sys; d = json.load(sys.stdin); assert d['os'] == 'linux', d"
+        python - <<'PY'
+        import re, subprocess
+
+        out = subprocess.check_output(["readelf", "-V", "dist/DopamineBH-Updater-linux-x86_64"], text=True)
+        vers = [tuple(int(x) for x in m.split(".")) for m in re.findall(r"GLIBC_(\d+\.\d+)", out)]
+        assert vers and max(vers) <= (2, 39), f"updater requires glibc > 2.39: {max(vers)}"
+        PY
+
+    - name: Smoke-test macOS updater
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        test -x dist/DopamineBH-Updater-macos-arm64
+        codesign --verify --strict dist/DopamineBH-Updater-macos-arm64
+        ./dist/DopamineBH-Updater-macos-arm64 --help | grep -q "DopamineBH Studio Updater"
+        ./dist/DopamineBH-Updater-macos-arm64 --check-deps | python -c "import json, sys; d = json.load(sys.stdin); assert d['os'] == 'macos', d"

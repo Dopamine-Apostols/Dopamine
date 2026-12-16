@@ -199,7 +199,11 @@ pub fn sync_portable_toolchain(root: &Path, python: &Path) -> Result<(), String>
     let env = build_tool_env(Some(python));
     let rc = run_prefixed(
         python,
-        &["-u".to_string(), cli.to_string_lossy().to_string(), "setup".to_string()],
+        &[
+            "-u".to_string(),
+            cli.to_string_lossy().to_string(),
+            "setup".to_string(),
+        ],
         Some(root),
         &env,
         "  [toolchain]",
@@ -248,12 +252,24 @@ pub fn build_tool_env(python: Option<&Path>) -> Vec<(&'static str, String)> {
                 push_unique(&mut dirs, PathBuf::from(trimmed).join("sbin"), true);
             }
         }
-        push_unique(&mut dirs, PathBuf::from("/home/linuxbrew/.linuxbrew/bin"), true);
-        push_unique(&mut dirs, PathBuf::from("/home/linuxbrew/.linuxbrew/sbin"), true);
+        push_unique(
+            &mut dirs,
+            PathBuf::from("/home/linuxbrew/.linuxbrew/bin"),
+            true,
+        );
+        push_unique(
+            &mut dirs,
+            PathBuf::from("/home/linuxbrew/.linuxbrew/sbin"),
+            true,
+        );
         if let Ok(home) = std::env::var("HOME") {
             let trimmed = home.trim();
             if !trimmed.is_empty() {
-                push_unique(&mut dirs, PathBuf::from(trimmed).join(".linuxbrew/bin"), true);
+                push_unique(
+                    &mut dirs,
+                    PathBuf::from(trimmed).join(".linuxbrew/bin"),
+                    true,
+                );
             }
         }
     }

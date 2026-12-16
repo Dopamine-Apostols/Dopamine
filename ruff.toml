@@ -1,0 +1,5 @@
+target-version = "py311"
+extend-exclude = ["engine", ".tools", "build", "dist"]
+
+[lint]
+ignore = ["E402"]

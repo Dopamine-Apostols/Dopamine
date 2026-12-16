@@ -97,7 +97,10 @@ impl<P: PlatformLauncher> StudioApp<P> {
                     let heading = if info.release_name.trim().is_empty() {
                         format!("Latest Release: {}", info.latest_tag)
                     } else {
-                        format!("Latest Release: {} ({})", info.latest_tag, info.release_name)
+                        format!(
+                            "Latest Release: {} ({})",
+                            info.latest_tag, info.release_name
+                        )
                     };
                     ui.label(theme::heavy(&heading, 17.5).color(TEXT_PRIMARY));
                     if !info.published_at.is_empty() {

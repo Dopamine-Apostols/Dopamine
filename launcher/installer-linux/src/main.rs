@@ -10,9 +10,7 @@ use dopamine_launcher_core::installer::{
     run_installer, status_row, CommonInstallOptions, ExtraFlagResult, InstallEvent,
     PlatformInstaller,
 };
-use dopamine_launcher_core::theme::{
-    secondary_button, STATUS_OK, STATUS_WARN, TEXT_MUTED,
-};
+use dopamine_launcher_core::theme::{secondary_button, STATUS_OK, STATUS_WARN, TEXT_MUTED};
 use eframe::egui::{self, Color32, RichText, Vec2};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;

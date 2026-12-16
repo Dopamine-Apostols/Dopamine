@@ -159,9 +159,18 @@ pub fn parse_os_release(content: &str) -> (LinuxDistro, String) {
         id.as_str(),
         "bazzite" | "aurora" | "bluefin" | "silverblue" | "kinoite" | "sericea" | "onyx" | "ublue"
     ) || !ostree_ver.is_empty()
-        || ["bazzite", "silverblue", "kinoite", "atomic", "bluefin", "aurora", "sericea", "onyx"]
-            .iter()
-            .any(|v| variant_id.contains(v))
+        || [
+            "bazzite",
+            "silverblue",
+            "kinoite",
+            "atomic",
+            "bluefin",
+            "aurora",
+            "sericea",
+            "onyx",
+        ]
+        .iter()
+        .any(|v| variant_id.contains(v))
     {
         LinuxDistro::FedoraAtomic
     } else if tokens.iter().any(|t| {
@@ -309,11 +318,7 @@ pub fn distro_install_command(
             let pkg_str = pkgs.join(" ");
             let script = format!("apt-get update && apt-get install -y {pkg_str}");
             let human = format!("sudo apt-get update && sudo apt-get install -y {pkg_str}");
-            Some((
-                "sh".to_string(),
-                vec!["-c".to_string(), script],
-                human,
-            ))
+            Some(("sh".to_string(), vec!["-c".to_string(), script], human))
         }
         LinuxDistro::Fedora => {
             let mut pkgs = vec![
@@ -483,7 +488,13 @@ fn header_exists_in_sys_or_brew(rel_headers: &[&str], brew_pkgs: &[&str]) -> boo
                 return true;
             }
             for pkg in brew_pkgs {
-                if root.join("opt").join(pkg).join("include").join(rel).is_file() {
+                if root
+                    .join("opt")
+                    .join(pkg)
+                    .join("include")
+                    .join(rel)
+                    .is_file()
+                {
                     return true;
                 }
             }
@@ -493,11 +504,22 @@ fn header_exists_in_sys_or_brew(rel_headers: &[&str], brew_pkgs: &[&str]) -> boo
 }
 
 fn probe_missing_dev_libs(pkg_config: Option<&Path>) -> Vec<String> {
-    const CHECKS: &[(&str, &[&str], &[&str], &[&str])] = &[
+    type DepCheck = (
+        &'static str,
+        &'static [&'static str],
+        &'static [&'static str],
+        &'static [&'static str],
+    );
+    const CHECKS: &[DepCheck] = &[
         ("sdl2", &["sdl2"], &["SDL2/SDL.h"], &["sdl2-compat", "sdl2"]),
         ("gl", &["gl", "opengl"], &["GL/gl.h"], &["mesa"]),
         ("libpng", &["libpng"], &["png.h"], &["libpng"]),
-        ("libturbojpeg", &["libturbojpeg"], &["turbojpeg.h"], &["jpeg-turbo"]),
+        (
+            "libturbojpeg",
+            &["libturbojpeg"],
+            &["turbojpeg.h"],
+            &["jpeg-turbo"],
+        ),
         ("libuv", &["libuv"], &["uv.h"], &["libuv"]),
         ("zlib", &["zlib"], &["zlib.h"], &["zlib", "zlib-ng-compat"]),
     ];
@@ -506,7 +528,11 @@ fn probe_missing_dev_libs(pkg_config: Option<&Path>) -> Vec<String> {
     let mut missing = Vec::new();
     for (label, pc_names, rel_headers, brew_pkgs) in CHECKS {
         let pc_ok = pkg_config
-            .map(|pc| pc_names.iter().any(|n| pkg_config_exists(pc, n, pc_path.as_deref())))
+            .map(|pc| {
+                pc_names
+                    .iter()
+                    .any(|n| pkg_config_exists(pc, n, pc_path.as_deref()))
+            })
             .unwrap_or(false);
         let hdr_ok = header_exists_in_sys_or_brew(rel_headers, brew_pkgs);
         let fallback_ok = *label == "gl" && has_host_libgl();
@@ -534,10 +560,7 @@ fn has_proton_wine() -> bool {
             for entry in rd.flatten() {
                 let p = entry.path();
                 if sub == "steamapps/common"
-                    && !entry
-                        .file_name()
-                        .to_string_lossy()
-                        .starts_with("Proton")
+                    && !entry.file_name().to_string_lossy().starts_with("Proton")
                 {
                     continue;
                 }
@@ -739,12 +762,15 @@ fn install_system_deps(
             &[("HOMEBREW_NO_AUTO_UPDATE", "1".to_string())],
             tx,
         )
-        .map_err(|e| (format!("{e}\nManual command:\n  {human_cmd}"), Some(human_cmd.clone())))?;
+        .map_err(|e| {
+            (
+                format!("{e}\nManual command:\n  {human_cmd}"),
+                Some(human_cmd.clone()),
+            )
+        })?;
         if code != 0 {
             return Err((
-                format!(
-                    "`brew install` exited with code {code}. Run manually:\n  {human_cmd}"
-                ),
+                format!("`brew install` exited with code {code}. Run manually:\n  {human_cmd}"),
                 Some(human_cmd),
             ));
         }
@@ -784,15 +810,17 @@ fn install_system_deps(
         (pkexec, full)
     } else {
         return Err((
-            format!(
-                "Neither sudo nor pkexec was found. Run this command as root:\n  {human_cmd}"
-            ),
+            format!("Neither sudo nor pkexec was found. Run this command as root:\n  {human_cmd}"),
             Some(human_cmd),
         ));
     };
 
-    let code = run_cmd_logged(&exec_path, &exec_args, None, &[], tx)
-        .map_err(|e| (format!("{e}\nManual command:\n  {human_cmd}"), Some(human_cmd.clone())))?;
+    let code = run_cmd_logged(&exec_path, &exec_args, None, &[], tx).map_err(|e| {
+        (
+            format!("{e}\nManual command:\n  {human_cmd}"),
+            Some(human_cmd.clone()),
+        )
+    })?;
     if code != 0 {
         return Err((
             format!(
@@ -915,11 +943,15 @@ fn set_mode_0755(path: &Path) -> Result<(), String> {
 #[cfg(unix)]
 fn create_symlink_force(target: &Path, link: &Path) -> Result<(), String> {
     if link.symlink_metadata().is_ok() {
-        fs::remove_file(link)
-            .map_err(|e| format!("Failed to replace {}: {e}", link.display()))?;
+        fs::remove_file(link).map_err(|e| format!("Failed to replace {}: {e}", link.display()))?;
     }
-    std::os::unix::fs::symlink(target, link)
-        .map_err(|e| format!("Failed to symlink {} -> {}: {e}", link.display(), target.display()))
+    std::os::unix::fs::symlink(target, link).map_err(|e| {
+        format!(
+            "Failed to symlink {} -> {}: {e}",
+            link.display(),
+            target.display()
+        )
+    })
 }
 
 #[cfg(not(unix))]
@@ -1022,16 +1054,17 @@ pub fn run_full_install(
 ) {
     opts.common.install_dir = absolutize_install_dir(&opts.common.install_dir);
     let total = 6u32;
-    let fail = |install_dir: &Path, msg: String, py: Option<PathBuf>, fallback_cmd: Option<String>| {
-        emit_log(&tx, format!("ERROR: {msg}"));
-        let _ = tx.send(InstallEvent::Done {
-            ok: false,
-            summary: msg,
-            install_target: install_dir.to_path_buf(),
-            python_exe: py,
-            fallback_cmd,
-        });
-    };
+    let fail =
+        |install_dir: &Path, msg: String, py: Option<PathBuf>, fallback_cmd: Option<String>| {
+            emit_log(&tx, format!("ERROR: {msg}"));
+            let _ = tx.send(InstallEvent::Done {
+                ok: false,
+                summary: msg,
+                install_target: install_dir.to_path_buf(),
+                python_exe: py,
+                fallback_cmd,
+            });
+        };
 
     // Step 1: Extract embedded open-source payload + dopamine-studio-linux
     emit_step(&tx, 1, total, "Extracting DopamineBH Studio & pipeline");
@@ -1080,9 +1113,13 @@ pub fn run_full_install(
                 prereqs.distro_name
             ),
         );
-        if let Err((err_msg, fallback)) =
-            install_system_deps(prereqs.resolved_distro(), &prereqs, opts.with_wine, gui_mode, &tx)
-        {
+        if let Err((err_msg, fallback)) = install_system_deps(
+            prereqs.resolved_distro(),
+            &prereqs,
+            opts.with_wine,
+            gui_mode,
+            &tx,
+        ) {
             if need_core {
                 fail(
                     &opts.common.install_dir,
@@ -1098,7 +1135,10 @@ pub fn run_full_install(
     } else if !opts.common.install_deps {
         emit_log(&tx, "Skipped system package installation (--skip-deps).");
     } else {
-        emit_log(&tx, "All required Linux build dependencies are already installed.");
+        emit_log(
+            &tx,
+            "All required Linux build dependencies are already installed.",
+        );
     }
 
     let python_exe = prereqs.python.as_ref().map(|(p, _)| p.clone());
@@ -1377,8 +1417,7 @@ mod tests {
         assert!(baz_human.starts_with("brew install "));
         assert!(!LinuxDistro::FedoraAtomic.needs_elevation());
 
-        let (_, baz_no_wine, _) =
-            distro_install_command(LinuxDistro::FedoraAtomic, false).unwrap();
+        let (_, baz_no_wine, _) = distro_install_command(LinuxDistro::FedoraAtomic, false).unwrap();
         assert!(!baz_no_wine.contains(&"mingw-w64".to_string()));
 
         assert!(distro_install_command(LinuxDistro::Unknown, false).is_none());
@@ -1415,7 +1454,9 @@ mod tests {
         let desktop = generate_desktop_entry(install);
         assert!(desktop.contains("[Desktop Entry]"));
         assert!(desktop.contains("Name=DopamineBH Studio"));
-        assert!(desktop.contains("Exec=\"/home/alice/.local/share/DopamineBH/dopamine-studio-linux\""));
+        assert!(
+            desktop.contains("Exec=\"/home/alice/.local/share/DopamineBH/dopamine-studio-linux\"")
+        );
         assert!(desktop.contains("Path=/home/alice/.local/share/DopamineBH"));
         assert!(desktop.contains("Categories=Game;Utility;"));
         assert!(desktop.contains("StartupWMClass=dopamine-studio-linux"));
@@ -1428,6 +1469,8 @@ mod tests {
         );
         assert!(uninstall.starts_with("#!/usr/bin/env bash"));
         assert!(uninstall.contains("rm -f \"$BIN_LINK\" \"$APP_DESKTOP\" \"$USER_DESKTOP\""));
-        assert!(uninstall.contains("if [ -d \"$INSTALL_DIR\" ] && [ -f \"$INSTALL_DIR/dopamine.py\" ]"));
+        assert!(
+            uninstall.contains("if [ -d \"$INSTALL_DIR\" ] && [ -f \"$INSTALL_DIR/dopamine.py\" ]")
+        );
     }
 }

@@ -71,7 +71,11 @@ impl<P: PlatformLauncher> StudioApp<P> {
                     "p99 / Max",
                     &format!("{:.2} ms", t.p99_ms),
                     &format!("max {:.2} ms  |  {} hitches", t.max_ms, t.hitches),
-                    if t.hitches == 0 { STATUS_OK } else { STATUS_WARN },
+                    if t.hitches == 0 {
+                        STATUS_OK
+                    } else {
+                        STATUS_WARN
+                    },
                 );
                 kpi_tile(
                     &mut cols[3],
@@ -91,7 +95,11 @@ impl<P: PlatformLauncher> StudioApp<P> {
                     ),
                     &format!(
                         "RAM {:.0} MiB  |  GC {:.1} MiB",
-                        if t.rss_mb > 0.0 { t.rss_mb } else { t.memory_mb },
+                        if t.rss_mb > 0.0 {
+                            t.rss_mb
+                        } else {
+                            t.memory_mb
+                        },
                         t.memory_mb
                     ),
                     TEXT_PRIMARY,
@@ -117,7 +125,14 @@ impl<P: PlatformLauncher> StudioApp<P> {
                 draw_area_chart(ui, "Recent Frame Times", " ms", &hist, accent, target);
                 ui.add_space(10.0);
             }
-            draw_area_chart(ui, "Session FPS Trend", " fps", &self.fps_history, STATUS_OK, None);
+            draw_area_chart(
+                ui,
+                "Session FPS Trend",
+                " fps",
+                &self.fps_history,
+                STATUS_OK,
+                None,
+            );
             ui.add_space(10.0);
             draw_area_chart(
                 ui,
@@ -131,9 +146,11 @@ impl<P: PlatformLauncher> StudioApp<P> {
             card(ui, |ui| {
                 ui.label(theme::heavy("No telemetry recorded yet", 17.5));
                 ui.label(
-                    RichText::new("Launch the client or run a benchmark to populate dopamine-telemetry.json.")
-                        .size(12.0)
-                        .color(TEXT_MUTED),
+                    RichText::new(
+                        "Launch the client or run a benchmark to populate dopamine-telemetry.json.",
+                    )
+                    .size(12.0)
+                    .color(TEXT_MUTED),
                 );
             });
         }

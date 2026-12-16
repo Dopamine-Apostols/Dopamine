@@ -8,8 +8,8 @@ mod updates;
 use crate::app::{StudioApp, Tab};
 use crate::platform::PlatformLauncher;
 use crate::theme::{
-    self, nav_button, status_dot_pill, BG_TERMINAL, STATUS_ERR, STATUS_OK, STATUS_WARN,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    self, nav_button, status_dot_pill, BG_TERMINAL, STATUS_ERR, STATUS_OK, STATUS_WARN, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use eframe::egui::{self, Color32, Margin, RichText, Stroke};
 use std::collections::VecDeque;
@@ -136,14 +136,12 @@ impl<P: PlatformLauncher> StudioApp<P> {
 
         // Main content viewport
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new().inner_margin(Margin {
-                    left: 4,
-                    right: 26,
-                    top: 20,
-                    bottom: 6,
-                }),
-            )
+            .frame(egui::Frame::new().inner_margin(Margin {
+                left: 4,
+                right: 26,
+                top: 20,
+                bottom: 6,
+            }))
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
@@ -178,10 +176,12 @@ pub(super) fn render_console_box(
                 .show(ui, |ui| {
                     if logs.is_empty() {
                         ui.label(
-                            RichText::new("No output yet. Trigger a build, launch, or doctor check.")
-                                .monospace()
-                                .size(11.5)
-                                .color(TEXT_MUTED),
+                            RichText::new(
+                                "No output yet. Trigger a build, launch, or doctor check.",
+                            )
+                            .monospace()
+                            .size(11.5)
+                            .color(TEXT_MUTED),
                         );
                         return;
                     }

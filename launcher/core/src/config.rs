@@ -342,7 +342,12 @@ fn default_install_candidates() -> Vec<PathBuf> {
         cands.push(local_app.join("DopamineBH"));
     }
     if let Some(user_profile) = env_dir("USERPROFILE") {
-        cands.push(user_profile.join("AppData").join("Local").join("DopamineBH"));
+        cands.push(
+            user_profile
+                .join("AppData")
+                .join("Local")
+                .join("DopamineBH"),
+        );
     }
     if let Some(home) = env_dir("HOME") {
         cands.push(home.join(".local").join("share").join("DopamineBH"));
@@ -434,7 +439,11 @@ pub fn discover_game_dir(platform_candidates: Vec<PathBuf>) -> Option<PathBuf> {
     None
 }
 
-pub fn load_config(root: &Path, default_renderer: &str, default_audio_mode: &str) -> DopamineConfig {
+pub fn load_config(
+    root: &Path,
+    default_renderer: &str,
+    default_audio_mode: &str,
+) -> DopamineConfig {
     let path = root.join("build").join("dopamine-config.json");
     if let Ok(text) = fs::read_to_string(&path) {
         if let Ok(cfg) = serde_json::from_str::<DopamineConfig>(&text) {
@@ -512,7 +521,12 @@ pub fn scan_mods(root: &Path) -> Vec<ModEntry> {
             summary,
         });
     }
-    entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.name.cmp(&b.name)));
+    entries.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.name.cmp(&b.name))
+    });
     entries
 }
 
@@ -664,7 +678,8 @@ fn summarize_bmod(path: &Path) -> String {
             if pos + 4 > body.len() {
                 break;
             }
-            tag_len = u32::from_le_bytes([body[pos], body[pos + 1], body[pos + 2], body[pos + 3]]) as usize;
+            tag_len = u32::from_le_bytes([body[pos], body[pos + 1], body[pos + 2], body[pos + 3]])
+                as usize;
             pos += 4;
         }
         if pos + tag_len > body.len() {
@@ -672,7 +687,11 @@ fn summarize_bmod(path: &Path) -> String {
         }
         if tag_type == 77 {
             let raw = &body[pos..pos + tag_len];
-            let trimmed = raw.iter().rposition(|&b| b != 0).map(|i| &raw[..=i]).unwrap_or(&[]);
+            let trimmed = raw
+                .iter()
+                .rposition(|&b| b != 0)
+                .map(|i| &raw[..=i])
+                .unwrap_or(&[]);
             if let Ok(val) = serde_json::from_slice::<serde_json::Value>(trimmed) {
                 let mut swf_count = 0usize;
                 let mut sym_count = 0usize;
@@ -917,9 +936,16 @@ finally:
         shutil.rmtree(tmp, ignore_errors=True)
 "#;
 
-pub fn install_mod_archive(root: &Path, archive: &Path, python_cmd: &str) -> Result<String, String> {
+pub fn install_mod_archive(
+    root: &Path,
+    archive: &Path,
+    python_cmd: &str,
+) -> Result<String, String> {
     if !archive.is_file() {
-        return Err(format!("Selected mod file does not exist: {}", archive.display()));
+        return Err(format!(
+            "Selected mod file does not exist: {}",
+            archive.display()
+        ));
     }
     let mods_root = root.join("build/mods");
     fs::create_dir_all(&mods_root).map_err(|e| format!("Failed to create build/mods: {e}"))?;
@@ -944,7 +970,10 @@ pub fn install_mod_archive(root: &Path, archive: &Path, python_cmd: &str) -> Res
             if !output.status.success() {
                 let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
                 return Err(if err.is_empty() {
-                    format!("Archive extraction failed (exit {:?})", output.status.code())
+                    format!(
+                        "Archive extraction failed (exit {:?})",
+                        output.status.code()
+                    )
                 } else {
                     err.lines().last().unwrap_or(&err).to_string()
                 });
@@ -1040,7 +1069,8 @@ mod tests {
         assert_eq!(parsed.effective_online_mode(), "official");
 
         let legacy_off = legacy.replace("\"offlineMode\":false", "\"offlineMode\":true");
-        let parsed_off: DopamineConfig = serde_json::from_str(&legacy_off).expect("parse legacy offline");
+        let parsed_off: DopamineConfig =
+            serde_json::from_str(&legacy_off).expect("parse legacy offline");
         assert_eq!(parsed_off.effective_online_mode(), "offline");
 
         let mut p2p = parsed.clone();
@@ -1083,10 +1113,7 @@ mod tests {
 
     #[test]
     fn mod_enable_and_disable_preserves_source_files() {
-        let base = std::env::temp_dir().join(format!(
-            "dopamine_mod_test_{}",
-            std::process::id()
-        ));
+        let base = std::env::temp_dir().join(format!("dopamine_mod_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let mod_src = base.join("build/mods/test-mod");
         fs::create_dir_all(&mod_src).expect("create mod dir");
@@ -1112,10 +1139,7 @@ mod tests {
 
     #[test]
     fn scan_and_toggle_top_level_bmod_with_metadata() {
-        let base = std::env::temp_dir().join(format!(
-            "dopamine_bmod_test_{}",
-            std::process::id()
-        ));
+        let base = std::env::temp_dir().join(format!("dopamine_bmod_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let mods_dir = base.join("build/mods");
         fs::create_dir_all(&mods_dir).expect("create mods dir");
@@ -1123,7 +1147,7 @@ mod tests {
         // Build minimal valid FWS .bmod containing tag 77 (Metadata JSON) + tag 0 (End).
         let meta = br#"{"formatVersion":2,"name":"TestSpear","swfs":{"Bones_Roboengineer.swf":{"sprites":["a_SwooshSpAttackSidea","a_SwooshSpAttackSideb"]}},"files":{"5":"BG_DemonIsland.jpg"}}"#;
         let mut body = vec![0u8, 0, 24, 1, 0]; // 1-byte RECT + 24fps + 1 frame
-        // Tag 77 (long header: (77 << 6) | 0x3F = 0x137F)
+                                               // Tag 77 (long header: (77 << 6) | 0x3F = 0x137F)
         let tag_hdr: u16 = (77 << 6) | 0x3F;
         body.extend_from_slice(&tag_hdr.to_le_bytes());
         body.extend_from_slice(&(meta.len() as u32).to_le_bytes());
@@ -1141,9 +1165,21 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].name, "TestSpear.bmod");
         assert!(!found[0].enabled);
-        assert!(found[0].summary.contains("TestSpear"), "summary was: {}", found[0].summary);
-        assert!(found[0].summary.contains("2 symbols in 1 SWF"), "summary was: {}", found[0].summary);
-        assert!(found[0].summary.contains("1 files"), "summary was: {}", found[0].summary);
+        assert!(
+            found[0].summary.contains("TestSpear"),
+            "summary was: {}",
+            found[0].summary
+        );
+        assert!(
+            found[0].summary.contains("2 symbols in 1 SWF"),
+            "summary was: {}",
+            found[0].summary
+        );
+        assert!(
+            found[0].summary.contains("1 files"),
+            "summary was: {}",
+            found[0].summary
+        );
 
         set_mod_enabled(&base, &found[0], true).expect("enable bmod");
         assert!(base.join("build/mods-active/TestSpear.bmod").is_file());
@@ -1159,19 +1195,20 @@ mod tests {
 
     #[test]
     fn install_mod_archive_extracts_zip_layouts_and_blocks_traversal() {
-        let base = std::env::temp_dir().join(format!(
-            "dopamine_mod_import_test_{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("dopamine_mod_import_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).expect("create temp base");
 
         let py = crate::runner::resolve_python(if cfg!(windows) { "python" } else { "python3" });
         let make_zip = |zip_path: &Path, entries: &[(&str, &[u8])]| {
-            let mut script = String::from("import sys, zipfile\nwith zipfile.ZipFile(sys.argv[1], 'w') as z:\n");
+            let mut script =
+                String::from("import sys, zipfile\nwith zipfile.ZipFile(sys.argv[1], 'w') as z:\n");
             for (name, data) in entries {
                 let hex: String = data.iter().map(|b| format!("{b:02x}")).collect();
-                script.push_str(&format!("    z.writestr({name:?}, bytes.fromhex('{hex}'))\n"));
+                script.push_str(&format!(
+                    "    z.writestr({name:?}, bytes.fromhex('{hex}'))\n"
+                ));
             }
             let st = std::process::Command::new(&py)
                 .args(["-c", &script])
@@ -1186,32 +1223,50 @@ mod tests {
         make_zip(
             &z1,
             &[
-                ("SakuraMap/mapArt/Backgrounds/BG_DemonIsland.jpg", b"jpg-data"),
+                (
+                    "SakuraMap/mapArt/Backgrounds/BG_DemonIsland.jpg",
+                    b"jpg-data",
+                ),
                 ("__MACOSX/SakuraMap/._BG_DemonIsland.jpg", b"junk"),
             ],
         );
         let n1 = install_mod_archive(&base, &z1, &py).expect("install wrapped zip");
         assert_eq!(n1, "SakuraMap");
-        assert!(base.join("build/mods/SakuraMap/mapArt/Backgrounds/BG_DemonIsland.jpg").is_file());
+        assert!(base
+            .join("build/mods/SakuraMap/mapArt/Backgrounds/BG_DemonIsland.jpg")
+            .is_file());
         assert!(!base.join("build/mods/SakuraMap/__MACOSX").exists());
 
         // 2. Game asset folder directly at ZIP root -> kept under build/mods/<zip_stem>/mapArt/...
         let z2 = base.join("FlatMapMod.zip");
-        make_zip(&z2, &[("mapArt/DemonIsland/Platform_Demon8.png", b"png-data")]);
+        make_zip(
+            &z2,
+            &[("mapArt/DemonIsland/Platform_Demon8.png", b"png-data")],
+        );
         let n2 = install_mod_archive(&base, &z2, &py).expect("install game-dir zip");
         assert_eq!(n2, "FlatMapMod");
-        assert!(base.join("build/mods/FlatMapMod/mapArt/DemonIsland/Platform_Demon8.png").is_file());
+        assert!(base
+            .join("build/mods/FlatMapMod/mapArt/DemonIsland/Platform_Demon8.png")
+            .is_file());
 
         // 2b. MapArt subfolder (Backgrounds/) directly at ZIP root -> not unwrapped as mod name
         let z2b = base.join("DemonBGOnly.zip");
         make_zip(&z2b, &[("Backgrounds/BG_DemonIsland.jpg", b"bg-data")]);
         let n2b = install_mod_archive(&base, &z2b, &py).expect("install backgrounds-only zip");
         assert_eq!(n2b, "DemonBGOnly");
-        assert!(base.join("build/mods/DemonBGOnly/Backgrounds/BG_DemonIsland.jpg").is_file());
+        assert!(base
+            .join("build/mods/DemonBGOnly/Backgrounds/BG_DemonIsland.jpg")
+            .is_file());
 
         // 3. Single .bmod at ZIP root -> placed directly in build/mods/RedSpear.bmod
         let z3 = base.join("spear_pack.zip");
-        make_zip(&z3, &[("RedSpear.bmod", b"FWS\x0f\x08\x00\x00\x00"), ("Readme.txt", b"hi")]);
+        make_zip(
+            &z3,
+            &[
+                ("RedSpear.bmod", b"FWS\x0f\x08\x00\x00\x00"),
+                ("Readme.txt", b"hi"),
+            ],
+        );
         let n3 = install_mod_archive(&base, &z3, &py).expect("install bmod zip");
         assert_eq!(n3, "RedSpear.bmod");
         assert!(base.join("build/mods/RedSpear.bmod").is_file());
@@ -1220,7 +1275,10 @@ mod tests {
         let z_bad = base.join("evil.zip");
         make_zip(&z_bad, &[("../escaped.txt", b"pwned")]);
         let err = install_mod_archive(&base, &z_bad, &py).expect_err("must reject traversal");
-        assert!(err.to_lowercase().contains("traversal"), "unexpected err: {err}");
+        assert!(
+            err.to_lowercase().contains("traversal"),
+            "unexpected err: {err}"
+        );
         assert!(!base.join("build/escaped.txt").exists());
 
         // 5. Direct .swf copy -> build/mods/<stem>/<file>.swf
@@ -1259,20 +1317,29 @@ mod tests {
             assert!(st.success(), "failed building test rar");
         };
         let r1 = base.join("wrapped.rar");
-        make_rar(&r1, "RarSakura/mapArt/Backgrounds/BG_DemonIsland.jpg", b"rar-jpg");
+        make_rar(
+            &r1,
+            "RarSakura/mapArt/Backgrounds/BG_DemonIsland.jpg",
+            b"rar-jpg",
+        );
         match install_mod_archive(&base, &r1, &py) {
             Ok(name) => {
                 assert_eq!(name, "RarSakura");
                 assert_eq!(
-                    fs::read(base.join("build/mods/RarSakura/mapArt/Backgrounds/BG_DemonIsland.jpg"))
-                        .expect("read extracted rar file"),
+                    fs::read(
+                        base.join("build/mods/RarSakura/mapArt/Backgrounds/BG_DemonIsland.jpg")
+                    )
+                    .expect("read extracted rar file"),
                     b"rar-jpg"
                 );
                 let r_bad = base.join("evil.rar");
                 make_rar(&r_bad, "../escaped_rar.txt", b"pwned");
-                let err = install_mod_archive(&base, &r_bad, &py)
-                    .expect_err("must reject rar traversal");
-                assert!(err.to_lowercase().contains("traversal"), "unexpected rar err: {err}");
+                let err =
+                    install_mod_archive(&base, &r_bad, &py).expect_err("must reject rar traversal");
+                assert!(
+                    err.to_lowercase().contains("traversal"),
+                    "unexpected rar err: {err}"
+                );
                 assert!(!base.join("build/escaped_rar.txt").exists());
             }
             Err(e) if e.contains("No RAR extractor found") => {
@@ -1286,10 +1353,8 @@ mod tests {
 
     #[test]
     fn workspace_root_discovers_macos_app_resources_and_env_override() {
-        let base = std::env::temp_dir().join(format!(
-            "dopamine_ws_root_test_{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("dopamine_ws_root_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
 
         let app = base.join("DopamineBH Studio.app");
@@ -1344,7 +1409,7 @@ mod tests {
                 None,
                 Some(Path::new("/")),
                 Some(&unrelated_exe),
-                &[app.clone()]
+                std::slice::from_ref(&app)
             ),
             res
         );

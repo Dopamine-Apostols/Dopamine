@@ -212,7 +212,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_setup(_args: argparse.Namespace) -> int:
+def cmd_setup(args: argparse.Namespace) -> int:
+    if getattr(args, "haxe_only", False):
+        hb = toolchain.ensure_haxe()
+        toolchain.ensure_haxelib_shim()
+        print("Haxe ready:", hb)
+        return 0
     res = toolchain.ensure_toolchain()
     toolchain.ensure_haxelib_shim()
     toolchain.ensure_ui_fonts()
@@ -688,7 +693,12 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--ticket", action="store_true", help="build and run the standalone ticket tool")
         p.add_argument("--build", action="store_true", help="rebuild the client after updating the manifest")
 
-    sub.add_parser("setup", help="Download portable toolchain into .tools/")
+    p_setup = sub.add_parser("setup", help="Download portable toolchain into .tools/")
+    p_setup.add_argument(
+        "--haxe-only",
+        action="store_true",
+        help="Only fetch portable Haxe and haxelib shim (skip HashLink, Heaps, JRE, FFDec, and fonts)",
+    )
 
     p_bld = sub.add_parser("build", help="Convert local BrawlhallaAir.swf and compile native AOT binary")
     p_bld.add_argument("--game", type=Path, default=None)

@@ -58,7 +58,13 @@ def find_haxe_bin() -> Path | None:
         if sys.platform == "win32"
         else (ROOT / ".tools" / "haxe" / "haxe", ROOT / ".tools" / "haxe" / "haxe.exe")
     )
-    return next((p for p in candidates if p.exists()), None)
+    found = next((p for p in candidates if p.exists()), None)
+    if found is None and os.environ.get("CI", "").lower() == "true":
+        raise AssertionError(
+            "Portable Haxe binary not found in .tools/haxe under CI=true; "
+            "run 'python dopamine.py setup --haxe-only' before tests."
+        )
+    return found
 
 
 def load_fixture(name: str, replacements: dict[str, str] | None = None) -> str:

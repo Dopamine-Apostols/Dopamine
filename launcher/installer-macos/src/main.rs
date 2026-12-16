@@ -142,9 +142,7 @@ impl PlatformInstaller for MacosInstaller {
                 p.display(),
                 self.prereqs.missing_brew_libs.join(", ")
             ),
-            (None, _) => {
-                "Homebrew not found — will install Homebrew + HashLink libs".to_string()
-            }
+            (None, _) => "Homebrew not found — will install Homebrew + HashLink libs".to_string(),
         };
         status_row(
             ui,
@@ -177,7 +175,11 @@ impl PlatformInstaller for MacosInstaller {
                 ui,
                 "Rosetta 2 (Wwise)",
                 ros_txt,
-                if self.prereqs.rosetta_ok { "OK" } else { "OPTIONAL" },
+                if self.prereqs.rosetta_ok {
+                    "OK"
+                } else {
+                    "OPTIONAL"
+                },
                 if self.prereqs.rosetta_ok {
                     STATUS_OK
                 } else {

@@ -451,6 +451,11 @@ class TestReleaseAutomation(unittest.TestCase):
             "ubuntu-24.04",
             "macos-15",
             "windows-latest",
+            "cargo fmt --all --check --manifest-path launcher/Cargo.toml",
+            "cargo clippy --manifest-path launcher/Cargo.toml --all-targets -- -D warnings",
+            "astral-sh/ruff-action@v3",
+            "./.github/actions/setup-ci",
+            "./.github/actions/build-smoke-installer",
             "python dopamine.py test --coverage",
             "codecov/codecov-action@v5",
             "flags: c",
@@ -466,12 +471,52 @@ class TestReleaseAutomation(unittest.TestCase):
 
         rel_yml = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
         self.assertNotIn("if: false", rel_yml)
+        self.assertIn("verify-ci:", rel_yml)
+        self.assertIn("needs: verify-ci", rel_yml)
         self.assertIn("needs: [build-windows, build-linux, build-macos]", rel_yml)
+        self.assertIn("./.github/actions/setup-ci", rel_yml)
+        self.assertIn("./.github/actions/build-smoke-installer", rel_yml)
+
+        setup_action = (ROOT / ".github" / "actions" / "setup-ci" / "action.yml").read_text(encoding="utf-8")
+        for expected in ("actions/cache@v4", ".tools/haxe", "python dopamine.py setup --haxe-only"):
+            self.assertIn(expected, setup_action)
+
+        smoke_action = (ROOT / ".github" / "actions" / "build-smoke-installer" / "action.yml").read_text(encoding="utf-8")
+        for expected in (
+            "python -u dopamine.py installer",
+            "python -u dopamine.py updater",
+            "GLIBC_",
+            "codesign --verify",
+            "--check-deps",
+        ):
+            self.assertIn(expected, smoke_action)
 
         codecov_yml = (ROOT / "codecov.yml").read_text(encoding="utf-8")
         for flag in ("c:", "python:", "rust:"):
             self.assertIn(flag, codecov_yml)
         self.assertIn("informational: true", codecov_yml)
+
+    def test_setup_haxe_only_and_ci_haxe_enforcement(self) -> None:
+        with mock.patch.object(toolchain, "ensure_haxe", return_value=Path("/tmp/haxe")) as m_haxe, \
+                mock.patch.object(toolchain, "ensure_haxelib_shim", return_value=Path("/tmp/bin")) as m_shim, \
+                mock.patch.object(toolchain, "ensure_toolchain") as m_full, \
+                mock.patch.object(toolchain, "ensure_ui_fonts") as m_fonts, \
+                contextlib.redirect_stdout(io.StringIO()):
+            rc = dopamine.main(["setup", "--haxe-only"])
+        self.assertEqual(rc, 0)
+        m_haxe.assert_called_once()
+        m_shim.assert_called_once()
+        m_full.assert_not_called()
+        m_fonts.assert_not_called()
+
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(_helpers, "ROOT", Path(td)):
+                with mock.patch.dict(os.environ, {"CI": ""}, clear=False):
+                    os.environ.pop("CI", None)
+                    self.assertIsNone(_helpers.find_haxe_bin())
+                with mock.patch.dict(os.environ, {"CI": "true"}, clear=False):
+                    with self.assertRaises(AssertionError):
+                        _helpers.find_haxe_bin()
 
 
 if __name__ == "__main__":

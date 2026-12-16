@@ -188,31 +188,40 @@ def _extract_pe_stack_tables(blob: bytes) -> list[list[str]]:
                 if b0 == 0xC7:
                     op2 = blob[pos + 1]
                     if op2 == 0x44 and pos + 8 <= n and blob[pos + 2] == 0x24:
-                        chunks.append(blob[pos + 4:pos + 8]); pos += 8
+                        chunks.append(blob[pos + 4:pos + 8])
+                        pos += 8
                     elif op2 == 0x84 and pos + 11 <= n and blob[pos + 2] == 0x24:
-                        chunks.append(blob[pos + 7:pos + 11]); pos += 11
+                        chunks.append(blob[pos + 7:pos + 11])
+                        pos += 11
                     elif op2 == 0x04 and pos + 7 <= n and blob[pos + 2] == 0x24:
-                        chunks.append(blob[pos + 3:pos + 7]); pos += 7
+                        chunks.append(blob[pos + 3:pos + 7])
+                        pos += 7
                     elif op2 == 0x45 and pos + 7 <= n:
-                        chunks.append(blob[pos + 3:pos + 7]); pos += 7
+                        chunks.append(blob[pos + 3:pos + 7])
+                        pos += 7
                     elif op2 == 0x85 and pos + 10 <= n:
-                        chunks.append(blob[pos + 6:pos + 10]); pos += 10
+                        chunks.append(blob[pos + 6:pos + 10])
+                        pos += 10
                     else:
                         break
                 elif b0 == 0x66 and pos + 6 <= n and blob[pos + 1] == 0xC7:
                     op2 = blob[pos + 2]
                     if op2 == 0x44 and pos + 7 <= n and blob[pos + 3] == 0x24:
-                        chunks.append(blob[pos + 5:pos + 7]); pos += 7
+                        chunks.append(blob[pos + 5:pos + 7])
+                        pos += 7
                     elif op2 == 0x45 and pos + 6 <= n:
-                        chunks.append(blob[pos + 4:pos + 6]); pos += 6
+                        chunks.append(blob[pos + 4:pos + 6])
+                        pos += 6
                     else:
                         break
                 elif b0 == 0xC6 and pos + 4 <= n:
                     op2 = blob[pos + 1]
                     if op2 == 0x44 and pos + 5 <= n and blob[pos + 2] == 0x24:
-                        chunks.append(blob[pos + 4:pos + 5]); pos += 5
+                        chunks.append(blob[pos + 4:pos + 5])
+                        pos += 5
                     elif op2 == 0x45 and pos + 4 <= n:
-                        chunks.append(blob[pos + 3:pos + 4]); pos += 4
+                        chunks.append(blob[pos + 3:pos + 4])
+                        pos += 4
                     else:
                         break
                 else:

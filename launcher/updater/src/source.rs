@@ -144,8 +144,10 @@ fn pull_via_git(
                 run_git(root, &["merge", "--ff-only", target_tag])?;
             } else if git_succeeds(root, &["merge-base", "--is-ancestor", target_tag, "HEAD"]) {
                 println!("Branch '{branch}' already contains {target_tag}; pulling branch fast-forward if available.");
-                if git_succeeds(root, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
-                {
+                if git_succeeds(
+                    root,
+                    &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+                ) {
                     run_git(root, &["pull", "--ff-only"])?;
                 }
             } else {
@@ -340,8 +342,8 @@ fn skip_exact<R: Read>(r: &mut R, mut n: u64) -> io::Result<()> {
 /// Pure-Rust streaming tar.gz extractor (ustar + PAX + GNU LongLink) that updates only
 /// allowed open-source directories and preserves user `build/` and `.tools/` data.
 pub fn extract_source_tar_gz(archive_path: &Path, dest_root: &Path) -> Result<usize, String> {
-    let file = File::open(archive_path)
-        .map_err(|e| format!("open {}: {e}", archive_path.display()))?;
+    let file =
+        File::open(archive_path).map_err(|e| format!("open {}: {e}", archive_path.display()))?;
     let mut dec = GzDecoder::new(file);
     let mut header = [0u8; 512];
     let mut pax_path: Option<String> = None;
@@ -420,11 +422,9 @@ pub fn extract_source_tar_gz(archive_path: &Path, dest_root: &Path) -> Result<us
 
         let dst = dest_root.join(&rel);
         if let Some(parent) = dst.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("create {}: {e}", parent.display()))?;
+            fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
         }
-        let mut out =
-            File::create(&dst).map_err(|e| format!("create {}: {e}", dst.display()))?;
+        let mut out = File::create(&dst).map_err(|e| format!("create {}: {e}", dst.display()))?;
         let mut remaining = size;
         while remaining > 0 {
             let want = (remaining as usize).min(copy_buf.len());
@@ -509,7 +509,10 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        std::env::temp_dir().join(format!("dopamine_updater_src_{tag}_{}_{ns}", std::process::id()))
+        std::env::temp_dir().join(format!(
+            "dopamine_updater_src_{tag}_{}_{ns}",
+            std::process::id()
+        ))
     }
 
     #[test]
@@ -524,10 +527,16 @@ mod tests {
         write_test_tar_gz(
             &arc,
             &[
-                ("DopamineBH-0.3.0/dopamine.py", b"#!/usr/bin/env python3\n# new\n"),
+                (
+                    "DopamineBH-0.3.0/dopamine.py",
+                    b"#!/usr/bin/env python3\n# new\n",
+                ),
                 ("DopamineBH-0.3.0/launcher/Cargo.toml", b"[workspace]\n"),
                 ("DopamineBH-0.3.0/pipeline/build_client.py", b"# updated\n"),
-                ("DopamineBH-0.3.0/build/storage/user.sav", b"MUST_NOT_OVERWRITE"),
+                (
+                    "DopamineBH-0.3.0/build/storage/user.sav",
+                    b"MUST_NOT_OVERWRITE",
+                ),
                 ("DopamineBH-0.3.0/.github/workflows/ci.yml", b"ignored"),
             ],
         );
@@ -564,7 +573,10 @@ mod tests {
         assert!(extract_source_tar_gz(&trav, &dir).is_err());
 
         let swf = dir.join("swf.tar.gz");
-        write_test_tar_gz(&swf, &[("DopamineBH-0.3.0/engine/BrawlhallaAir.swf", b"FWS")]);
+        write_test_tar_gz(
+            &swf,
+            &[("DopamineBH-0.3.0/engine/BrawlhallaAir.swf", b"FWS")],
+        );
         assert!(extract_source_tar_gz(&swf, &dir).is_err());
 
         let _ = fs::remove_dir_all(&dir);

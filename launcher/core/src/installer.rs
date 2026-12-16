@@ -184,13 +184,7 @@ pub fn parse_cli_args<P: PlatformInstaller>(
     Ok(cli)
 }
 
-pub fn status_row(
-    ui: &mut egui::Ui,
-    label: &str,
-    detail: &str,
-    badge: &str,
-    badge_color: Color32,
-) {
+pub fn status_row(ui: &mut egui::Ui, label: &str, detail: &str, badge: &str, badge_color: Color32) {
     ui.horizontal(|ui| {
         status_dot_pill(ui, badge, badge_color);
         ui.add_space(4.0);
@@ -201,12 +195,7 @@ pub fn status_row(
     ui.add_space(4.0);
 }
 
-pub fn render_log_box(
-    ui: &mut egui::Ui,
-    logs: &VecDeque<String>,
-    accent: Color32,
-    height: f32,
-) {
+pub fn render_log_box(ui: &mut egui::Ui, logs: &VecDeque<String>, accent: Color32, height: f32) {
     egui::Frame::new()
         .fill(BG_TERMINAL)
         .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
@@ -284,7 +273,9 @@ impl<P: PlatformInstaller> InstallerApp<P> {
             return;
         }
         self.common.install_dir = PathBuf::from(trimmed);
-        self.installed_target = self.platform.resolve_install_target(&self.common.install_dir);
+        self.installed_target = self
+            .platform
+            .resolve_install_target(&self.common.install_dir);
         self.logs.clear();
         self.fallback_cmd = None;
         self.launch_error = None;
@@ -341,7 +332,11 @@ impl<P: PlatformInstaller> InstallerApp<P> {
         let payload_embedded = self.platform.payload_embedded();
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG_CANVAS).inner_margin(Margin::same(22)))
+            .frame(
+                egui::Frame::new()
+                    .fill(BG_CANVAS)
+                    .inner_margin(Margin::same(22)),
+            )
             .show(ctx, |ui| {
                 // Header
                 ui.horizontal(|ui| {
@@ -385,9 +380,7 @@ impl<P: PlatformInstaller> InstallerApp<P> {
                                         .show(ui, |ui| {
                                             ui.set_width(ui.available_width());
                                             ui.label(
-                                                RichText::new(msg)
-                                                    .color(STATUS_ERR)
-                                                    .size(12.5),
+                                                RichText::new(msg).color(STATUS_ERR).size(12.5),
                                             );
                                         });
                                     ui.add_space(10.0);
@@ -440,7 +433,8 @@ impl<P: PlatformInstaller> InstallerApp<P> {
                                             .size(12.5)
                                             .color(TEXT_SECONDARY),
                                     );
-                                    let field_w = (ui.available_width() - presets_width - 8.0).max(180.0);
+                                    let field_w =
+                                        (ui.available_width() - presets_width - 8.0).max(180.0);
                                     ui.add(
                                         egui::TextEdit::singleline(&mut self.dir_buf)
                                             .desired_width(field_w),
@@ -459,31 +453,34 @@ impl<P: PlatformInstaller> InstallerApp<P> {
                             });
 
                             ui.add_space(14.0);
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let can_install =
-                                    payload_embedded && !self.dir_buf.trim().is_empty();
-                                if primary_button(
-                                    ui,
-                                    "Install DopamineBH Studio",
-                                    accent,
-                                    Vec2::new(210.0, 36.0),
-                                    can_install,
-                                )
-                                .clicked()
-                                {
-                                    self.start_install();
-                                }
-                                if secondary_button(ui, "Re-scan", Vec2::new(92.0, 36.0), true)
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let can_install =
+                                        payload_embedded && !self.dir_buf.trim().is_empty();
+                                    if primary_button(
+                                        ui,
+                                        "Install DopamineBH Studio",
+                                        accent,
+                                        Vec2::new(210.0, 36.0),
+                                        can_install,
+                                    )
                                     .clicked()
-                                {
-                                    self.platform.rescan_prerequisites();
-                                }
-                                if secondary_button(ui, "Cancel", Vec2::new(88.0, 36.0), true)
-                                    .clicked()
-                                {
-                                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                                }
-                            });
+                                    {
+                                        self.start_install();
+                                    }
+                                    if secondary_button(ui, "Re-scan", Vec2::new(92.0, 36.0), true)
+                                        .clicked()
+                                    {
+                                        self.platform.rescan_prerequisites();
+                                    }
+                                    if secondary_button(ui, "Cancel", Vec2::new(88.0, 36.0), true)
+                                        .clicked()
+                                    {
+                                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                    }
+                                },
+                            );
                         }
 
                         InstallerStage::Installing => {
@@ -553,39 +550,42 @@ impl<P: PlatformInstaller> InstallerApp<P> {
                             render_log_box(ui, &self.logs, accent, 260.0);
                             ui.add_space(14.0);
 
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if self.done_ok
-                                    && primary_button(
-                                        ui,
-                                        "Launch DopamineBH Studio",
-                                        accent,
-                                        Vec2::new(210.0, 36.0),
-                                        true,
-                                    )
-                                    .clicked()
-                                {
-                                    match self.platform.launch_installed(
-                                        &self.installed_target,
-                                        self.installed_python.as_deref(),
-                                    ) {
-                                        Ok(()) => {
-                                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                                        }
-                                        Err(e) => self.launch_error = Some(e),
-                                    }
-                                }
-                                if !self.done_ok
-                                    && secondary_button(ui, "Back", Vec2::new(88.0, 36.0), true)
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if self.done_ok
+                                        && primary_button(
+                                            ui,
+                                            "Launch DopamineBH Studio",
+                                            accent,
+                                            Vec2::new(210.0, 36.0),
+                                            true,
+                                        )
                                         .clicked()
-                                {
-                                    self.stage = InstallerStage::Configure;
-                                }
-                                if secondary_button(ui, "Close", Vec2::new(88.0, 36.0), true)
-                                    .clicked()
-                                {
-                                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                                }
-                            });
+                                    {
+                                        match self.platform.launch_installed(
+                                            &self.installed_target,
+                                            self.installed_python.as_deref(),
+                                        ) {
+                                            Ok(()) => {
+                                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                            }
+                                            Err(e) => self.launch_error = Some(e),
+                                        }
+                                    }
+                                    if !self.done_ok
+                                        && secondary_button(ui, "Back", Vec2::new(88.0, 36.0), true)
+                                            .clicked()
+                                    {
+                                        self.stage = InstallerStage::Configure;
+                                    }
+                                    if secondary_button(ui, "Close", Vec2::new(88.0, 36.0), true)
+                                        .clicked()
+                                    {
+                                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                    }
+                                },
+                            );
                         }
                     });
             });
@@ -778,7 +778,10 @@ mod tests {
             succeed: true,
         };
         assert_eq!(
-            run_silent(&ok_inst, CommonInstallOptions::with_default_dir(PathBuf::from("/tmp/a"))),
+            run_silent(
+                &ok_inst,
+                CommonInstallOptions::with_default_dir(PathBuf::from("/tmp/a"))
+            ),
             0
         );
         let fail_inst = MockInstaller {
@@ -786,7 +789,10 @@ mod tests {
             succeed: false,
         };
         assert_eq!(
-            run_silent(&fail_inst, CommonInstallOptions::with_default_dir(PathBuf::from("/tmp/b"))),
+            run_silent(
+                &fail_inst,
+                CommonInstallOptions::with_default_dir(PathBuf::from("/tmp/b"))
+            ),
             1
         );
     }

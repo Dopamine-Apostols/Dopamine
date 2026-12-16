@@ -65,29 +65,26 @@ pub fn rebuild_and_install_launcher(
     let cargo = find_cargo()
         .ok_or_else(|| "cargo not found. Run without --skip-deps to install Rust.".to_string())?;
     let (crate_name, bin_name) = studio_crate_and_binary();
-    let cargo_out = launcher_dir
-        .join("target")
-        .join("release")
-        .join(bin_name);
+    let cargo_out = launcher_dir.join("target").join("release").join(bin_name);
     let target_bin = resolve_target_launcher_bin(root, explicit_target);
 
     // On Windows, a running executable cannot be overwritten in-place, but it CAN be renamed.
     // If cargo's release output IS the running binary (dev checkout), park it as .old before linking
     // and restore it if cargo fails.
-    let pre_parked = if cfg!(windows) && target_bin.is_file() && paths_match(&target_bin, &cargo_out)
-    {
-        let backup = old_binary_path(&target_bin);
-        let _ = fs::remove_file(&backup);
-        fs::rename(&target_bin, &backup).map_err(|e| {
-            format!(
-                "Failed to park running launcher {} before rebuild: {e}",
-                target_bin.display()
-            )
-        })?;
-        Some(backup)
-    } else {
-        None
-    };
+    let pre_parked =
+        if cfg!(windows) && target_bin.is_file() && paths_match(&target_bin, &cargo_out) {
+            let backup = old_binary_path(&target_bin);
+            let _ = fs::remove_file(&backup);
+            fs::rename(&target_bin, &backup).map_err(|e| {
+                format!(
+                    "Failed to park running launcher {} before rebuild: {e}",
+                    target_bin.display()
+                )
+            })?;
+            Some(backup)
+        } else {
+            None
+        };
 
     println!("Building {crate_name} (release)...");
     let env = build_tool_env(python);
@@ -117,7 +114,9 @@ pub fn rebuild_and_install_launcher(
         if let Some(ref backup) = pre_parked {
             let _ = fs::rename(backup, &target_bin);
         }
-        return Err(format!("`cargo build --release -p {crate_name}` failed (exit {rc})"));
+        return Err(format!(
+            "`cargo build --release -p {crate_name}` failed (exit {rc})"
+        ));
     }
 
     if !cargo_out.is_file() {
@@ -149,8 +148,7 @@ pub fn rebuild_and_install_launcher(
 
 fn install_binary_atomically(built: &Path, dest: &Path) -> Result<(), String> {
     if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("create {}: {e}", parent.display()))?;
+        fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
     }
 
     #[cfg(windows)]
@@ -168,7 +166,11 @@ fn install_binary_atomically(built: &Path, dest: &Path) -> Result<(), String> {
             if parked {
                 let _ = fs::rename(&backup, dest);
             }
-            return Err(format!("copy {} -> {} failed: {e}", built.display(), dest.display()));
+            return Err(format!(
+                "copy {} -> {} failed: {e}",
+                built.display(),
+                dest.display()
+            ));
         }
         Ok(())
     }

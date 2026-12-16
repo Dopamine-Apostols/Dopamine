@@ -1,0 +1,95 @@
+name: Setup DopamineBH CI Environment
+description: Set up Python, Rust, OS native build dependencies, Cargo/pip/Haxe caches, and portable Haxe.
+
+inputs:
+  coverage:
+    description: Install Python coverage and cargo-llvm-cov
+    required: false
+    default: "false"
+  msys2:
+    description: Install MSYS2 CLANG64 clang/llvm on Windows
+    required: false
+    default: "false"
+  haxe:
+    description: Install and cache portable Haxe into .tools/haxe
+    required: false
+    default: "true"
+  rust-components:
+    description: Extra rustup components to install (comma-separated)
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - uses: msys2/setup-msys2@v2
+      if: runner.os == 'Windows' && inputs.msys2 == 'true'
+      with:
+        msystem: CLANG64
+        update: false
+        install: mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-llvm
+
+    - name: Install Linux C/GUI/Rust build dependencies
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          clang llvm pkg-config libgl-dev libxcb-render0-dev libxcb-shape0-dev \
+          libxcb-xfixes0-dev libxkbcommon-dev libfontconfig1-dev libssl-dev
+
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Cache pip downloads
+      if: inputs.coverage == 'true'
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cache/pip
+          ~/Library/Caches/pip
+          ~/AppData/Local/pip/Cache
+        key: pip-${{ runner.os }}-coverage
+
+    - name: Install Python coverage
+      if: inputs.coverage == 'true'
+      shell: bash
+      run: python -m pip install --disable-pip-version-check coverage
+
+    - uses: dtolnay/rust-toolchain@stable
+      if: inputs.rust-components == ''
+
+    - uses: dtolnay/rust-toolchain@stable
+      if: inputs.rust-components != ''
+      with:
+        components: ${{ inputs.rust-components }}
+
+    - uses: taiki-e/install-action@cargo-llvm-cov
+      if: inputs.coverage == 'true'
+
+    - name: Cache Cargo registry and launcher target
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          launcher/target
+        key: cargo-${{ runner.os }}-cov-${{ inputs.coverage }}-${{ hashFiles('launcher/Cargo.lock') }}
+        restore-keys: |
+          cargo-${{ runner.os }}-cov-${{ inputs.coverage }}-
+
+    - name: Cache portable Haxe (.tools/haxe)
+      if: inputs.haxe == 'true'
+      uses: actions/cache@v4
+      with:
+        path: |
+          .tools/haxe
+          .tools/bin
+        key: haxe-${{ runner.os }}-${{ hashFiles('pipeline/toolchain.py') }}
+
+    - name: Install portable Haxe
+      if: inputs.haxe == 'true'
+      shell: bash
+      run: python dopamine.py setup --haxe-only

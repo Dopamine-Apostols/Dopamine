@@ -113,9 +113,10 @@ fn install_fonts(ctx: &egui::Context, brand: Option<(Vec<u8>, Vec<u8>)>) {
     let mut body = Vec::new();
     let mut titles = Vec::new();
     if let Some((bold, extrabold)) = brand {
-        fonts
-            .font_data
-            .insert("bespoke-bold".into(), Arc::new(egui::FontData::from_owned(bold)));
+        fonts.font_data.insert(
+            "bespoke-bold".into(),
+            Arc::new(egui::FontData::from_owned(bold)),
+        );
         fonts.font_data.insert(
             "bespoke-extrabold".into(),
             Arc::new(egui::FontData::from_owned(extrabold)),
@@ -133,7 +134,9 @@ fn install_fonts(ctx: &egui::Context, brand: Option<(Vec<u8>, Vec<u8>)>) {
     titles.extend(["nunito-black".to_string(), "nunito-bold".to_string()]);
     titles.extend(fallback.iter().cloned());
     fonts.families.insert(FontFamily::Proportional, body);
-    fonts.families.insert(FontFamily::Name(HEAVY.into()), titles);
+    fonts
+        .families
+        .insert(FontFamily::Name(HEAVY.into()), titles);
     ctx.set_fonts(fonts);
 }
 
@@ -201,11 +204,23 @@ pub fn apply_theme(ctx: &egui::Context, accent: Color32) {
     style.spacing.slider_width = 200.0;
     style.spacing.interact_size.y = 30.0;
     style.text_styles = [
-        (TextStyle::Heading, FontId::new(22.0, FontFamily::Name(HEAVY.into()))),
+        (
+            TextStyle::Heading,
+            FontId::new(22.0, FontFamily::Name(HEAVY.into())),
+        ),
         (TextStyle::Body, FontId::new(13.5, FontFamily::Proportional)),
-        (TextStyle::Button, FontId::new(13.5, FontFamily::Proportional)),
-        (TextStyle::Small, FontId::new(11.0, FontFamily::Proportional)),
-        (TextStyle::Monospace, FontId::new(12.0, FontFamily::Monospace)),
+        (
+            TextStyle::Button,
+            FontId::new(13.5, FontFamily::Proportional),
+        ),
+        (
+            TextStyle::Small,
+            FontId::new(11.0, FontFamily::Proportional),
+        ),
+        (
+            TextStyle::Monospace,
+            FontId::new(12.0, FontFamily::Monospace),
+        ),
     ]
     .into();
 
@@ -296,7 +311,11 @@ pub fn plate(fill: Color32, rect: Rect, cut: f32, shadow: f32) -> Shape {
             Stroke::NONE,
         ));
     }
-    shapes.push(Shape::convex_polygon(slant_points(rect, cut), fill, Stroke::NONE));
+    shapes.push(Shape::convex_polygon(
+        slant_points(rect, cut),
+        fill,
+        Stroke::NONE,
+    ));
     Shape::Vec(shapes)
 }
 
@@ -315,14 +334,21 @@ pub fn cut_points(rect: Rect, cut: f32) -> Vec<Pos2> {
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     let mix = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgba_premultiplied(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()), mix(a.a(), b.a()))
+    Color32::from_rgba_premultiplied(
+        mix(a.r(), b.r()),
+        mix(a.g(), b.g()),
+        mix(a.b(), b.b()),
+        mix(a.a(), b.a()),
+    )
 }
 
 /// Convex polygon filled with a vertical gradient (top colour to bottom colour).
 fn gradient_polygon(points: &[Pos2], top: Color32, bottom: Color32) -> Shape {
     let (min_y, max_y) = points
         .iter()
-        .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), p| (a.min(p.y), b.max(p.y)));
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), p| {
+            (a.min(p.y), b.max(p.y))
+        });
     let span = (max_y - min_y).max(1.0);
     let mut mesh = Mesh::default();
     for p in points {
@@ -381,12 +407,22 @@ pub fn paint_background(ctx: &egui::Context) {
     let band = r.height() * 0.35;
     let shade = with_alpha(NIGHT, 90);
     painter.add(gradient_polygon(
-        &[r.left_top(), r.right_top(), Pos2::new(r.right(), r.top() + band), Pos2::new(r.left(), r.top() + band)],
+        &[
+            r.left_top(),
+            r.right_top(),
+            Pos2::new(r.right(), r.top() + band),
+            Pos2::new(r.left(), r.top() + band),
+        ],
         shade,
         Color32::TRANSPARENT,
     ));
     painter.add(gradient_polygon(
-        &[Pos2::new(r.left(), r.bottom() - band), Pos2::new(r.right(), r.bottom() - band), r.right_bottom(), r.left_bottom()],
+        &[
+            Pos2::new(r.left(), r.bottom() - band),
+            Pos2::new(r.right(), r.bottom() - band),
+            r.right_bottom(),
+            r.left_bottom(),
+        ],
         Color32::TRANSPARENT,
         with_alpha(NIGHT, 60),
     ));
@@ -403,7 +439,8 @@ pub fn panel(ui: &mut egui::Ui, margin: i8, cut: f32, add_contents: impl FnOnce(
             ui.set_width(ui.available_width());
             add_contents(ui);
         });
-    ui.painter().set(bg, panel_shape(resp.response.rect, cut, PLATE_SHADOW));
+    ui.painter()
+        .set(bg, panel_shape(resp.response.rect, cut, PLATE_SHADOW));
 }
 
 pub fn card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
@@ -433,7 +470,13 @@ pub fn console_frame(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)
 /// `offset`. The galley keeps the colour it was laid out with; the shadow pass has to override
 /// it, since [`egui::Painter::galley`] only uses its colour argument for placeholder text, and a
 /// shadow painted that way comes out in the text colour, as a second copy of the title.
-fn shadowed_galley(p: &egui::Painter, pos: Pos2, galley: Arc<egui::Galley>, offset: Vec2, shadow: Color32) {
+fn shadowed_galley(
+    p: &egui::Painter,
+    pos: Pos2,
+    galley: Arc<egui::Galley>,
+    offset: Vec2,
+    shadow: Color32,
+) {
     p.galley_with_override_text_color(pos + offset, galley.clone(), shadow);
     p.galley(pos, galley, Color32::WHITE);
 }
@@ -450,9 +493,17 @@ fn chip(ui: &mut egui::Ui, text: &str, fill: Color32, dot: bool, size: f32) -> e
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        p.add(Shape::convex_polygon(slant_points(rect, cut), fill, Stroke::NONE));
+        p.add(Shape::convex_polygon(
+            slant_points(rect, cut),
+            fill,
+            Stroke::NONE,
+        ));
         if dot {
-            p.circle_filled(Pos2::new(rect.left() + h * 0.48, rect.center().y), h * 0.15, fg);
+            p.circle_filled(
+                Pos2::new(rect.left() + h * 0.48, rect.center().y),
+                h * 0.15,
+                fg,
+            );
         }
         p.galley(
             Pos2::new(rect.left() + left, rect.center().y - galley.size().y * 0.5),
@@ -481,8 +532,16 @@ pub fn dark_badge(ui: &mut egui::Ui, text: &str) {
     let w = galley.size().x + 26.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
     let p = ui.painter();
-    p.add(Shape::convex_polygon(slant_points(rect, 6.0), with_alpha(CONSOLE, 200), Stroke::NONE));
-    p.galley(Pos2::new(rect.left() + 13.0, rect.center().y - galley.size().y * 0.5), galley, CYAN);
+    p.add(Shape::convex_polygon(
+        slant_points(rect, 6.0),
+        with_alpha(CONSOLE, 200),
+        Stroke::NONE,
+    ));
+    p.galley(
+        Pos2::new(rect.left() + 13.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        CYAN,
+    );
 }
 
 /// "DOPAMINE [BH]" logo with the edition badge.
@@ -492,7 +551,9 @@ pub fn brand(ui: &mut egui::Ui, edition: &str) {
         let word = ui
             .painter()
             .layout_no_wrap("DOPAMINE".into(), heavy_font(25.0), Color32::WHITE);
-        let bh = ui.painter().layout_no_wrap("BH".into(), heavy_font(21.0), INK);
+        let bh = ui
+            .painter()
+            .layout_no_wrap("BH".into(), heavy_font(21.0), INK);
         let h = 34.0;
         let size = Vec2::new(word.size().x + 8.0 + bh.size().x + 24.0, h + 3.0);
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -506,9 +567,16 @@ pub fn brand(ui: &mut egui::Ui, edition: &str) {
             SHADOW,
         );
         let bx = rect.left() + word_w + 8.0;
-        let br = Rect::from_min_size(Pos2::new(bx, rect.top() + 2.0), Vec2::new(bh.size().x + 22.0, h - 4.0));
+        let br = Rect::from_min_size(
+            Pos2::new(bx, rect.top() + 2.0),
+            Vec2::new(bh.size().x + 22.0, h - 4.0),
+        );
         p.add(plate(YELLOW, br, 7.0, 3.0));
-        p.galley(Pos2::new(br.left() + 11.0, br.center().y - bh.size().y * 0.5), bh, INK);
+        p.galley(
+            Pos2::new(br.left() + 11.0, br.center().y - bh.size().y * 0.5),
+            bh,
+            INK,
+        );
     });
     ui.add_space(4.0);
     dark_badge(ui, edition);
@@ -516,11 +584,17 @@ pub fn brand(ui: &mut egui::Ui, edition: &str) {
 
 /// Page title: heavy uppercase with the hard text shadow, then the subtitle.
 pub fn page_header(ui: &mut egui::Ui, title: &str, subtitle: &str) {
-    let galley = ui
-        .painter()
-        .layout_no_wrap(title.to_uppercase(), heavy_font(40.0), Color32::WHITE);
+    let galley =
+        ui.painter()
+            .layout_no_wrap(title.to_uppercase(), heavy_font(40.0), Color32::WHITE);
     let (rect, _) = ui.allocate_exact_size(galley.size() + Vec2::new(0.0, 4.0), Sense::hover());
-    shadowed_galley(ui.painter(), rect.min, galley, Vec2::new(0.0, 4.0), with_alpha(SHADOW, 115));
+    shadowed_galley(
+        ui.painter(),
+        rect.min,
+        galley,
+        Vec2::new(0.0, 4.0),
+        with_alpha(SHADOW, 115),
+    );
     if !subtitle.is_empty() {
         ui.label(RichText::new(subtitle).size(13.5).color(SOFT));
     }
@@ -546,6 +620,7 @@ pub fn section_header(
 
 // ---------------------------------------------------------------------- buttons
 
+#[allow(clippy::too_many_arguments)]
 fn plate_button(
     ui: &mut egui::Ui,
     label: &str,
@@ -560,23 +635,52 @@ fn plate_button(
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_uppercase(), heavy_font(size), fg);
-    let icon = if leading_play { size * 0.75 + 10.0 } else { 0.0 };
+    let icon = if leading_play {
+        size * 0.75 + 10.0
+    } else {
+        0.0
+    };
     let w = (galley.size().x + icon + 34.0).max(min_size.x);
     let h = (galley.size().y + 12.0).max(min_size.y);
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), sense);
     if ui.is_rect_visible(rect) {
         let cut = (h * 0.22).min(12.0);
         let p = ui.painter();
         if !enabled {
-            p.add(Shape::convex_polygon(slant_points(rect, cut), with_alpha(CONSOLE, 190), Stroke::NONE));
+            p.add(Shape::convex_polygon(
+                slant_points(rect, cut),
+                with_alpha(CONSOLE, 190),
+                Stroke::NONE,
+            ));
         } else if active {
-            p.add(Shape::convex_polygon(slant_points(rect.translate(Vec2::new(5.0, 4.0)), cut), PINK, Stroke::NONE));
-            p.add(Shape::convex_polygon(slant_points(rect, cut), CYAN, Stroke::NONE));
+            p.add(Shape::convex_polygon(
+                slant_points(rect.translate(Vec2::new(5.0, 4.0)), cut),
+                PINK,
+                Stroke::NONE,
+            ));
+            p.add(Shape::convex_polygon(
+                slant_points(rect, cut),
+                CYAN,
+                Stroke::NONE,
+            ));
         } else {
             let lift = if resp.hovered() { -1.5 } else { 0.0 };
-            let face = if resp.is_pointer_button_down_on() { lerp_color(fill, CYAN, 0.35) } else { fill };
-            p.add(plate(face, rect.translate(Vec2::new(0.0, lift)), cut, PLATE_SHADOW));
+            let face = if resp.is_pointer_button_down_on() {
+                lerp_color(fill, CYAN, 0.35)
+            } else {
+                fill
+            };
+            p.add(plate(
+                face,
+                rect.translate(Vec2::new(0.0, lift)),
+                cut,
+                PLATE_SHADOW,
+            ));
         }
         let text_w = galley.size().x + icon;
         let x = rect.center().x - text_w * 0.5;
@@ -584,12 +688,20 @@ fn plate_button(
             let s = size * 0.75;
             let cy = rect.center().y;
             p.add(Shape::convex_polygon(
-                vec![Pos2::new(x, cy - s * 0.55), Pos2::new(x + s * 0.8, cy), Pos2::new(x, cy + s * 0.55)],
+                vec![
+                    Pos2::new(x, cy - s * 0.55),
+                    Pos2::new(x + s * 0.8, cy),
+                    Pos2::new(x, cy + s * 0.55),
+                ],
                 fg,
                 Stroke::NONE,
             ));
         }
-        p.galley(Pos2::new(x + icon, rect.center().y - galley.size().y * 0.5), galley, fg);
+        p.galley(
+            Pos2::new(x + icon, rect.center().y - galley.size().y * 0.5),
+            galley,
+            fg,
+        );
     }
     if enabled {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -617,12 +729,30 @@ pub fn secondary_button(
     min_size: Vec2,
     enabled: bool,
 ) -> egui::Response {
-    plate_button(ui, label, Color32::WHITE, 12.5, min_size, enabled, false, false)
+    plate_button(
+        ui,
+        label,
+        Color32::WHITE,
+        12.5,
+        min_size,
+        enabled,
+        false,
+        false,
+    )
 }
 
 /// Option chip in a row of presets: white, or cyan with the pink shadow when selected.
 pub fn choice_button(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
-    plate_button(ui, label, Color32::WHITE, 12.5, Vec2::new(46.0, 28.0), true, selected, false)
+    plate_button(
+        ui,
+        label,
+        Color32::WHITE,
+        12.5,
+        Vec2::new(46.0, 28.0),
+        true,
+        selected,
+        false,
+    )
 }
 
 /// Sidebar entry: white slanted plate; the current page gets the cyan and pink offsets.
@@ -644,9 +774,21 @@ pub fn nav_button(
         };
         let cut = 9.0;
         if selected {
-            p.add(Shape::convex_polygon(slant_points(inner.translate(Vec2::new(-5.0, 4.0)), cut), CYAN, Stroke::NONE));
-            p.add(Shape::convex_polygon(slant_points(inner.translate(Vec2::new(5.0, 4.0)), cut), PINK, Stroke::NONE));
-            p.add(Shape::convex_polygon(slant_points(inner, cut), Color32::WHITE, Stroke::NONE));
+            p.add(Shape::convex_polygon(
+                slant_points(inner.translate(Vec2::new(-5.0, 4.0)), cut),
+                CYAN,
+                Stroke::NONE,
+            ));
+            p.add(Shape::convex_polygon(
+                slant_points(inner.translate(Vec2::new(5.0, 4.0)), cut),
+                PINK,
+                Stroke::NONE,
+            ));
+            p.add(Shape::convex_polygon(
+                slant_points(inner, cut),
+                Color32::WHITE,
+                Stroke::NONE,
+            ));
         } else {
             let face = if resp.hovered() { SOFT } else { Color32::WHITE };
             p.add(plate(face, inner, cut, PLATE_SHADOW));
@@ -657,7 +799,10 @@ pub fn nav_button(
             INK,
         );
         p.galley(
-            Pos2::new(inner.center().x - galley.size().x * 0.5, inner.center().y - galley.size().y * 0.5),
+            Pos2::new(
+                inner.center().x - galley.size().x * 0.5,
+                inner.center().y - galley.size().y * 0.5,
+            ),
             galley,
             INK,
         );
@@ -678,12 +823,27 @@ pub fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
         let cut = 6.0;
         let t = ui.ctx().animate_bool(resp.id, *on);
         let fill = lerp_color(CONSOLE, CYAN, t);
-        let stroke = if resp.hovered() { CYAN } else { with_alpha(CAPTION, 110) };
-        p.add(Shape::convex_polygon(slant_points(rect, cut), fill, Stroke::new(1.5_f32, stroke)));
+        let stroke = if resp.hovered() {
+            CYAN
+        } else {
+            with_alpha(CAPTION, 110)
+        };
+        p.add(Shape::convex_polygon(
+            slant_points(rect, cut),
+            fill,
+            Stroke::new(1.5_f32, stroke),
+        ));
         let knob_w = 17.0;
         let kx = rect.left() + 5.0 + (rect.width() - knob_w - 10.0) * t;
-        let knob = Rect::from_min_size(Pos2::new(kx, rect.top() + 4.0), Vec2::new(knob_w, rect.height() - 8.0));
-        p.add(Shape::convex_polygon(slant_points(knob, 4.0), lerp_color(DIM, INK, t), Stroke::NONE));
+        let knob = Rect::from_min_size(
+            Pos2::new(kx, rect.top() + 4.0),
+            Vec2::new(knob_w, rect.height() - 8.0),
+        );
+        p.add(Shape::convex_polygon(
+            slant_points(knob, 4.0),
+            lerp_color(DIM, INK, t),
+            Stroke::NONE,
+        ));
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -714,14 +874,21 @@ pub fn key_hints(ui: &mut egui::Ui, items: &[(&str, &str)]) {
     if !ui.is_rect_visible(rect) {
         return;
     }
-    painter.add(Shape::convex_polygon(slant_points(rect, 8.0), with_alpha(CONSOLE, 200), Stroke::NONE));
+    painter.add(Shape::convex_polygon(
+        slant_points(rect, 8.0),
+        with_alpha(CONSOLE, 200),
+        Stroke::NONE,
+    ));
     let mut x = rect.left() + 16.0;
     for (i, (k, a)) in parts.into_iter().enumerate() {
         if i > 0 {
             x += gap;
         }
         let cap_w = (k.size().x + 12.0).max(26.0);
-        let cap = Rect::from_min_size(Pos2::new(x, rect.center().y - cap_h * 0.5), Vec2::new(cap_w, cap_h));
+        let cap = Rect::from_min_size(
+            Pos2::new(x, rect.center().y - cap_h * 0.5),
+            Vec2::new(cap_w, cap_h),
+        );
         painter.rect_filled(cap, CornerRadius::same(4), KEY_EDGE);
         painter.rect_filled(
             Rect::from_min_size(cap.min, cap.size() - Vec2::new(0.0, 3.0)),
@@ -729,13 +896,20 @@ pub fn key_hints(ui: &mut egui::Ui, items: &[(&str, &str)]) {
             KEY_FACE,
         );
         painter.galley(
-            Pos2::new(cap.center().x - k.size().x * 0.5, cap.top() + (cap_h - 3.0 - k.size().y) * 0.5),
+            Pos2::new(
+                cap.center().x - k.size().x * 0.5,
+                cap.top() + (cap_h - 3.0 - k.size().y) * 0.5,
+            ),
             k,
             INK,
         );
         x += cap_w + 7.0;
         let aw = a.size().x;
-        painter.galley(Pos2::new(x, rect.center().y - a.size().y * 0.5), a, Color32::WHITE);
+        painter.galley(
+            Pos2::new(x, rect.center().y - a.size().y * 0.5),
+            a,
+            Color32::WHITE,
+        );
         x += aw;
     }
 }
@@ -745,13 +919,17 @@ pub fn meta_chips(ui: &mut egui::Ui, items: &[String]) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
         for item in items {
-            let galley = ui
-                .painter()
-                .layout_no_wrap(item.clone(), FontId::monospace(12.0), Color32::WHITE);
+            let galley =
+                ui.painter()
+                    .layout_no_wrap(item.clone(), FontId::monospace(12.0), Color32::WHITE);
             let size = Vec2::new(galley.size().x + 26.0, 24.0);
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
             let p = ui.painter();
-            p.add(Shape::convex_polygon(slant_points(rect, 6.0), with_alpha(CONSOLE, 190), Stroke::NONE));
+            p.add(Shape::convex_polygon(
+                slant_points(rect, 6.0),
+                with_alpha(CONSOLE, 190),
+                Stroke::NONE,
+            ));
             p.galley(
                 Pos2::new(rect.left() + 13.0, rect.center().y - galley.size().y * 0.5),
                 galley,
@@ -791,8 +969,11 @@ pub fn sidebar_rail(ui: &egui::Ui, top: f32) {
     let full = ui.max_rect();
     let x = full.right() + 12.0;
     let rect = Rect::from_min_max(Pos2::new(x, top), Pos2::new(x + 7.0, full.bottom() - 6.0));
-    ui.painter()
-        .add(Shape::convex_polygon(slant_points(rect, 0.0), with_alpha(NIGHT, 190), Stroke::NONE));
+    ui.painter().add(Shape::convex_polygon(
+        slant_points(rect, 0.0),
+        with_alpha(NIGHT, 190),
+        Stroke::NONE,
+    ));
 }
 
 // ---------------------------------------------------------------------- rows and tiles
@@ -821,17 +1002,16 @@ pub fn setting_row(
     ui.add_space(2.0);
 }
 
-pub fn kpi_tile(
-    ui: &mut egui::Ui,
-    label: &str,
-    value: &str,
-    sub: &str,
-    value_color: Color32,
-) {
+pub fn kpi_tile(ui: &mut egui::Ui, label: &str, value: &str, sub: &str, value_color: Color32) {
     panel(ui, 14, 12.0, |ui| {
         ui.label(heavy(label, 11.5).color(CAPTION));
         ui.add_space(2.0);
-        ui.label(RichText::new(value).family(FontFamily::Name(HEAVY.into())).size(26.0).color(value_color));
+        ui.label(
+            RichText::new(value)
+                .family(FontFamily::Name(HEAVY.into()))
+                .size(26.0)
+                .color(value_color),
+        );
         ui.label(RichText::new(sub).monospace().size(11.5).color(SOFT));
     });
 }
@@ -950,14 +1130,24 @@ pub fn status_strip(ui: &mut egui::Ui, dot: Color32, text: &str) {
     } else {
         text.to_string()
     };
-    let galley = ui.painter().layout_no_wrap(shown, FontId::monospace(12.0), SOFT);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(shown, FontId::monospace(12.0), SOFT);
     let h = 26.0;
     let w = galley.size().x + 44.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
     let p = ui.painter();
-    p.add(Shape::convex_polygon(slant_points(rect, 7.0), with_alpha(CONSOLE, 200), Stroke::NONE));
+    p.add(Shape::convex_polygon(
+        slant_points(rect, 7.0),
+        with_alpha(CONSOLE, 200),
+        Stroke::NONE,
+    ));
     p.circle_filled(Pos2::new(rect.left() + 18.0, rect.center().y), 4.0, dot);
-    p.galley(Pos2::new(rect.left() + 30.0, rect.center().y - galley.size().y * 0.5), galley, SOFT);
+    p.galley(
+        Pos2::new(rect.left() + 30.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        SOFT,
+    );
 }
 
 /// Skewed cyan progress bar followed by its label.
@@ -966,10 +1156,18 @@ pub fn progress_strip(ui: &mut egui::Ui, frac: f32, width: f32, text: &str) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
     let p = ui.painter();
     let cut = 4.0;
-    p.add(Shape::convex_polygon(slant_points(rect, cut), with_alpha(CONSOLE, 210), Stroke::NONE));
+    p.add(Shape::convex_polygon(
+        slant_points(rect, cut),
+        with_alpha(CONSOLE, 210),
+        Stroke::NONE,
+    ));
     let fill_w = (rect.width() * frac.clamp(0.0, 1.0)).max(cut * 2.0);
     let fill = Rect::from_min_size(rect.min, Vec2::new(fill_w, h));
-    p.add(Shape::convex_polygon(slant_points(fill, cut), CYAN, Stroke::NONE));
+    p.add(Shape::convex_polygon(
+        slant_points(fill, cut),
+        CYAN,
+        Stroke::NONE,
+    ));
     ui.label(heavy(text, 12.0).color(Color32::WHITE));
 }
 
@@ -990,11 +1188,17 @@ mod tests {
 
     #[test]
     fn decodes_rgb_and_rgba_pngs() {
-        let rgb = decode_png(&tiny_png(png::ColorType::Rgb, &[10, 20, 30, 40, 50, 60], 2, 1))
-            .expect("rgb png");
+        let rgb = decode_png(&tiny_png(
+            png::ColorType::Rgb,
+            &[10, 20, 30, 40, 50, 60],
+            2,
+            1,
+        ))
+        .expect("rgb png");
         assert_eq!(rgb.size, [2, 1]);
         assert_eq!(rgb.pixels[1], Color32::from_rgb(40, 50, 60));
-        let rgba = decode_png(&tiny_png(png::ColorType::Rgba, &[1, 2, 3, 255], 1, 1)).expect("rgba png");
+        let rgba =
+            decode_png(&tiny_png(png::ColorType::Rgba, &[1, 2, 3, 255], 1, 1)).expect("rgba png");
         assert_eq!(rgba.pixels[0], Color32::from_rgb(1, 2, 3));
         assert!(decode_png(b"not a png").is_none());
     }
@@ -1037,16 +1241,27 @@ mod tests {
             let passes: Vec<_> = texts.iter().filter(|t| t.galley.text() == title).collect();
             assert_eq!(passes.len(), 2, "{title}: shadow + text");
             let (shadow, face) = (passes[0], passes[1]);
-            assert!(shadow.pos.y > face.pos.y, "{title}: shadow sits below the text");
+            assert!(
+                shadow.pos.y > face.pos.y,
+                "{title}: shadow sits below the text"
+            );
             assert_eq!(glyph_color(face), Color32::WHITE, "{title}: text colour");
-            assert_ne!(glyph_color(shadow), Color32::WHITE, "{title}: shadow must not be white");
-            assert!(glyph_color(shadow).r() < 0x20, "{title}: shadow must be dark");
+            assert_ne!(
+                glyph_color(shadow),
+                Color32::WHITE,
+                "{title}: shadow must not be white"
+            );
+            assert!(
+                glyph_color(shadow).r() < 0x20,
+                "{title}: shadow must be dark"
+            );
         }
     }
 
     #[test]
     fn local_assets_are_optional() {
-        let dir = std::env::temp_dir().join(format!("dopamine_studio_assets_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("dopamine_studio_assets_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let ctx = egui::Context::default();
         apply_theme(&ctx, CYAN);
