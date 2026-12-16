@@ -1,11 +1,14 @@
+use dopamine_launcher_core::bundle::{extract_with_mapper, ExtractStats};
+use dopamine_launcher_core::installer::{emit_log, emit_step, CommonInstallOptions, InstallEvent};
+use dopamine_launcher_core::updater::set_executable_0755;
+use dopamine_launcher_core::{find_python, parse_steam_library_vdf, run_streamed};
 use std::fs;
-use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
-use std::thread;
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const STUDIO_BINARY_ENTRY: &str = "dopamine-studio-macos";
 
 pub const BREW_REQUIRED_FORMULAE: &[&str] = &[
     "sdl2-compat",
@@ -17,19 +20,15 @@ pub const BREW_REQUIRED_FORMULAE: &[&str] = &[
 
 #[derive(Debug, Clone)]
 pub struct InstallOptions {
-    pub install_dir: PathBuf,
-    pub install_deps: bool,
+    pub common: CommonInstallOptions,
     pub install_rosetta: bool,
-    pub bootstrap_toolchain: bool,
 }
 
 impl Default for InstallOptions {
     fn default() -> Self {
         Self {
-            install_dir: default_install_dir(),
-            install_deps: true,
+            common: CommonInstallOptions::with_default_dir(default_install_dir()),
             install_rosetta: is_apple_silicon(),
-            bootstrap_toolchain: true,
         }
     }
 }
@@ -55,19 +54,6 @@ impl PrereqStatus {
     pub fn brew_libs_ok(&self) -> bool {
         self.brew_exe.is_some() && self.missing_brew_libs.is_empty()
     }
-}
-
-#[derive(Debug, Clone)]
-pub enum InstallEvent {
-    Step { current: u32, total: u32, label: String },
-    Log(String),
-    Done {
-        ok: bool,
-        summary: String,
-        app_bundle: PathBuf,
-        #[allow(dead_code)]
-        python_exe: Option<PathBuf>,
-    },
 }
 
 pub fn is_apple_silicon() -> bool {
@@ -111,69 +97,40 @@ pub fn resolve_app_bundle_path(raw: &Path) -> PathBuf {
     }
 }
 
-fn read_lossy_lines<R: Read, F: FnMut(String)>(reader: R, mut on_line: F) {
-    let mut br = BufReader::new(reader);
-    let mut buf = Vec::new();
-    loop {
-        buf.clear();
-        match br.read_until(b'\n', &mut buf) {
-            Ok(0) => break,
-            Ok(_) => {
-                while matches!(buf.last(), Some(b'\n' | b'\r')) {
-                    buf.pop();
-                }
-                on_line(String::from_utf8_lossy(&buf).into_owned());
-            }
-            Err(_) => break,
-        }
-    }
-}
-
-fn run_streamed<F>(cmd: &mut Command, mut log: F) -> Result<i32, String>
+/// Extracts a `DBH1` bundle into a macOS `.app` bundle layout:
+/// `dopamine-studio-macos` -> `Contents/MacOS/dopamine-studio-macos`, all other files -> `Contents/Resources/`.
+pub fn extract_app_bundle<F>(
+    compressed: &[u8],
+    app_bundle_dir: &Path,
+    on_file: F,
+) -> Result<ExtractStats, String>
 where
-    F: FnMut(String) + Send + 'static,
+    F: FnMut(usize, usize, &str),
 {
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let macos_dir = app_bundle_dir.join("Contents").join("MacOS");
+    let resources_dir = app_bundle_dir.join("Contents").join("Resources");
+    fs::create_dir_all(&macos_dir)
+        .map_err(|e| format!("failed to create {}: {e}", macos_dir.display()))?;
+    fs::create_dir_all(&resources_dir)
+        .map_err(|e| format!("failed to create {}: {e}", resources_dir.display()))?;
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("failed to launch process: {e}"))?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-
-    let (ltx, lrx) = std::sync::mpsc::channel::<String>();
-    let t_out = stdout.map(|so| {
-        let tx = ltx.clone();
-        thread::spawn(move || {
-            read_lossy_lines(so, |line| {
-                let _ = tx.send(line);
-            });
-        })
-    });
-    let t_err = stderr.map(|se| {
-        let tx = ltx.clone();
-        thread::spawn(move || {
-            read_lossy_lines(se, |line| {
-                let _ = tx.send(line);
-            });
-        })
-    });
-    drop(ltx);
-
-    for line in lrx {
-        log(line);
-    }
-    if let Some(t) = t_out {
-        let _ = t.join();
-    }
-    if let Some(t) = t_err {
-        let _ = t.join();
-    }
-
-    let status = child.wait().map_err(|e| format!("wait failed: {e}"))?;
-    Ok(status.code().unwrap_or(-1))
+    extract_with_mapper(
+        compressed,
+        |rel_str, rel| {
+            if rel_str == STUDIO_BINARY_ENTRY {
+                macos_dir.join(STUDIO_BINARY_ENTRY)
+            } else {
+                resources_dir.join(rel)
+            }
+        },
+        |rel_str| {
+            rel_str == STUDIO_BINARY_ENTRY
+                || rel_str == "dopamine.py"
+                || rel_str.ends_with(".sh")
+                || rel_str.ends_with(".command")
+        },
+        on_file,
+    )
 }
 
 pub fn detect_brew_prefix_from(candidates: &[PathBuf]) -> Option<PathBuf> {
@@ -243,100 +200,6 @@ pub fn find_missing_brew_libs(brew_prefix: Option<&Path>) -> Vec<String> {
         }
     }
     find_missing_brew_libs_in(&opt_dirs)
-}
-
-/// Checks whether a Python executable is real and >= 3.11.
-fn probe_python_version(exe: &Path) -> Option<String> {
-    if !exe.is_file() {
-        return None;
-    }
-    let out = Command::new(exe)
-        .args([
-            "-c",
-            "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}')",
-        ])
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let ver = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let mut parts = ver.split('.');
-    let maj: u32 = parts.next()?.parse().ok()?;
-    let min: u32 = parts.next()?.parse().ok()?;
-    if maj > 3 || (maj == 3 && min >= 11) {
-        Some(ver)
-    } else {
-        None
-    }
-}
-
-pub fn find_python() -> Option<(PathBuf, String)> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(explicit) = std::env::var("DOPAMINE_PYTHON") {
-        let trimmed = explicit.trim();
-        if !trimmed.is_empty() {
-            candidates.push(PathBuf::from(trimmed));
-        }
-    }
-    candidates.push(PathBuf::from("/opt/homebrew/bin/python3"));
-    candidates.push(PathBuf::from("/usr/local/bin/python3"));
-    for prefix in ["/opt/homebrew/opt", "/usr/local/opt"] {
-        for minor in (11..=16).rev() {
-            candidates.push(PathBuf::from(format!(
-                "{prefix}/python@3.{minor}/bin/python3.{minor}"
-            )));
-        }
-    }
-    candidates.push(PathBuf::from(
-        "/Library/Frameworks/Python.framework/Versions/Current/bin/python3",
-    ));
-    if let Ok(rd) = fs::read_dir("/Library/Frameworks/Python.framework/Versions") {
-        let mut fw: Vec<PathBuf> = rd
-            .flatten()
-            .map(|e| e.path().join("bin").join("python3"))
-            .collect();
-        fw.sort();
-        fw.reverse();
-        candidates.extend(fw);
-    }
-    if let Ok(path_var) = std::env::var("PATH") {
-        let sep = if cfg!(windows) { ';' } else { ':' };
-        for dir in path_var.split(sep) {
-            if !dir.is_empty() {
-                candidates.push(PathBuf::from(dir).join("python3"));
-            }
-        }
-    }
-
-    let mut seen: Vec<PathBuf> = Vec::new();
-    for cand in candidates {
-        if seen.contains(&cand) {
-            continue;
-        }
-        seen.push(cand.clone());
-        if let Some(ver) = probe_python_version(&cand) {
-            return Some((cand, ver));
-        }
-    }
-    None
-}
-
-pub fn parse_steam_library_vdf(vdf_text: &str) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    for line in vdf_text.lines() {
-        let trimmed = line.trim();
-        let lower = trimmed.to_ascii_lowercase();
-        if lower.starts_with("\"path\"") {
-            let rest = trimmed[6..].trim();
-            if rest.starts_with('"') && rest.ends_with('"') && rest.len() >= 2 {
-                let raw = &rest[1..rest.len() - 1];
-                out.push(PathBuf::from(raw.replace("\\\\", "\\")));
-            }
-        }
-    }
-    out
 }
 
 pub fn find_steam_brawlhalla() -> Option<PathBuf> {
@@ -589,18 +452,6 @@ echo "DopamineBH Studio uninstalled."
     )
 }
 
-fn emit_log(tx: &Sender<InstallEvent>, msg: impl Into<String>) {
-    let _ = tx.send(InstallEvent::Log(msg.into()));
-}
-
-fn emit_step(tx: &Sender<InstallEvent>, current: u32, total: u32, label: impl Into<String>) {
-    let _ = tx.send(InstallEvent::Step {
-        current,
-        total,
-        label: label.into(),
-    });
-}
-
 fn ad_hoc_codesign(app_bundle: &Path, tx: &Sender<InstallEvent>) -> Result<(), String> {
     if !cfg!(target_os = "macos") {
         emit_log(tx, "Skipping ad-hoc codesign on non-macOS host.");
@@ -608,8 +459,7 @@ fn ad_hoc_codesign(app_bundle: &Path, tx: &Sender<InstallEvent>) -> Result<(), S
     }
     let mut cmd = Command::new("codesign");
     cmd.args(["--force", "--deep", "--sign", "-"]).arg(app_bundle);
-    let tx_c = tx.clone();
-    let rc = run_streamed(&mut cmd, move |l| emit_log(&tx_c, format!("  [codesign] {l}")))?;
+    let rc = run_streamed(&mut cmd, |l, _| emit_log(tx, format!("  [codesign] {l}")))?;
     if rc != 0 {
         return Err(format!("codesign failed with exit code {rc}"));
     }
@@ -652,8 +502,7 @@ fn ensure_homebrew(tx: &Sender<InstallEvent>) -> Result<PathBuf, String> {
         "-c",
         "set -euo pipefail; script=$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh); /bin/bash -c \"$script\"",
     ]);
-    let tx_c = tx.clone();
-    let rc = run_streamed(&mut cmd, move |l| emit_log(&tx_c, format!("  [brew-install] {l}")))?;
+    let rc = run_streamed(&mut cmd, |l, _| emit_log(tx, format!("  [brew-install] {l}")))?;
     if rc != 0 {
         return Err(format!(
             "Automatic Homebrew installation exited with code {rc} (sudo/TTY may be required). \
@@ -695,8 +544,7 @@ fn ensure_brew_deps_and_python(brew_exe: &Path, tx: &Sender<InstallEvent>) -> Re
             .env("PATH", env_path)
             .arg("install")
             .args(&to_install);
-        let tx_c = tx.clone();
-        let rc = run_streamed(&mut cmd, move |l| emit_log(&tx_c, format!("  [brew] {l}")))?;
+        let rc = run_streamed(&mut cmd, |l, _| emit_log(tx, format!("  [brew] {l}")))?;
         if rc != 0 {
             return Err(format!("`brew install` failed with exit code {rc}"));
         }
@@ -735,8 +583,7 @@ fn ensure_rosetta(tx: &Sender<InstallEvent>) -> Result<(), String> {
     );
     let mut cmd = Command::new("/usr/sbin/softwareupdate");
     cmd.args(["--install-rosetta", "--agree-to-license"]);
-    let tx_c = tx.clone();
-    let rc = run_streamed(&mut cmd, move |l| emit_log(&tx_c, format!("  [rosetta] {l}")))?;
+    let rc = run_streamed(&mut cmd, |l, _| emit_log(tx, format!("  [rosetta] {l}")))?;
     if rc != 0 || !probe_rosetta() {
         return Err(format!(
             "Rosetta 2 installation failed (exit code {rc}). You can install it manually via `softwareupdate --install-rosetta`."
@@ -752,9 +599,19 @@ pub fn run_full_install(
     tx: Sender<InstallEvent>,
 ) {
     let total_steps = 6u32;
-    let app_bundle = resolve_app_bundle_path(&opts.install_dir);
+    let app_bundle = resolve_app_bundle_path(&opts.common.install_dir);
     let contents_dir = app_bundle.join("Contents");
     let resources_dir = contents_dir.join("Resources");
+
+    let send_done = |ok: bool, summary: String, bundle: PathBuf, py: Option<PathBuf>| {
+        let _ = tx.send(InstallEvent::Done {
+            ok,
+            summary,
+            install_target: bundle,
+            python_exe: py,
+            fallback_cmd: None,
+        });
+    };
 
     // Step 1: Assemble DopamineBH Studio.app bundle
     emit_step(
@@ -764,22 +621,20 @@ pub fn run_full_install(
         format!("Installing DopamineBH Studio.app to {}", app_bundle.display()),
     );
     let mut last_pct = 0usize;
-    let extract_res = crate::bundle::extract_app_bundle(payload, &app_bundle, |i, n, rel| {
+    let extract_res = extract_app_bundle(payload, &app_bundle, |i, n, rel| {
         let pct = if n > 0 { (i * 100) / n } else { 100 };
-        if i == 1 || i == n || pct >= last_pct + 20 || rel == crate::bundle::STUDIO_BINARY_ENTRY {
+        if i == 1 || i == n || pct >= last_pct + 20 || rel == STUDIO_BINARY_ENTRY {
             last_pct = pct;
             emit_log(&tx, format!("  [{i}/{n}] {rel}"));
         }
     });
     match extract_res {
-        Ok(n) => emit_log(&tx, format!("Extracted {n} open-source files into bundle.")),
+        Ok(stats) => emit_log(
+            &tx,
+            format!("Extracted {} open-source files into bundle.", stats.files),
+        ),
         Err(e) => {
-            let _ = tx.send(InstallEvent::Done {
-                ok: false,
-                summary: format!("Extraction failed: {e}"),
-                app_bundle,
-                python_exe: None,
-            });
+            send_done(false, format!("Extraction failed: {e}"), app_bundle, None);
             return;
         }
     }
@@ -788,61 +643,54 @@ pub fn run_full_install(
         contents_dir.join("Info.plist"),
         generate_info_plist(APP_VERSION),
     ) {
-        let _ = tx.send(InstallEvent::Done {
-            ok: false,
-            summary: format!("Failed to write Contents/Info.plist: {e}"),
+        send_done(
+            false,
+            format!("Failed to write Contents/Info.plist: {e}"),
             app_bundle,
-            python_exe: None,
-        });
+            None,
+        );
         return;
     }
 
     let uninstall_path = resources_dir.join("Uninstall DopamineBH.command");
     if let Err(e) = fs::write(&uninstall_path, generate_uninstall_script(&app_bundle))
         .map_err(|e| format!("failed to write uninstaller: {e}"))
-        .and_then(|_| crate::bundle::set_executable(&uninstall_path))
+        .and_then(|_| {
+            set_executable_0755(&uninstall_path)
+                .map_err(|e| format!("failed to chmod 0755 {}: {e}", uninstall_path.display()))
+        })
     {
-        let _ = tx.send(InstallEvent::Done {
-            ok: false,
-            summary: format!("Failed to create uninstaller: {e}"),
+        send_done(
+            false,
+            format!("Failed to create uninstaller: {e}"),
             app_bundle,
-            python_exe: None,
-        });
+            None,
+        );
         return;
     }
 
     if let Err(e) = ad_hoc_codesign(&app_bundle, &tx) {
-        let _ = tx.send(InstallEvent::Done {
-            ok: false,
-            summary: format!("Ad-hoc code signing failed: {e}"),
+        send_done(
+            false,
+            format!("Ad-hoc code signing failed: {e}"),
             app_bundle,
-            python_exe: None,
-        });
+            None,
+        );
         return;
     }
 
     // Step 2: Check / install Xcode CLT & Homebrew
     let mut brew_exe = find_brew_exe();
-    if opts.install_deps {
+    if opts.common.install_deps {
         emit_step(&tx, 2, total_steps, "Checking Xcode Command Line Tools & Homebrew");
         if let Err(e) = ensure_xcode_clt(&tx) {
-            let _ = tx.send(InstallEvent::Done {
-                ok: false,
-                summary: e,
-                app_bundle,
-                python_exe: None,
-            });
+            send_done(false, e, app_bundle, None);
             return;
         }
         match ensure_homebrew(&tx) {
             Ok(b) => brew_exe = Some(b),
             Err(e) => {
-                let _ = tx.send(InstallEvent::Done {
-                    ok: false,
-                    summary: e,
-                    app_bundle,
-                    python_exe: None,
-                });
+                send_done(false, e, app_bundle, None);
                 return;
             }
         }
@@ -852,7 +700,7 @@ pub fn run_full_install(
 
     // Step 3: Install missing Homebrew dependencies & Python 3.11+
     let mut python_exe: Option<PathBuf> = find_python().map(|(p, _)| p);
-    if opts.install_deps {
+    if opts.common.install_deps {
         emit_step(
             &tx,
             3,
@@ -863,12 +711,12 @@ pub fn run_full_install(
             match ensure_brew_deps_and_python(brew, &tx) {
                 Ok(py) => python_exe = Some(py),
                 Err(e) => {
-                    let _ = tx.send(InstallEvent::Done {
-                        ok: false,
-                        summary: format!("Homebrew dependency setup failed: {e}"),
+                    send_done(
+                        false,
+                        format!("Homebrew dependency setup failed: {e}"),
                         app_bundle,
                         python_exe,
-                    });
+                    );
                     return;
                 }
             }
@@ -905,7 +753,7 @@ pub fn run_full_install(
         .or_else(detect_brew_prefix);
 
     // Step 5: Bootstrap portable toolchain (Haxe, HashLink, Heaps, JRE 21, FFDec)
-    if opts.bootstrap_toolchain {
+    if opts.common.bootstrap_toolchain {
         emit_step(
             &tx,
             5,
@@ -922,8 +770,7 @@ pub fn run_full_install(
                 .env("PYTHONIOENCODING", "utf-8:replace")
                 .env("PYTHONDONTWRITEBYTECODE", "1")
                 .args(["-u", "dopamine.py", "setup"]);
-            let tx_c = tx.clone();
-            match run_streamed(&mut cmd, move |l| emit_log(&tx_c, format!("  {l}"))) {
+            match run_streamed(&mut cmd, |l, _| emit_log(&tx, format!("  {l}"))) {
                 Ok(0) => {
                     emit_log(&tx, "Portable toolchain (.tools/) bootstrapped cleanly.");
                     if let Err(e) = ad_hoc_codesign(&app_bundle, &tx) {
@@ -931,21 +778,21 @@ pub fn run_full_install(
                     }
                 }
                 Ok(code) => {
-                    let _ = tx.send(InstallEvent::Done {
-                        ok: false,
-                        summary: format!("Toolchain bootstrap failed (exit code {code})"),
+                    send_done(
+                        false,
+                        format!("Toolchain bootstrap failed (exit code {code})"),
                         app_bundle,
                         python_exe,
-                    });
+                    );
                     return;
                 }
                 Err(e) => {
-                    let _ = tx.send(InstallEvent::Done {
-                        ok: false,
-                        summary: format!("Failed to run dopamine.py setup: {e}"),
+                    send_done(
+                        false,
+                        format!("Failed to run dopamine.py setup: {e}"),
                         app_bundle,
                         python_exe,
-                    });
+                    );
                     return;
                 }
             }
@@ -973,8 +820,7 @@ pub fn run_full_install(
             .env("PYTHONIOENCODING", "utf-8:replace")
             .env("PYTHONDONTWRITEBYTECODE", "1")
             .args(["-u", "dopamine.py", "doctor"]);
-        let tx_c = tx.clone();
-        match run_streamed(&mut cmd, move |l| emit_log(&tx_c, format!("  {l}"))) {
+        match run_streamed(&mut cmd, |l, _| emit_log(&tx, format!("  {l}"))) {
             Ok(0) => emit_log(&tx, "Doctor check passed."),
             Ok(code) => emit_log(&tx, format!("Doctor exited with code {code} (check output above).")),
             Err(e) => emit_log(&tx, format!("Doctor check skipped: {e}")),
@@ -983,22 +829,22 @@ pub fn run_full_install(
         emit_log(&tx, "Doctor check skipped: Python 3.11+ not detected.");
     }
 
-    let _ = tx.send(InstallEvent::Done {
-        ok: true,
-        summary: format!(
+    send_done(
+        true,
+        format!(
             "DopamineBH Studio installed cleanly to {}",
             app_bundle.display()
         ),
         app_bundle,
         python_exe,
-    });
+    );
 }
 
 pub fn launch_installed_studio(app_bundle: &Path) -> Result<(), String> {
     let exe = app_bundle
         .join("Contents")
         .join("MacOS")
-        .join(crate::bundle::STUDIO_BINARY_ENTRY);
+        .join(STUDIO_BINARY_ENTRY);
     if !exe.is_file() {
         return Err(format!("Launcher binary not found at {}", exe.display()));
     }
@@ -1122,5 +968,58 @@ mod tests {
         assert_eq!(items[1], "/opt/homebrew/bin");
         assert!(items.contains(&"/usr/local/bin"));
         assert!(items.contains(&"/usr/bin"));
+    }
+
+    #[test]
+    fn roundtrip_extracts_into_app_bundle_with_exec_bits() {
+        use dopamine_launcher_core::bundle::BUNDLE_MAGIC;
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(BUNDLE_MAGIC).unwrap();
+        let entries: &[(&str, &[u8])] = &[
+            ("dopamine-studio-macos", b"\xcf\xfa\xed\xfeFAKE"),
+            ("dopamine.py", b"#!/usr/bin/env python3\nprint('ok')\n"),
+            ("pipeline/platforms/macos.py", b"# macos\n"),
+        ];
+        enc.write_all(&(entries.len() as u32).to_le_bytes()).unwrap();
+        for (path, data) in entries {
+            enc.write_all(&(path.len() as u32).to_le_bytes()).unwrap();
+            enc.write_all(path.as_bytes()).unwrap();
+            enc.write_all(&(data.len() as u64).to_le_bytes()).unwrap();
+            enc.write_all(data).unwrap();
+        }
+        let blob = enc.finish().unwrap();
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let tmp = std::env::temp_dir().join(format!("dopamine-macos-bundle-test-{stamp}.app"));
+        let mut seen = Vec::new();
+        let stats = extract_app_bundle(&blob, &tmp, |i, n, p| {
+            seen.push((i, n, p.to_string()));
+        })
+        .expect("extract");
+        assert_eq!(stats.files, 3);
+        assert_eq!(seen.len(), 3);
+
+        let bin = tmp.join("Contents/MacOS/dopamine-studio-macos");
+        let py = tmp.join("Contents/Resources/dopamine.py");
+        let plat = tmp.join("Contents/Resources/pipeline/platforms/macos.py");
+        assert_eq!(fs::read(&bin).unwrap(), b"\xcf\xfa\xed\xfeFAKE");
+        assert_eq!(fs::read(&py).unwrap(), b"#!/usr/bin/env python3\nprint('ok')\n");
+        assert_eq!(fs::read(&plat).unwrap(), b"# macos\n");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&bin).unwrap().permissions().mode() & 0o111, 0o111);
+            assert_eq!(fs::metadata(&py).unwrap().permissions().mode() & 0o111, 0o111);
+        }
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

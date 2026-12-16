@@ -1,4 +1,5 @@
-use super::{find_cargo, find_in_path, run_streamed, DepStatus};
+use super::{find_cargo, find_in_path, run_prefixed, DepStatus};
+use dopamine_launcher_core::find_python;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -12,48 +13,6 @@ fn find_brew() -> Option<PathBuf> {
         }
     }
     find_in_path("brew")
-}
-
-fn probe_python() -> Option<PathBuf> {
-    let mut cands = Vec::new();
-    if let Ok(explicit) = std::env::var("DOPAMINE_PYTHON") {
-        let t = explicit.trim();
-        if !t.is_empty() {
-            cands.push(PathBuf::from(t));
-        }
-    }
-    cands.push(PathBuf::from("/opt/homebrew/bin/python3"));
-    cands.push(PathBuf::from("/usr/local/bin/python3"));
-    for prefix in ["/opt/homebrew/opt", "/usr/local/opt"] {
-        for minor in (11..=16).rev() {
-            cands.push(PathBuf::from(format!(
-                "{prefix}/python@3.{minor}/bin/python3.{minor}"
-            )));
-        }
-    }
-    if let Some(p) = find_in_path("python3") {
-        cands.push(p);
-    }
-    for cand in cands {
-        if !cand.is_file() {
-            continue;
-        }
-        let ok = Command::new(&cand)
-            .args([
-                "-c",
-                "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if ok {
-            return Some(cand);
-        }
-    }
-    None
 }
 
 fn missing_brew_formulae() -> Vec<String> {
@@ -74,7 +33,7 @@ fn missing_brew_formulae() -> Vec<String> {
 }
 
 pub fn probe() -> DepStatus {
-    let python = probe_python();
+    let python = find_python().map(|(p, _)| p);
     let compiler = find_in_path("clang").or_else(|| {
         let p = PathBuf::from("/usr/bin/clang");
         p.is_file().then_some(p)
@@ -130,7 +89,7 @@ pub fn ensure_system_deps() -> Result<(), String> {
     println!("Installing missing Homebrew formulae: {}", to_install.join(" "));
     let mut args = vec!["install".to_string()];
     args.extend(to_install);
-    let rc = run_streamed(
+    let rc = run_prefixed(
         &brew,
         &args,
         None,

@@ -42,10 +42,14 @@ import sys
 import zlib
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+_SOURCE_ROOT = Path(__file__).resolve().parent.parent
+if str(_SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SOURCE_ROOT))
+from tools import workspace_paths
 from tools.workspace_paths import checked_output
 from tools.asasm_check import check as check_asasm
+
+ROOT = workspace_paths.work_root()
 
 MODS = ROOT / "src/mods"
 BUILD = ROOT / "build"

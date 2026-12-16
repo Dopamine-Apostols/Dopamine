@@ -1,7 +1,8 @@
 package port.engine;
 
 class Display {
-	public static var renderer(default, null):String = runningRenderer();
+	public static var renderer(get, never):String;
+	static function get_renderer():String return runningRenderer();
 
 	static function runningRenderer():String {
 		#if dx12
@@ -15,9 +16,31 @@ class Display {
 		} catch (e:Dynamic) {}
 		return "dx11";
 		#elseif hlsdl
+		#if dopamine_metal
+		if (hxd.Window.USE_METAL) return "metal";
+		#end
 		return "opengl";
 		#else
 		return "none";
+		#end
+	}
+
+	public static function wantsMetal(settingsPath:Null<String>):Bool {
+		#if dopamine_metal
+		var envR = Sys.getEnv("DOPAMINE_RENDERER");
+		if (envR != null && envR != "") {
+			var r = StringTools.trim(envR).toLowerCase();
+			if (r == "metal") return true;
+			if (r == "opengl" || r == "gl") return false;
+		}
+		if (settingsPath != null) {
+			var cfg = EngineSettings.load(settingsPath);
+			if (cfg.renderer == "opengl") return false;
+			if (cfg.renderer == "metal") return true;
+		}
+		return port.runtime.DopaminePerf.archTag() == 1;
+		#else
+		return false;
 		#end
 	}
 

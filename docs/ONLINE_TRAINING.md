@@ -23,17 +23,23 @@ Use **P2P Only** when you want to practice 2v2 combos with a Steam friend withou
 ## How to Use
 
 1. Both players launch DopamineBH (in **Official + P2P** or **P2P Only** mode) with Steam running and logged in.
-2. Press **`F8`** (or open **Training Settings -> Online Training 2v2 (F8)**) to open the Online Training overlay.
-3. Invite a Steam friend from the list; your friend presses **`F8`** and clicks **Accept**.
-4. Both clients leave any current local match and launch into the same map with a shared deterministic RNG seed:
+   - Or click **2v2 Online Training** directly on the **DopamineBH Studio** Dashboard (automatically uses **P2P Only** if Studio was set to Offline, and opens the panel on the Main Menu; CLI: `python3 dopamine.py run --mode p2p --online-training`).
+2. Open the **2v2 Online Training** panel from any of:
+   - The **2V2 ONLINE TRAINING** button on the Main Menu (or **`Y` / Triangle** on controller)
+   - Right-clicking a friend in **Social Hub -> Friends** (**2v2 Online Training**)
+   - Pressing **`F8`** anywhere (rebindable via **Keys** inside the panel), or **Training Settings -> Online Training 2v2 (F8)**
+3. Friends running the same DopamineBH version are probed automatically and sorted first with a **`[DopamineBH]`** badge. Pick a starting map if desired, search/scroll the friend list (mouse, keyboard, or controller D-Pad), and click **Invite**.
+   - Inviting a friend who does not run DopamineBH fails within **4 seconds** with a clear message instead of waiting 30 seconds.
+   - Your friend receives a persistent **2v2 Training Invite** notification with the map name, a **30s countdown**, and **Accept / Decline** buttons.
+4. Both clients leave any current local match and launch into the selected map with a shared deterministic RNG seed:
    - **Team 1**: Host + Guest (human players)
    - **Team 2**: Training Dummy Bot
-   - **2v2 Team Damage**: ON by default (toggleable in the `F8` panel or Training Settings, synced live to both peers).
-5. Shared controls during a session:
-   - **`F7`**: Shared pause / unpause (also pauses both peers automatically when either opens the Pause or Training menu).
-   - **`F6` / `F5`**: Shared frame-step forward / backward.
+   - **2v2 Team Damage**: ON by default (toggleable in the panel or Training Settings, synced live to both peers).
+5. Shared controls during a session (rebindable in the panel's **Keys** view):
+   - **`F7`** (default): Shared pause / unpause (also pauses both peers automatically when either opens the Pause or Training menu).
+   - **`F6` / `F5`** (default): Shared frame-step forward / backward.
    - **Training Settings** (bot AI, reactions, damage, reset damage/position, item spawns, Bot DI/Recovery): Broadcast and applied on the exact same simulation frame on both PCs.
-   - **Switch Map** (in the `F8` panel): Either player can switch maps mid-session; both peers relaunch cleanly on the new map.
+   - **Switch Map** (in the panel): Either player can switch maps mid-session; both peers relaunch cleanly on the new map.
 
 ---
 

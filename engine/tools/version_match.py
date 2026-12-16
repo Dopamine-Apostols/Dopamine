@@ -209,8 +209,8 @@ def swf_digest(swf: Path, symbol_map: Path) -> str:
 
 def match_versions(a: str, b: str, root: Path | None = None,
                    dirs: dict[str, Path] | None = None) -> tuple[dict[str, str], dict[str, str]]:
-    from tools import compare_methods
-    root = root or Path(__file__).resolve().parents[1]
+    from tools import compare_methods, workspace_paths
+    root = root or workspace_paths.work_root()
     dirs = dirs or {}
     swfs = [Path(dirs.get(v, root / "versions" / v)) / "BrawlhallaAir.swf" for v in (a, b)]
     digest = [swf_digest(s, root / "client" / "symbols" / f"{v}.json") for s, v in zip(swfs, (a, b))]

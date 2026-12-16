@@ -22,8 +22,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-LOCK = ROOT / "port" / ".run-lock"
+_SOURCE_ROOT = Path(__file__).resolve().parents[1]
+if str(_SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SOURCE_ROOT))
+from tools import workspace_paths
+
+ROOT = workspace_paths.work_root()
+LOCK = workspace_paths.port_dir() / ".run-lock"
 AIR = ROOT.parent / "bifrost"
 AIR_LOCK = AIR / "build" / ".port-run-lock"
 AIR_TOOLS = re.compile(r"(autopilot\.py|air_smoke\.py|two_copy_room\.py|build_as3_game\.py|bot_ab\.py)(.*)")

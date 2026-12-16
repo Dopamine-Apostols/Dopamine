@@ -1408,6 +1408,8 @@ class As3 {
     public static function nativeWindow(stage:Dynamic):Dynamic {
         #if flash
         return untyped stage.nativeWindow;
+        #elseif dopamine_official
+        return NcWindow.get();
         #else
         return {
             width: 0,

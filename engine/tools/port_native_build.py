@@ -28,8 +28,13 @@ import subprocess
 import sys
 import tempfile
 
-ROOT = Path(__file__).resolve().parents[1]
-SRC = ROOT / "port" / "native" / "fre"
+_SOURCE_ROOT = Path(__file__).resolve().parents[1]
+if str(_SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SOURCE_ROOT))
+from tools import workspace_paths
+
+ROOT = workspace_paths.work_root()
+SRC = workspace_paths.port_dir() / "native" / "fre"
 LIME_HL = ROOT / ".tools" / "haxelib" / "lime" / "8,3,2" / "templates" / "bin" / "hl"
 DEFAULT_OUT = ROOT / "build" / "port-hl" / "run"
 

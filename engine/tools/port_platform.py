@@ -34,9 +34,12 @@ import re
 import shutil
 import sys
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-from tools import version_match
+_SOURCE_ROOT = Path(__file__).resolve().parents[1]
+if str(_SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SOURCE_ROOT))
+from tools import version_match, workspace_paths
+
+ROOT = workspace_paths.work_root()
 
 FFDEC = re.compile(r"\b(?:class|method|var|const|package|namespace)_\d+\b")
 MOD_NAME = re.compile(r"block-(\d+)/([^\"/]+)\.class\.asasm|(?<![\w$])_-[A-Za-z0-9$]+")

@@ -84,6 +84,7 @@ class P2PSession {
     static var predictedInputs:IntMap<UInt> = new IntMap();
     static var predictedBotInputs:IntMap<UInt> = new IntMap();
     static var localHashes:IntMap<Int> = new IntMap();
+    static var pendingHashes:IntMap<Int> = new IntMap();
     static var remoteHashes:IntMap<Int> = new IntMap();
 
     static var lastLocalHumanBits:UInt = 0;
@@ -146,6 +147,7 @@ class P2PSession {
         predictedInputs = new IntMap();
         predictedBotInputs = new IntMap();
         localHashes = new IntMap();
+        pendingHashes = new IntMap();
         remoteHashes = new IntMap();
         lastLocalHumanBits = 0;
         lastLocalBotBits = 0;
@@ -176,6 +178,9 @@ class P2PSession {
         readyLocal = false;
         readyRemote = false;
         OnlineTraining.active = false;
+        localHashes = new IntMap();
+        pendingHashes = new IntMap();
+        remoteHashes = new IntMap();
         outCmds = [];
         inCmdQueue = [];
         simCmdLog = [];
@@ -609,9 +614,22 @@ class P2PSession {
                     mix(Std.int(port.runtime.As3.toFloat(e.get_mPhysPosY()) * 10));
                     mix(Std.int(port.runtime.As3.toFloat(e.get_mVelocityX()) * 10));
                     mix(Std.int(port.runtime.As3.toFloat(e.get_mVelocityY()) * 10));
-                    mix(port.runtime.As3.toInt(e.mCurrHP));
-                    mix(port.runtime.As3.toInt(e.mCurrLives));
-                    mix(port.runtime.As3.toInt(e.mStunTimeStamp));
+                    mix(Std.int(OnlineTraining.entityHP(e) * 10));
+                    mix(OnlineTraining.entityStunState(e));
+                    // Mask out peer-local Entity.LOCAL (Host and Guest intentionally own different slots)
+                    mix(port.runtime.As3.toInt(OnlineTraining.flags(e) & ~Entity.LOCAL));
+                    // Entity.mCurrLives in 11.02+ stores (var_1362 ^ aerialJumps) with un-synced local RNG,
+                    // so only include mCurrLives on legacy/test entities that expose unmasked mCurrHP.
+                    if (OnlineTraining.hasField(e, "mCurrHP")) {
+                        mix(port.runtime.As3.toInt(e.mCurrLives));
+                    }
+                    var cs:Dynamic = OnlineTraining.combatState(e);
+                    if (cs != null && cs.mEquippedItem != null) {
+                        mix(1);
+                        mix(port.runtime.As3.toInt(cs.mEquippedItem.mOwnerEntityID));
+                    } else {
+                        mix(0);
+                    }
                 }
             }
             mix(port.runtime.As3.toInt(ItemData.sItemIdCounter));
@@ -630,20 +648,22 @@ class P2PSession {
                     if (e == null) continue;
                     var itemName = "-";
                     try {
-                        if (e.mCombatBroadcast != null && e.mCombatBroadcast.mEquippedItem != null
-                            && e.mCombatBroadcast.mEquippedItem.mItemType != null) {
-                            itemName = port.runtime.As3.coerceString(e.mCombatBroadcast.mEquippedItem.mItemType.mItemName);
+                        var cs:Dynamic = OnlineTraining.combatState(e);
+                        if (cs != null && cs.mEquippedItem != null && cs.mEquippedItem.mItemType != null) {
+                            itemName = port.runtime.As3.coerceString(cs.mEquippedItem.mItemType.mItemName);
                         }
                     } catch (_:Dynamic) {}
                     var heroId = 0;
                     try {
-                        if (e.mHeroDataList != null) {
-                            var hd:Dynamic = port.runtime.As3.index(e.mHeroDataList, 0);
+                        var hdList:Dynamic = OnlineTraining.heroDataList(e);
+                        if (hdList != null) {
+                            var hd:Dynamic = port.runtime.As3.index(hdList, 0);
                             if (hd != null) heroId = port.runtime.As3.toInt(hd.var_12111) & 0xFFFF;
                         }
                     } catch (_:Dynamic) {}
                     parts.push("e" + i + "=(" + Std.int(port.runtime.As3.toFloat(e.get_mPhysPosX()))
                         + "," + Std.int(port.runtime.As3.toFloat(e.get_mPhysPosY()))
+                        + ",dmg=" + Std.int(OnlineTraining.entityHP(e))
                         + ",h=" + heroId + ",it=" + itemName + ")");
                 }
             }
@@ -656,6 +676,9 @@ class P2PSession {
         var dropLocal:Array<Int> = [];
         for (k in localHashes.keys()) if (k > frame) dropLocal.push(k);
         for (k in dropLocal) localHashes.remove(k);
+        var dropPending:Array<Int> = [];
+        for (k in pendingHashes.keys()) if (k > frame) dropPending.push(k);
+        for (k in dropPending) pendingHashes.remove(k);
         var dropRemote:Array<Int> = [];
         for (k in remoteHashes.keys()) if (k > frame) dropRemote.push(k);
         for (k in dropRemote) remoteHashes.remove(k);
@@ -769,26 +792,48 @@ class P2PSession {
             }
         }
 
-        // Deterministic state hash every HASH_INTERVAL frames once confirmed, sampled right inside
-        // the simulation loop (after rollbacks & stepFrame commands) so stalls or multi-frame ticks
-        // can never hash an off-by-one or pre-rollback frame.
-        if (ready && stepFrame == nextHashFrame && remoteConfirmedFrame >= nextHashFrame) {
-            var h = computeStateHash(core);
-            localHashes.set(nextHashFrame, h);
-            sendHash(nextHashFrame, h);
-            checkHash(nextHashFrame);
-            var oldCutoff = nextHashFrame - 300;
-            if (oldCutoff > 0) {
-                var staleL:Array<Int> = [];
-                for (k in localHashes.keys()) if (k < oldCutoff) staleL.push(k);
-                for (k in staleL) localHashes.remove(k);
-                var staleR:Array<Int> = [];
-                for (k in remoteHashes.keys()) if (k < oldCutoff) staleR.push(k);
-                for (k in staleR) remoteHashes.remove(k);
+        // Record deterministic state hashes at every HASH_INTERVAL simulation frame (overwritten on
+        // rollbacks across that boundary), and flush them only once remote inputs through that
+        // frame are confirmed with no rollback pending.
+        if (ready && stepFrame >= nextHashFrame && (stepFrame % HASH_INTERVAL) == 0) {
+            pendingHashes.set(stepFrame, computeStateHash(core));
+            if (!isRollback && remoteConfirmedFrame >= stepFrame && earliestMispredict > stepFrame) {
+                flushPendingHashes(core, stepFrame);
             }
-            nextHashFrame += HASH_INTERVAL;
-        } else if (ready && !isRollback && stepFrame > nextHashFrame) {
-            nextHashFrame = ((Std.int(stepFrame / HASH_INTERVAL) + 1) * HASH_INTERVAL);
+        }
+    }
+
+    static function flushPendingHashes(core:Dynamic, maxConfirmed:Int):Void {
+        if (!ready || port.runtime.As3.toBool(core.mbDoRollback)) return;
+        var readyFrames:Array<Int> = [];
+        for (k in pendingHashes.keys()) {
+            if (k <= maxConfirmed && earliestMispredict > k && k >= nextHashFrame) {
+                readyFrames.push(k);
+            }
+        }
+        if (readyFrames.length == 0) return;
+        readyFrames.sort(function(a:Int, b:Int):Int return a - b);
+        for (k in readyFrames) {
+            var h = pendingHashes.get(k);
+            pendingHashes.remove(k);
+            localHashes.set(k, h);
+            sendHash(k, h);
+            checkHash(k);
+            if (k + HASH_INTERVAL > nextHashFrame) {
+                nextHashFrame = k + HASH_INTERVAL;
+            }
+        }
+        var oldCutoff = readyFrames[readyFrames.length - 1] - 300;
+        if (oldCutoff > 0) {
+            var staleL:Array<Int> = [];
+            for (k in localHashes.keys()) if (k < oldCutoff) staleL.push(k);
+            for (k in staleL) localHashes.remove(k);
+            var staleP:Array<Int> = [];
+            for (k in pendingHashes.keys()) if (k < oldCutoff) staleP.push(k);
+            for (k in staleP) pendingHashes.remove(k);
+            var staleR:Array<Int> = [];
+            for (k in remoteHashes.keys()) if (k < oldCutoff) staleR.push(k);
+            for (k in staleR) remoteHashes.remove(k);
         }
     }
 
@@ -1029,6 +1074,8 @@ class P2PSession {
         if (port.runtime.As3.toBool(core.mbDoRollback)) {
             var snapFrame = (Std.int(port.runtime.As3.toUInt(core.mServerTimeRollback)) >> 4) + 1;
             if (onBeforeRollback != null) onBeforeRollback(core, snapFrame);
+        } else {
+            flushPendingHashes(core, remoteConfirmedFrame);
         }
 
         if (curFrame > lastSimulatedFrame) lastSimulatedFrame = curFrame;

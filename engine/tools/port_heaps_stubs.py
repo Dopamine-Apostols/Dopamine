@@ -25,14 +25,18 @@ import xml.etree.ElementTree as ET
 from collections import Counter
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-OUT = ROOT / "build" / "port-heaps" / "e1"
-ENGINE = Path("C:/Coding/bh-port-engine-openfl")
-GAME = Path("C:/Coding/BRAWLHALLA PROJECTS/bh-raw/bh-game/src")
+_SOURCE_ROOT = Path(__file__).resolve().parents[1]
+if str(_SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SOURCE_ROOT))
+from tools import workspace_paths
+
+ROOT = workspace_paths.work_root()
+PORT = workspace_paths.port_dir()
+OUT = workspace_paths.heaps_build_dir() / "e1"
+ENGINE = workspace_paths.default_openfl_engine()
+GAME = workspace_paths.default_raw_game_src()
 RAW_GAME = GAME
-OWN_SRC = ROOT / "port" / "engine-heaps" / "src"
+OWN_SRC = PORT / "engine-heaps" / "src"
 
 VECTOR = [
     "@:forward(length, push, pop, join, slice, splice, indexOf, lastIndexOf, reverse, sort, copy, insertAt,",
@@ -420,7 +424,7 @@ def enum_strings(path: str) -> list[tuple[str, str]]:
 
 
 def refresh_export() -> int:
-    sources = [path.stat().st_mtime for path in (ROOT / "port" / "runtime").rglob("*.hx")]
+    sources = [path.stat().st_mtime for path in (PORT / "runtime").rglob("*.hx")]
     exported = [path.stat().st_mtime for path in (ENGINE / "runtime").rglob("*.hx")]
     if not sources or (exported and max(sources) <= max(exported)):
         return 0
@@ -431,14 +435,14 @@ def refresh_export() -> int:
 
 
 def runtime_stale() -> str | None:
-    sources = [(path.stat().st_mtime, path) for path in (ROOT / "port" / "runtime").rglob("*.hx")]
+    sources = [(path.stat().st_mtime, path) for path in (PORT / "runtime").rglob("*.hx")]
     staged = [path.stat().st_mtime for path in (OUT / "runtime").rglob("*.hx")] if (OUT / "runtime").exists() else []
     if not sources:
         return None
     newest, path = max(sources)
     if staged and newest <= max(staged):
         return None
-    return path.relative_to(ROOT).as_posix()
+    return "port/" + path.relative_to(PORT).as_posix()
 
 
 def stubs(check: bool, build: Path | None = None, main: str = "port.engine.HeapsMain",
@@ -469,7 +473,7 @@ def build_key(main: str, headless: Path | None, defines: tuple[str, ...]) -> str
     import hashlib
     digest = hashlib.sha1(repr((main, str(headless), tuple(defines), str(GAME))).encode())
     files = [Path(__file__).resolve(), OUT / "types.xml"]
-    for root in (ROOT / "port", GAME, ENGINE / "runtime", LIB_PATCHES):
+    for root in (PORT, GAME, ENGINE / "runtime", LIB_PATCHES):
         if root.exists():
             files += [path for path in root.rglob("*") if path.is_file()]
     for path in sorted(files):
@@ -993,7 +997,7 @@ def patch_heaps(target: Path = HEAPS_PATCHED) -> None:
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(f"// Patched copy of {library}'s {module} (MIT; tools/port_heaps_stubs.py LIBRARY_PATCHES).\n"
                            + text, encoding="utf-8", newline="\n")
-    std = ROOT / "port" / "engine-heaps" / "std"
+    std = PORT / "engine-heaps" / "std"
     for source in std.rglob("*.hx"):
         out = target / source.relative_to(std)
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -1019,7 +1023,7 @@ def test(names: list[str] | None = None) -> int:
     for path in tests:
         out = OUT / f"{path.stem}.hl"
         args = [str(ENGINE / "tools" / "haxe" / "haxe.exe"), "--class-path", str(path.parent), "--class-path",
-                str(OUT / "stubs"), "--class-path", str(ROOT / "port" / "engine-heaps" / "std"),
+                str(OUT / "stubs"), "--class-path", str(PORT / "engine-heaps" / "std"),
                 "--macro", "allowPackage('flash')", "--main", path.stem, "--hl", str(out),
                 "-D", "heaps"]
         source = path.read_text(encoding="utf-8")

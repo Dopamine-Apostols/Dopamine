@@ -1,5 +1,5 @@
 use dopamine_launcher_core::{
-    run_launcher,
+    parse_steam_library_vdf, run_launcher,
     theme::{self, dark_input, pill, setting_row, toggle, STATUS_OK, TEXT_MUTED},
     DopamineConfig, PlatformLauncher,
 };
@@ -56,38 +56,6 @@ fn has_proton_wine() -> bool {
         }
     }
     false
-}
-
-fn parse_steam_library_vdf(content: &str) -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-    for line in content.lines() {
-        let mut quoted: Vec<String> = Vec::new();
-        let mut chars = line.chars().peekable();
-        while let Some(c) = chars.next() {
-            if c == '"' {
-                let mut buf = String::new();
-                while let Some(nc) = chars.next() {
-                    if nc == '\\' {
-                        if let Some(esc) = chars.next() {
-                            buf.push(esc);
-                        }
-                    } else if nc == '"' {
-                        break;
-                    } else {
-                        buf.push(nc);
-                    }
-                }
-                quoted.push(buf);
-            }
-        }
-        if quoted.len() >= 2 && quoted[0].eq_ignore_ascii_case("path") {
-            let p = PathBuf::from(&quoted[1]);
-            if !paths.contains(&p) {
-                paths.push(p);
-            }
-        }
-    }
-    paths
 }
 
 fn binary_in_path(name: &str) -> bool {

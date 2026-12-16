@@ -384,6 +384,38 @@ pub fn find_workspace_root() -> PathBuf {
     )
 }
 
+pub fn parse_steam_library_vdf(content: &str) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for line in content.lines() {
+        let mut quoted: Vec<String> = Vec::new();
+        let mut chars = line.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '"' {
+                let mut buf = String::new();
+                while let Some(nc) = chars.next() {
+                    if nc == '\\' {
+                        if let Some(esc) = chars.next() {
+                            buf.push(esc);
+                        }
+                    } else if nc == '"' {
+                        break;
+                    } else {
+                        buf.push(nc);
+                    }
+                }
+                quoted.push(buf);
+            }
+        }
+        if quoted.len() >= 2 && quoted[0].eq_ignore_ascii_case("path") && !quoted[1].is_empty() {
+            let p = PathBuf::from(&quoted[1]);
+            if !paths.contains(&p) {
+                paths.push(p);
+            }
+        }
+    }
+    paths
+}
+
 pub fn discover_game_dir(platform_candidates: Vec<PathBuf>) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(env_dir) = std::env::var("DOPAMINE_GAME_DIR") {
@@ -1318,5 +1350,39 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn parse_steam_library_vdf_handles_unix_windows_escapes_and_dedups() {
+        let vdf = r#"
+"libraryfolders"
+{
+    "0"
+    {
+        "path"        "/Users/test/Library/Application Support/Steam"
+        "label"       "Primary"
+    }
+    "1"
+    {
+        "PATH"        "D:\\SteamLibrary"
+    }
+    "2"
+    {
+        "path"        "/Users/test/Library/Application Support/Steam"
+    }
+    "3"
+    {
+        "path"        ""
+    }
+}
+"#;
+        let libs = parse_steam_library_vdf(vdf);
+        assert_eq!(
+            libs,
+            vec![
+                PathBuf::from("/Users/test/Library/Application Support/Steam"),
+                PathBuf::from(r"D:\SteamLibrary"),
+            ]
+        );
     }
 }

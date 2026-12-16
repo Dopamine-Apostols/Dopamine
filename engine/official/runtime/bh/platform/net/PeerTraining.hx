@@ -301,61 +301,65 @@ class PeerTraining {
         var remoteEnt = OnlineTraining.findRemoteHuman(c);
         var dummyEnt = OnlineTraining.findDummy(c);
 
-        // Detach all controllers first so stale bindings cannot stick to the wrong entity
+        // Detach controllers owned by remote/dummy while keeping any controller already bound to localEnt
+        var hasLocalCtrl = false;
         try {
             var ctrls:Dynamic = DeviceManager.mControllerInputs;
             if (ctrls != null) {
                 var n = port.runtime.As3.toInt(ctrls.length);
                 for (i in 0...n) {
                     var ctrl:Dynamic = port.runtime.As3.index(ctrls, i);
-                    if (ctrl != null) ctrl.ClearPlayer();
+                    if (ctrl == null) continue;
+                    if (localEnt != null && ctrl.mPlayerEnt == localEnt) {
+                        hasLocalCtrl = true;
+                    } else {
+                        ctrl.ClearPlayer();
+                    }
                 }
             }
         } catch (_:Dynamic) {}
 
         if (remoteEnt != null) {
-            var rflags:UInt = port.runtime.As3.toUInt(remoteEnt.var_7882);
-            remoteEnt.var_7882 = rflags & ~Entity.LOCAL;
+            OnlineTraining.setFlags(remoteEnt, OnlineTraining.flags(remoteEnt) & ~Entity.LOCAL);
+            OnlineTraining.clearController(remoteEnt);
             if (remoteEnt.mPlayerInput != null) {
                 remoteEnt.mPlayerInput.mKeyboardInput = null;
-                remoteEnt.mPlayerInput.var_1230 = null;
+                try remoteEnt.mPlayerInput.mRawKeyboardInput = null catch (_:Dynamic) {}
+                OnlineTraining.clearController(remoteEnt.mPlayerInput);
             }
         }
 
         if (localEnt != null) {
-            var lflags:UInt = port.runtime.As3.toUInt(localEnt.var_7882);
-            localEnt.var_7882 = lflags | Entity.LOCAL;
+            OnlineTraining.setFlags(localEnt, OnlineTraining.flags(localEnt) | Entity.LOCAL);
             c.mClientEnt = localEnt;
             if (localEnt.mPlayerInput != null) {
                 if (c.mKeyboardInput != null) {
                     localEnt.mPlayerInput.mKeyboardInput = c.mKeyboardInput;
                     c.mKeyboardInput.mPlayerInput = localEnt.mPlayerInput;
                 }
-                // Attach the first connected controller so gamepad players can always move
-                try {
-                    var ctrls:Dynamic = DeviceManager.mControllerInputs;
-                    if (ctrls != null && port.runtime.As3.toInt(ctrls.length) > 0) {
-                        var ctrl:Dynamic = port.runtime.As3.index(ctrls, 0);
-                        if (ctrl != null) ctrl.AssignPlayer(localEnt);
-                    }
-                } catch (_:Dynamic) {}
+                if (!hasLocalCtrl) {
+                    // Attach the first connected controller if BeginStateCouch did not bind one
+                    try {
+                        var ctrls:Dynamic = DeviceManager.mControllerInputs;
+                        if (ctrls != null && port.runtime.As3.toInt(ctrls.length) > 0) {
+                            var ctrl:Dynamic = port.runtime.As3.index(ctrls, 0);
+                            if (ctrl != null) ctrl.AssignPlayer(localEnt);
+                        }
+                    } catch (_:Dynamic) {}
+                }
             }
         }
 
         // Host (slot 0) is authoritative for the dummy bot's inputs; Guest receives bot inputs
         // over P2PSession so the dummy can never desync across OSes or rollbacks.
         if (dummyEnt != null) {
-            var dflags:UInt = port.runtime.As3.toUInt(dummyEnt.var_7882);
-            if (slot == 0) {
-                dummyEnt.var_7882 = dflags | Entity.LOCAL;
-            } else {
-                dummyEnt.var_7882 = dflags & ~Entity.LOCAL;
-            }
+            var dflags:UInt = OnlineTraining.flags(dummyEnt);
+            OnlineTraining.setFlags(dummyEnt, slot == 0 ? (dflags | Entity.LOCAL) : (dflags & ~Entity.LOCAL));
         }
         Platform.log("peer training: bound slot=" + slot
-            + " local=" + (localEnt != null ? Std.string(localEnt.mEntFlags) : "null")
-            + " remote=" + (remoteEnt != null ? Std.string(remoteEnt.mEntFlags) : "null")
-            + " dummy=" + (dummyEnt != null ? Std.string(dummyEnt.mEntFlags) : "null"));
+            + " local=" + (localEnt != null ? Std.string(OnlineTraining.flags(localEnt)) : "null")
+            + " remote=" + (remoteEnt != null ? Std.string(OnlineTraining.flags(remoteEnt)) : "null")
+            + " dummy=" + (dummyEnt != null ? Std.string(OnlineTraining.flags(dummyEnt)) : "null"));
     }
 
     static function resetTrainingDefaults(c:Dynamic):Void {

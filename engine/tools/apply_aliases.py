@@ -30,9 +30,12 @@ import re
 import shutil
 import sys
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-from tools import abc_roundtrip, name_map, rename_back, symbol_evidence
+_SOURCE_ROOT = Path(__file__).resolve().parents[1]
+if str(_SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SOURCE_ROOT))
+from tools import abc_roundtrip, name_map, rename_back, symbol_evidence, workspace_paths
+
+ROOT = workspace_paths.work_root()
 
 IDENT = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
 
@@ -88,7 +91,7 @@ def alias_swf(swf: Path, out: Path, mapping: dict[str, str]) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--version", default="10.11")
+    p.add_argument("--version", default=workspace_paths.default_version())
     p.add_argument("--export", type=Path, default=ROOT / "build" / "as3" / "export" / "scripts")
     p.add_argument("--out-tree", type=Path, default=ROOT / "build" / "as3" / "export-aliased" / "scripts")
     p.add_argument("--renamed-swf", type=Path, default=ROOT / "build" / "as3" / "renamed.swf")

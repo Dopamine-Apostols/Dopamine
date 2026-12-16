@@ -30,8 +30,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+_SOURCE_ROOT = Path(__file__).resolve().parents[1]
+if str(_SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SOURCE_ROOT))
 sys.path.append(str(Path(__file__).resolve().parent))
+from tools import workspace_paths
+
+ROOT = workspace_paths.work_root()
 
 import apply_aliases
 import as3_fixups

@@ -23,163 +23,8 @@ BIFROST = (LAYER / "bifrost-gen", LAYER / "bifrost-stubs")
 RENDERERS = ("dx11", "dx12")
 LOGGED_TAGS = ("ChecksumManager",)
 
-ENGINE_PATCHES = [
-    ("port/engine/HeapsMain.hx",
-     "\t\tport.runtime.DopaminePerf.init(port.runtime.services.Launch.storageDirectory());\n",
-     "\t\tport.runtime.DopaminePerf.init(port.runtime.services.Launch.storageDirectory());\n"
-     "\t\tport.runtime.ModManager.init(port.runtime.services.Launch.applicationDirectory(), port.runtime.services.Launch.storageDirectory(), log);\n"),
-    ("port/runtime/services/Files.hx",
-     "    public static function exists(path:String):Bool {\n        #if sys\n        return path != \"\" && sys.FileSystem.exists(path);\n",
-     "    public static function exists(path:String):Bool {\n        #if sys\n        if (path == \"\") return false;\n        if (port.runtime.ModManager.existsOverride(path)) return true;\n        return sys.FileSystem.exists(path);\n"),
-    ("port/runtime/services/Files.hx",
-     "    public static function isDirectory(path:String):Bool {\n        #if sys\n        return exists(path) && sys.FileSystem.isDirectory(path);\n",
-     "    public static function isDirectory(path:String):Bool {\n        #if sys\n        if (port.runtime.ModManager.existsOverride(path)) return false;\n        return exists(path) && sys.FileSystem.isDirectory(path);\n"),
-    ("port/runtime/services/Files.hx",
-     "    public static function size(path:String):Float {\n        #if sys\n        return exists(path) && !isDirectory(path) ? sys.FileSystem.stat(path).size : 0;\n",
-     "    public static function size(path:String):Float {\n        #if sys\n        var modSize = port.runtime.ModManager.sizeOverride(path);\n        if (modSize >= 0) return modSize;\n        return exists(path) && !isDirectory(path) ? sys.FileSystem.stat(path).size : 0;\n"),
-    ("port/runtime/services/Files.hx",
-     "    public static function readBytes(path:String):Bytes {\n        #if sys\n        if (!exists(path) || isDirectory(path)) throw new ServiceError(3003, \"File does not exist: \" + path);\n        return sys.io.File.getBytes(path);\n",
-     "    public static function readBytes(path:String):Bytes {\n        #if sys\n        var modBytes = port.runtime.ModManager.readBytesOverride(path);\n        if (modBytes != null) return modBytes;\n        if (!exists(path) || isDirectory(path)) throw new ServiceError(3003, \"File does not exist: \" + path);\n        return sys.io.File.getBytes(path);\n"),
-    ("flash/filesystem/FileStream.hx",
-     "    var buffer:Null<FileBuffer> = null;\n",
-     "    var buffer:Null<FileBuffer> = null;\n    var openedPath:Null<String> = null;\n"),
-    ("flash/filesystem/FileStream.hx",
-     "        var opened = new FileBuffer(file.nativePath, fileMode);\n        opened.bigEndian = !littleEndian;\n        buffer = opened;\n",
-     "        var opened = new FileBuffer(file.nativePath, fileMode);\n        opened.bigEndian = !littleEndian;\n        buffer = opened;\n        openedPath = fileMode == FileMode.READ ? file.nativePath : null;\n"),
-    ("flash/filesystem/FileStream.hx",
-     "    public function readBytes(bytes:ByteArray, offset:UInt = 0, length:UInt = 0):Void {\n        ByteArrayBridge.readInto(stream(), bytes, offset, length);\n    }\n",
-     "    public function readBytes(bytes:ByteArray, offset:UInt = 0, length:UInt = 0):Void {\n        ByteArrayBridge.readInto(stream(), bytes, offset, length);\n        if (openedPath != null) port.runtime.ModManager.noteRead(openedPath, bytes);\n    }\n"),
-    ("flash/display/Loader.hx",
-     "\t\tif (isSwf(buffer)) {\n"
-     "\t\t\tinfo.contentType = \"application/x-shockwave-flash\";\n"
-     "\t\t\tvar domain = context != null && context.applicationDomain != null ? context.applicationDomain\n"
-     "\t\t\t\t: new flash.system.ApplicationDomain(flash.system.ApplicationDomain.currentDomain);\n"
-     "\t\t\tinfo.applicationDomain = domain;\n"
-     "\t\t\tvar source:haxe.io.Bytes = buffer;\n"
-     "\t\t\tvar job = port.runtime.swf.SwfInflate.start(source, buffer.length);\n"
-     "\t\t\tif (job != null) {\n"
-     "\t\t\t\tinfo.bytesLoaded = buffer.length;\n"
-     "\t\t\t\tinfo.bytesTotal = buffer.length;\n"
-     "\t\t\t\tcomplete(job.wait, function() {\n"
-     "\t\t\t\t\treturn swfLoaded(new port.runtime.swf.SwfLibrary(job.source, job.length, null, job.body), domain, job.length);\n"
-     "\t\t\t\t});\n"
-     "\t\t\t\treturn;\n"
-     "\t\t\t}\n"
-     "\t\t\tloaded = swfLoaded(new port.runtime.swf.SwfLibrary(buffer, buffer.length), domain, buffer.length);\n",
-     "\t\tif (isSwf(buffer)) {\n"
-     "\t\t\tvar swfSourcePath = port.runtime.ModManager.takeLoadedPath(buffer);\n"
-     "\t\t\tinfo.contentType = \"application/x-shockwave-flash\";\n"
-     "\t\t\tvar domain = context != null && context.applicationDomain != null ? context.applicationDomain\n"
-     "\t\t\t\t: new flash.system.ApplicationDomain(flash.system.ApplicationDomain.currentDomain);\n"
-     "\t\t\tinfo.applicationDomain = domain;\n"
-     "\t\t\tvar source:haxe.io.Bytes = buffer;\n"
-     "\t\t\tvar job = port.runtime.swf.SwfInflate.start(source, buffer.length);\n"
-     "\t\t\tif (job != null) {\n"
-     "\t\t\t\tinfo.bytesLoaded = buffer.length;\n"
-     "\t\t\t\tinfo.bytesTotal = buffer.length;\n"
-     "\t\t\t\tcomplete(job.wait, function() {\n"
-     "\t\t\t\t\treturn swfLoaded(new port.runtime.swf.SwfLibrary(job.source, job.length, null, job.body), domain, job.length, swfSourcePath);\n"
-     "\t\t\t\t});\n"
-     "\t\t\t\treturn;\n"
-     "\t\t\t}\n"
-     "\t\t\tloaded = swfLoaded(new port.runtime.swf.SwfLibrary(buffer, buffer.length), domain, buffer.length, swfSourcePath);\n"),
-    ("flash/display/Loader.hx",
-     "\tfunction swfLoaded(library:port.runtime.swf.SwfLibrary, domain:flash.system.ApplicationDomain, length:Int):flash.display.DisplayObject {\n"
-     "\t\tport.runtime.swf.SwfSymbols.register(domain, library);\n",
-     "\tfunction swfLoaded(library:port.runtime.swf.SwfLibrary, domain:flash.system.ApplicationDomain, length:Int, ?sourcePath:String):flash.display.DisplayObject {\n"
-     "\t\tport.runtime.swf.SwfSymbols.register(domain, library);\n"
-     "\t\tport.runtime.ModManager.applySwfOverlays(sourcePath, domain, library);\n"),
-    ("flash/media/Sound.hx",
-     "\t\t\tvar bytes = sys.io.File.getBytes(pathOf(url));\n",
-     "\t\t\tvar p = pathOf(url);\n\t\t\tvar modBytes = port.runtime.ModManager.readBytesOverride(p);\n\t\t\tvar bytes = modBytes != null ? modBytes : sys.io.File.getBytes(p);\n"),
-    ("port/engine/HeapsMain.hx",
-     "\t\t\tGameApp.forceOffline = true;\n",
-     "\t\t\tif (Sys.getEnv(\"BH_PORT_OFFLINE\") == \"1\") GameApp.forceOffline = true;\n"
-     "\t\t\tport.runtime.services.NativeAne.log = log;\n\t\t\tport.runtime.NcLog.log = log;\n"
-     "\t\t\tport.runtime.RootSwf.attach(log);\n"),
-    ("port/engine/HeapsMain.hx", "\t\t\tDnaTelemetry.dnaDisabled = true;\n", ""),
-    ("port/engine/HeapsMain.hx",
-     "\t\t\tBootDocument.staticInit();\n",
-     "\t\t\tport.runtime.NcLog.log = log;\n\t\t\tport.runtime.NcSaves.start();\n\t\t\tBootDocument.staticInit();\n"),
-    ("port/engine/HeapsMain.hx",
-     "\t\ttry new HeapsMain() catch (e:Dynamic) {\n",
-     "\t\t#if dopamine_metal\n"
-     "\t\thxd.Window.USE_METAL = port.engine.Display.wantsMetal(settingsPath());\n"
-     "\t\t#end\n"
-     "\t\ttry new HeapsMain() catch (e:Dynamic) {\n"),
-    ("port/engine/Display.hx",
-     "\tpublic static var renderer(default, null):String = runningRenderer();\n",
-     "\tpublic static var renderer(get, never):String;\n\tstatic function get_renderer():String return runningRenderer();\n"),
-    ("port/engine/Display.hx",
-     "\t\t#elseif hlsdl\n\t\treturn \"opengl\";\n",
-     "\t\t#elseif hlsdl\n"
-     "\t\t#if dopamine_metal\n\t\tif (hxd.Window.USE_METAL) return \"metal\";\n\t\t#end\n"
-     "\t\treturn \"opengl\";\n"),
-    ("port/engine/Display.hx",
-     "\tpublic static var settings(default, null):EngineSettings = new EngineSettings();\n",
-     "\tpublic static function wantsMetal(settingsPath:Null<String>):Bool {\n"
-     "\t\t#if dopamine_metal\n"
-     "\t\tvar envR = Sys.getEnv(\"DOPAMINE_RENDERER\");\n"
-     "\t\tif (envR != null && envR != \"\") {\n"
-     "\t\t\tvar r = StringTools.trim(envR).toLowerCase();\n"
-     "\t\t\tif (r == \"metal\") return true;\n"
-     "\t\t\tif (r == \"opengl\" || r == \"gl\") return false;\n"
-     "\t\t}\n"
-     "\t\tif (settingsPath != null) {\n"
-     "\t\t\tvar cfg = EngineSettings.load(settingsPath);\n"
-     "\t\t\tif (cfg.renderer == \"opengl\") return false;\n"
-     "\t\t\tif (cfg.renderer == \"metal\") return true;\n"
-     "\t\t}\n"
-     "\t\treturn port.runtime.DopaminePerf.archTag() == 1;\n"
-     "\t\t#else\n"
-     "\t\treturn false;\n"
-     "\t\t#end\n"
-     "\t}\n\n"
-     "\tpublic static var settings(default, null):EngineSettings = new EngineSettings();\n"),
-    ("port/engine/EngineSettings.hx",
-     "\tpublic static final RENDERERS = [\"opengl\", \"dx11\", \"dx12\", \"vulkan\"];\n",
-     "\tpublic static final RENDERERS = [\"metal\", \"opengl\", \"dx11\", \"dx12\", \"vulkan\"];\n"),
-    ("port/engine/EngineSettings.hx",
-     "\tpublic var renderer:String = #if hlsdl \"opengl\" #else \"dx11\" #end;\n",
-     "\tpublic var renderer:String = #if (hlsdl && dopamine_metal) \"metal\" #elseif hlsdl \"opengl\" #else \"dx11\" #end;\n"),
-    ("port/engine/HeapsMain.hx",
-     "\t\trenderTick(e);\n",
-     "\t\trenderTick(e);\n\t\tport.runtime.NcOverlay.frame(e);\n"),
-    ("port/engine/HeapsMain.hx",
-     "\t\trunGameFrame();\n\t\te.popTarget();\n",
-     "\t\trunGameFrame();\n\t\tif (shot != null) port.runtime.NcOverlay.draw(e, true);\n\t\te.popTarget();\n"),
-    ("port/runtime/As3.hx",
-     "        return {\n            width: 0,\n            height: 0,\n"
-     "            addEventListener: function(type:Dynamic, listener:Dynamic):Void {},\n"
-     "            maximize: function():Void {},\n            restore: function():Void {},\n"
-     "            notifyUser: function(type:Dynamic):Void {}\n        };\n",
-     "        return NcWindow.get();\n"),
-    ("port/engine/WindowInput.hx",
-     "\t\tflash.desktop.NativeApplication.nativeApplication.activeWindow = on ? window : null;\n",
-     "\t\tflash.desktop.NativeApplication.nativeApplication.activeWindow = on ? window : null;\n"
-     "\t\tport.runtime.NcWindow.focus(on);\n"),
-    ("flash/desktop/NativeApplication.hx", "        Sys.exit(errorCode);\n",
-     "        port.runtime.NcPresence.shutdown();\n        flash.net.SharedObject.flushAll();\n        port.runtime.services.NativeAne.disposeAll();\n        Sys.exit(errorCode);\n"),
-    ("flash/net/SharedObject.hx", "    public function clear():Void {\n",
-     "    public static function flushAll():Void {\n"
-     "        for (shared in opened) try shared.flush() catch (e:Dynamic) port.runtime.NcLog.say(\"saves: \" + e);\n"
-     "    }\n\n    public function clear():Void {\n"),
-    ("flash/desktop/Clipboard.hx",
-     "\t\tif (system && isText(format)) return hxd.System.setClipboardText(data == null ? \"\" : Std.string(data));\n",
-     "\t\tif (system && Std.isOfType(data, flash.display.BitmapData)) return port.runtime.NcWindow.clipboardBitmap(data);\n"
-     "\t\tif (system && isText(format)) return hxd.System.setClipboardText(data == null ? \"\" : Std.string(data));\n"),
-    ("flash/desktop/ClipboardFormats.hx", "ClipboardFormats return cast -1;\n", "ClipboardFormats return cast \"air:bitmap\";\n"),
-    ("flash/net/Socket.hx", "        return Std.int(input().readUnsignedInt());\n", "        return input().readInt();\n"),
-    ("openfl/net/URLLoader.hx", "\tpublic function run():HttpResult {\n\t\tvar result = new HttpResult(url);\n",
-     "\tvar redirect:Null<String> = null;\n\n\tpublic function run():HttpResult {\n\t\tvar result = attempt();\n"
-     "\t\tfor (_ in 0...5) {\n\t\t\tif (result.status < 300 || result.status >= 400 || redirect == null) break;\n"
-     "\t\t\turl = port.runtime.NcWindow.redirected(url, redirect);\n\t\t\tredirect = null;\n\t\t\tresult = attempt();\n\t\t}\n"
-     "\t\treturn result;\n\t}\n\n\tfunction attempt():HttpResult {\n\t\tvar result = new HttpResult(url);\n"),
-    ("openfl/net/URLLoader.hx", "\t\t\t\tif (!failed) result.body = output.getBytes();\n\t\t\t}\n",
-     "\t\t\t\tif (!failed) result.body = output.getBytes();\n\t\t\t}\n"
-     "\t\t\tif (http.responseHeaders != null)\n\t\t\t\tfor (name in http.responseHeaders.keys())\n"
-     "\t\t\t\t\tif (name.toLowerCase() == \"location\") redirect = http.responseHeaders.get(name);\n"),
-]
+# Owned engine hooks live directly in engine/port/ behind -D dopamine_official (no substring patches needed).
+ENGINE_PATCHES: list[tuple[str, str, str]] = []
 
 PREVIEW_START = "      public function UpdatePlayerPreviews():Void\n      {\n"
 CLEAR_START = "      override public function OnClearScreen():Void\n      {\n"
@@ -249,6 +94,12 @@ GAME_PATCHES = [
     ("ScreenTrainingMenu.hx",
      "                  if(!(!port.runtime.As3.toBool(_loc15_) && _loc7_))\n",
      "                  if(!(!port.runtime.As3.toBool(_loc15_) && _loc7_ && (!bh.platform.OnlineTraining.active || bh.platform.OnlineTraining.isBot(_loc14_))))\n"),
+    ("ScreenTrainingMenu.hx",
+     "      public function BeginTrainingMode():Void\n      {\n",
+     "      public function BeginTrainingMode():Void\n      {\n         bh.platform.Hooks.trainingStarting.fire1(this);\n"),
+    ("ScreenTrainingMenu.hx",
+     "         if((_loc4_))\n         {\n            method_602(param1);\n         }\n         return _loc4_;\n",
+     "         if((_loc4_))\n         {\n            method_602(param1);\n            bh.platform.Hooks.trainingRowChanged.fire2(this,param1);\n         }\n         return _loc4_;\n"),
     # Ranked 1v1 & 2v2 and unranked/private 1v1 loading screens: stat panels alongside/above the legend cards (cards untouched)
     ("ScreenMatchPreviewRanked1v1.hx", PREVIEW_START,
      PREVIEW_START + "         bh.platform.Hooks.rankedPreviewShown.fire1(this);\n"),
@@ -390,6 +241,9 @@ GAME_PATCHES = [
      "      }\n"),
     # Game Review: live match recording, rollback sync, replay sidecar save, and scoreboard/replays buttons
     ("GameCore.hx",
+     "      public function InitReplayWrite(param1:UInt, param2:UInt, param3:Bool):Void\n      {\n",
+     "      public function InitReplayWrite(param1:UInt, param2:UInt, param3:Bool):Void\n      {\n         bh.platform.GameReview.onNewMatch();\n"),
+    ("GameCore.hx",
      "            mCombatManager.ClearHitQueue();\n",
      "            mCombatManager.ClearHitQueue();\n"
      "            bh.platform.GameReviewRecorder.onRollback(this,_loc7_);\n"),
@@ -398,8 +252,8 @@ GAME_PATCHES = [
      "            _loc17_ = port.runtime.As3.toUInt(port.runtime.As3.numeric('+', _loc17_, 16));\n"
      "            bh.platform.GameReviewRecorder.onSimTick(this,_loc17_);\n"),
     ("Entity.hx",
-     "         mDodgeDelay = port.runtime.As3.toUInt(param2);\n",
-     "         mDodgeDelay = port.runtime.As3.toUInt(param2);\n"
+     "         mDodgeDuration = port.runtime.As3.toUInt(param2);\n",
+     "         mDodgeDuration = port.runtime.As3.toUInt(param2);\n"
      "         bh.platform.GameReviewRecorder.onDodge(this,param1,param2);\n"),
     ("Entity.hx",
      "            mbCosmetic_WasHitThisFrame = true;\n",
@@ -474,7 +328,7 @@ GAME_PATCHES = [
     ("SubScreenReplays.hx",
      "            PreviewFile(_loc4_.mFile.name,_loc8_);\n",
      "            PreviewFile(_loc4_.mFile.name,_loc8_);\n"
-     "            bh.platform.GameReview.onReplayPreviewed(_loc4_.mFile.name);\n"),
+     "            bh.platform.GameReview.onReplayPreviewed(_loc4_.mFile.name, _loc4_.mFile.nativePath);\n"),
     ("SubScreenReplays.hx",
      "         RenderFolderPreview();\n",
      "         RenderFolderPreview();\n"
@@ -580,6 +434,7 @@ def official_hxml(template: str, game_src: Path, overlay: Path, renderer: str, o
         elif line.startswith("#"):
             line = f"# the official game on the Heaps engine, {renderer} (new-client's nc_layer.py)"
         result.append(line)
+    result.append("-D dopamine_official")
     result.append(f"--class-path {overlay.as_posix()}")
     return "\n".join(result) + "\n"
 

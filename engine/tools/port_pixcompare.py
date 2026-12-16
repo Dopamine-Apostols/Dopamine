@@ -23,8 +23,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-AIR_SMOKE = Path(os.environ.get("USERPROFILE", "")) / "Documents" / "Bifrost" / "bh-port-smoke"
+_SOURCE_ROOT = Path(__file__).resolve().parents[1]
+if str(_SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SOURCE_ROOT))
+from tools import workspace_paths
+
+ROOT = workspace_paths.work_root()
+AIR_SMOKE = Path(os.environ.get("USERPROFILE", "")) / "Documents" / "Bifrost" / workspace_paths.smoke_dir_name()
 
 
 def load(path: Path) -> dict[str, tuple[int, int, bytes]]:
@@ -168,15 +173,16 @@ def run_native(hl: str, out: Path, modes: list[str], per_library: int, total: in
         env["BH_PORT_CAIRO_AA"] = mode
         commands = ["waitmenu", "wait 120"] + ([f"pixnames {per_library} {total}"] if index == 0 else [])
         commands += [f"pixdump {mode} {scale:g}", "quit"]
-        subprocess.run([sys.executable, str(ROOT / "tools" / "port_hl_run.py"), "--hl", hl, "--seconds", "400",
+        subprocess.run([sys.executable, str(workspace_paths.tools_dir() / "port_hl_run.py"), "--hl", hl, "--seconds", "400",
                         "--smoke-dir", str(smoke), "--commands", *commands], cwd=ROOT, env=env, check=False)
         shutil.copy(smoke / f"pix-{mode}.txt", out / f"pix-{mode}.txt")
     shutil.copy(smoke / "pixnames.txt", out / "pixnames.txt")
 
 
 RENDER_NAME = "ADA_Default_ClassicColors.png"
-NATIVE_RENDERS = ROOT / "build" / "port-hl" / "storage" / "BhPort" / "User" / "BrawlhallaRenders"
-AIR_RENDERS = (Path(os.environ.get("APPDATA", "")) / "BrawlhallaAir" / "Local Store" / "BhPort" / "User"
+_STORAGE_FOLDER = workspace_paths.storage_folder_name()
+NATIVE_RENDERS = ROOT / "build" / "port-hl" / "storage" / _STORAGE_FOLDER / "User" / "BrawlhallaRenders"
+AIR_RENDERS = (Path(os.environ.get("APPDATA", "")) / "BrawlhallaAir" / "Local Store" / _STORAGE_FOLDER / "User"
                / "BrawlhallaRenders")
 RENDER_COMMANDS = ["waitmenu", "display hub", "wait 30", "display imagetool", "wait 60", "display imagerender",
                    "wait 150", "stats", "quit"]
@@ -190,7 +196,7 @@ def render(out: Path, native: str | None, flash: str | None, smoke: Path | None 
             continue
         (folder / RENDER_NAME).unlink(missing_ok=True)
         if build is native:
-            tool = [str(ROOT / "tools" / "port_hl_run.py"), "--hl", build, "--seconds", "200"]
+            tool = [str(workspace_paths.tools_dir() / "port_hl_run.py"), "--hl", build, "--seconds", "200"]
             if smoke is not None:
                 tool += ["--smoke-dir", str(smoke)]
         else:

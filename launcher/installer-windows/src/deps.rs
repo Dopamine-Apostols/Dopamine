@@ -1,9 +1,12 @@
+use dopamine_launcher_core::bundle;
+use dopamine_launcher_core::installer::{emit_log, emit_step, CommonInstallOptions, InstallEvent};
+use dopamine_launcher_core::{
+    find_python, hide_console_window, parse_steam_library_vdf, run_streamed,
+};
 use std::fs;
-use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::mpsc::Sender;
-use std::thread;
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -26,9 +29,7 @@ pub const REQUIRED_STATIC_LIBS: &[&str] = &[
 
 #[derive(Debug, Clone)]
 pub struct InstallOptions {
-    pub install_dir: PathBuf,
-    pub install_deps: bool,
-    pub bootstrap_toolchain: bool,
+    pub common: CommonInstallOptions,
     pub create_start_menu: bool,
     pub create_desktop_shortcut: bool,
     pub register_uninstaller: bool,
@@ -37,9 +38,7 @@ pub struct InstallOptions {
 impl Default for InstallOptions {
     fn default() -> Self {
         Self {
-            install_dir: default_install_dir(),
-            install_deps: true,
-            bootstrap_toolchain: true,
+            common: CommonInstallOptions::with_default_dir(default_install_dir()),
             create_start_menu: true,
             create_desktop_shortcut: true,
             register_uninstaller: true,
@@ -55,18 +54,6 @@ pub struct PrereqStatus {
     pub clang_exe: Option<PathBuf>,
     pub static_libs_ok: bool,
     pub steam_game_dir: Option<PathBuf>,
-}
-
-#[derive(Debug, Clone)]
-pub enum InstallEvent {
-    Step { current: u32, total: u32, label: String },
-    Log(String),
-    Done {
-        ok: bool,
-        summary: String,
-        install_dir: PathBuf,
-        python_exe: Option<PathBuf>,
-    },
 }
 
 pub fn default_install_dir() -> PathBuf {
@@ -86,182 +73,6 @@ pub fn default_install_dir() -> PathBuf {
     PathBuf::from("DopamineBH")
 }
 
-#[cfg(windows)]
-fn hide_console(cmd: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    cmd.creation_flags(CREATE_NO_WINDOW);
-}
-
-#[cfg(not(windows))]
-fn hide_console(_cmd: &mut Command) {}
-
-fn read_lossy_lines<R: Read, F: FnMut(String)>(reader: R, mut on_line: F) {
-    let mut br = BufReader::new(reader);
-    let mut buf = Vec::new();
-    loop {
-        buf.clear();
-        match br.read_until(b'\n', &mut buf) {
-            Ok(0) => break,
-            Ok(_) => {
-                while matches!(buf.last(), Some(b'\n' | b'\r')) {
-                    buf.pop();
-                }
-                on_line(String::from_utf8_lossy(&buf).into_owned());
-            }
-            Err(_) => break,
-        }
-    }
-}
-
-fn run_streamed<F>(cmd: &mut Command, mut log: F) -> Result<i32, String>
-where
-    F: FnMut(String) + Send + 'static,
-{
-    hide_console(cmd);
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("failed to launch process: {e}"))?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-
-    let (ltx, lrx) = std::sync::mpsc::channel::<String>();
-    let t_out = stdout.map(|so| {
-        let tx = ltx.clone();
-        thread::spawn(move || {
-            read_lossy_lines(so, |line| {
-                let _ = tx.send(line);
-            });
-        })
-    });
-    let t_err = stderr.map(|se| {
-        let tx = ltx.clone();
-        thread::spawn(move || {
-            read_lossy_lines(se, |line| {
-                let _ = tx.send(line);
-            });
-        })
-    });
-    drop(ltx);
-
-    for line in lrx {
-        log(line);
-    }
-    if let Some(t) = t_out {
-        let _ = t.join();
-    }
-    if let Some(t) = t_err {
-        let _ = t.join();
-    }
-
-    let status = child.wait().map_err(|e| format!("wait failed: {e}"))?;
-    Ok(status.code().unwrap_or(-1))
-}
-
-/// Checks whether a Python executable is real and >= 3.11.
-fn probe_python_version(exe: &Path) -> Option<String> {
-    if !exe.is_file() {
-        return None;
-    }
-    let lower = exe.to_string_lossy().to_ascii_lowercase();
-    if lower.contains("windowsapps") {
-        return None;
-    }
-    let mut cmd = Command::new(exe);
-    hide_console(&mut cmd);
-    let out = cmd
-        .args([
-            "-c",
-            "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}')",
-        ])
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let ver = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let mut parts = ver.split('.');
-    let maj: u32 = parts.next()?.parse().ok()?;
-    let min: u32 = parts.next()?.parse().ok()?;
-    if maj > 3 || (maj == 3 && min >= 11) {
-        Some(ver)
-    } else {
-        None
-    }
-}
-
-pub fn find_python() -> Option<(PathBuf, String)> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(explicit) = std::env::var("DOPAMINE_PYTHON") {
-        candidates.push(PathBuf::from(explicit.trim()));
-    }
-    if let Ok(path_var) = std::env::var("PATH") {
-        let sep = if cfg!(windows) { ';' } else { ':' };
-        for dir in path_var.split(sep) {
-            if dir.is_empty() || dir.to_ascii_lowercase().contains("windowsapps") {
-                continue;
-            }
-            candidates.push(PathBuf::from(dir).join(if cfg!(windows) {
-                "python.exe"
-            } else {
-                "python3"
-            }));
-        }
-    }
-    if cfg!(windows) {
-        let mut roots = Vec::new();
-        if let Ok(local) = std::env::var("LOCALAPPDATA") {
-            roots.push(PathBuf::from(local).join("Programs").join("Python"));
-        }
-        if let Ok(pf) = std::env::var("ProgramFiles") {
-            roots.push(PathBuf::from(pf));
-        }
-        roots.push(PathBuf::from(r"C:\"));
-        let mut found_dirs: Vec<PathBuf> = Vec::new();
-        for root in roots {
-            if let Ok(rd) = fs::read_dir(&root) {
-                for entry in rd.flatten() {
-                    let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-                    if name.starts_with("python3") {
-                        found_dirs.push(entry.path().join("python.exe"));
-                    }
-                }
-            }
-        }
-        found_dirs.sort();
-        found_dirs.reverse();
-        candidates.extend(found_dirs);
-    }
-
-    for cand in candidates {
-        if let Some(ver) = probe_python_version(&cand) {
-            return Some((cand, ver));
-        }
-    }
-    None
-}
-
-pub fn parse_steam_library_vdf(vdf_text: &str) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    for line in vdf_text.lines() {
-        let trimmed = line.trim();
-        let lower = trimmed.to_ascii_lowercase();
-        if lower.starts_with("\"path\"") {
-            let rest = &trimmed[6..].trim();
-            if rest.starts_with('"') && rest.ends_with('"') && rest.len() >= 2 {
-                let raw = &rest[1..rest.len() - 1];
-                out.push(PathBuf::from(raw.replace("\\\\", "\\")));
-            }
-        }
-    }
-    out
-}
-
 pub fn find_steam_brawlhalla() -> Option<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Ok(explicit) = std::env::var("DOPAMINE_GAME_DIR") {
@@ -273,7 +84,7 @@ pub fn find_steam_brawlhalla() -> Option<PathBuf> {
     if cfg!(windows) {
         // Query HKCU\Software\Valve\Steam\SteamPath via reg.exe (zero external crate deps).
         let mut cmd = Command::new("reg");
-        hide_console(&mut cmd);
+        hide_console_window(&mut cmd);
         if let Ok(out) = cmd
             .args(["query", r"HKCU\Software\Valve\Steam", "/v", "SteamPath"])
             .output()
@@ -425,18 +236,6 @@ Write-Host 'DopamineBH Studio uninstalled.'
     )
 }
 
-fn emit_log(tx: &Sender<InstallEvent>, msg: impl Into<String>) {
-    let _ = tx.send(InstallEvent::Log(msg.into()));
-}
-
-fn emit_step(tx: &Sender<InstallEvent>, current: u32, total: u32, label: impl Into<String>) {
-    let _ = tx.send(InstallEvent::Step {
-        current,
-        total,
-        label: label.into(),
-    });
-}
-
 fn ensure_python(tx: &Sender<InstallEvent>) -> Result<PathBuf, String> {
     if let Some((exe, ver)) = find_python() {
         emit_log(tx, format!("Python {ver} already installed: {}", exe.display()));
@@ -455,8 +254,7 @@ fn ensure_python(tx: &Sender<InstallEvent>) -> Result<PathBuf, String> {
         "--accept-package-agreements",
         "--accept-source-agreements",
     ]);
-    let tx_c = tx.clone();
-    let _ = run_streamed(&mut wg, move |l| emit_log(&tx_c, format!("  [winget] {l}")));
+    let _ = run_streamed(&mut wg, |l, _| emit_log(tx, format!("  [winget] {l}")));
 
     if let Some((exe, ver)) = find_python() {
         emit_log(tx, format!("Installed Python {ver}: {}", exe.display()));
@@ -477,8 +275,7 @@ exit $p.ExitCode
 "#;
     let mut ps = Command::new("powershell");
     ps.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd]);
-    let tx_c = tx.clone();
-    let rc = run_streamed(&mut ps, move |l| emit_log(&tx_c, format!("  [python] {l}")))?;
+    let rc = run_streamed(&mut ps, |l, _| emit_log(tx, format!("  [python] {l}")))?;
     if rc != 0 {
         return Err(format!("Python 3.12 installer exited with code {rc}"));
     }
@@ -516,8 +313,7 @@ fn ensure_msys2_clang64(tx: &Sender<InstallEvent>) -> Result<(), String> {
             "--accept-package-agreements",
             "--accept-source-agreements",
         ]);
-        let tx_c = tx.clone();
-        let _ = run_streamed(&mut wg, move |l| emit_log(&tx_c, format!("  [winget] {l}")));
+        let _ = run_streamed(&mut wg, |l, _| emit_log(tx, format!("  [winget] {l}")));
     }
 
     if !bash.is_file() {
@@ -540,8 +336,7 @@ exit $p.ExitCode
 "#;
         let mut ps = Command::new("powershell");
         ps.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd]);
-        let tx_c = tx.clone();
-        let rc = run_streamed(&mut ps, move |l| emit_log(&tx_c, format!("  [msys2] {l}")))?;
+        let rc = run_streamed(&mut ps, |l, _| emit_log(tx, format!("  [msys2] {l}")))?;
         if rc != 0 || !bash.is_file() {
             return Err(format!("Failed to install MSYS2 into C:\\msys64 (exit {rc})"));
         }
@@ -554,8 +349,7 @@ exit $p.ExitCode
     cmd.env("MSYSTEM", "CLANG64")
         .env("CHERE_INVOKING", "1")
         .args(["-lc", &pacman_cmd]);
-    let tx_c = tx.clone();
-    let rc = run_streamed(&mut cmd, move |l| emit_log(&tx_c, format!("  [pacman] {l}")))?;
+    let rc = run_streamed(&mut cmd, |l, _| emit_log(tx, format!("  [pacman] {l}")))?;
     if rc != 0 {
         return Err(format!("MSYS2 pacman failed with exit code {rc}"));
     }
@@ -587,7 +381,7 @@ fn persist_user_path(python_exe: Option<&Path>, tx: &Sender<InstallEvent>) {
     }
 
     let mut read_cmd = Command::new("powershell");
-    hide_console(&mut read_cmd);
+    hide_console_window(&mut read_cmd);
     let existing = read_cmd
         .args([
             "-NoProfile",
@@ -611,7 +405,7 @@ fn persist_user_path(python_exe: Option<&Path>, tx: &Sender<InstallEvent>) {
     let merged_ps = ps_escape(&merged);
     let script = format!("[Environment]::SetEnvironmentVariable('Path', '{merged_ps}', 'User')");
     let mut cmd = Command::new("powershell");
-    hide_console(&mut cmd);
+    hide_console_window(&mut cmd);
     match cmd
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
         .output()
@@ -702,8 +496,7 @@ if ({reg_uninst}) {{
 
     let mut cmd = Command::new("powershell");
     cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script]);
-    let tx_c = tx.clone();
-    let rc = run_streamed(&mut cmd, move |l| emit_log(&tx_c, format!("  {l}")))?;
+    let rc = run_streamed(&mut cmd, |l, _| emit_log(tx, format!("  {l}")))?;
     if rc != 0 {
         return Err(format!("Shortcut / registry setup failed with exit code {rc}"));
     }
@@ -716,48 +509,68 @@ pub fn run_full_install(
     tx: Sender<InstallEvent>,
 ) {
     let total_steps = 6u32;
+    let send_done = |ok: bool, summary: String, dir: PathBuf, py: Option<PathBuf>| {
+        let _ = tx.send(InstallEvent::Done {
+            ok,
+            summary,
+            install_target: dir,
+            python_exe: py,
+            fallback_cmd: None,
+        });
+    };
 
     // Step 1: Extract DopamineBH Studio + build pipeline
     emit_step(
         &tx,
         1,
         total_steps,
-        format!("Extracting DopamineBH Studio to {}", opts.install_dir.display()),
+        format!(
+            "Extracting DopamineBH Studio to {}",
+            opts.common.install_dir.display()
+        ),
     );
     let mut last_pct = 0usize;
-    let extract_res = crate::bundle::extract_bundle(payload, &opts.install_dir, |i, n, rel| {
-        let pct = if n > 0 { (i * 100) / n } else { 100 };
-        if i == 1 || i == n || pct >= last_pct + 20 || rel.ends_with(".exe") {
-            last_pct = pct;
-            emit_log(&tx, format!("  [{i}/{n}] {rel}"));
-        }
-    });
+    let extract_res = bundle::extract_bundle(
+        payload,
+        &opts.common.install_dir,
+        |_| false,
+        |i, n, rel| {
+            let pct = if n > 0 { (i * 100) / n } else { 100 };
+            if i == 1 || i == n || pct >= last_pct + 20 || rel.ends_with(".exe") {
+                last_pct = pct;
+                emit_log(&tx, format!("  [{i}/{n}] {rel}"));
+            }
+        },
+    );
     match extract_res {
-        Ok(n) => emit_log(&tx, format!("Extracted {n} open-source files cleanly.")),
+        Ok(stats) => emit_log(
+            &tx,
+            format!("Extracted {} open-source files cleanly.", stats.files),
+        ),
         Err(e) => {
-            let _ = tx.send(InstallEvent::Done {
-                ok: false,
-                summary: format!("Extraction failed: {e}"),
-                install_dir: opts.install_dir,
-                python_exe: None,
-            });
+            send_done(
+                false,
+                format!("Extraction failed: {e}"),
+                opts.common.install_dir,
+                None,
+            );
             return;
         }
     }
 
     // Step 2: Ensure Python 3.11+
     let mut python_exe: Option<PathBuf> = find_python().map(|(p, _)| p);
-    if opts.install_deps {
+    if opts.common.install_deps {
         emit_step(&tx, 2, total_steps, "Checking / installing Python 3.12 (user scope)");
         match ensure_python(&tx) {
             Ok(p) => python_exe = Some(p),
             Err(e) => {
-                let _ = tx.send(InstallEvent::Done {
-                    ok: false,
-                    summary: format!("Python setup failed: {e}"),
-                    install_dir: opts.install_dir,
-                    python_exe: None,
-                });
+                send_done(
+                    false,
+                    format!("Python setup failed: {e}"),
+                    opts.common.install_dir,
+                    None,
+                );
                 return;
             }
         }
@@ -766,7 +579,7 @@ pub fn run_full_install(
     }
 
     // Step 3: Ensure MSYS2 + CLANG64 compiler & static HashLink libraries
-    if opts.install_deps {
+    if opts.common.install_deps {
         emit_step(
             &tx,
             3,
@@ -774,12 +587,12 @@ pub fn run_full_install(
             "Checking / installing MSYS2 CLANG64 LLVM & static libraries",
         );
         if let Err(e) = ensure_msys2_clang64(&tx) {
-            let _ = tx.send(InstallEvent::Done {
-                ok: false,
-                summary: format!("MSYS2 CLANG64 setup failed: {e}"),
-                install_dir: opts.install_dir,
+            send_done(
+                false,
+                format!("MSYS2 CLANG64 setup failed: {e}"),
+                opts.common.install_dir,
                 python_exe,
-            });
+            );
             return;
         }
         persist_user_path(python_exe.as_deref(), &tx);
@@ -788,7 +601,7 @@ pub fn run_full_install(
     }
 
     // Step 4: Bootstrap portable toolchain (Haxe 4.3.7, HashLink 1.15, Heaps 2.1.0, JRE 21, FFDec)
-    if opts.bootstrap_toolchain {
+    if opts.common.bootstrap_toolchain {
         emit_step(
             &tx,
             4,
@@ -798,30 +611,29 @@ pub fn run_full_install(
         if let Some(ref py) = python_exe {
             let refreshed_path = build_refreshed_env_path(Some(py));
             let mut cmd = Command::new(py);
-            cmd.current_dir(&opts.install_dir)
+            cmd.current_dir(&opts.common.install_dir)
                 .env("PATH", &refreshed_path)
                 .env("PYTHONUTF8", "1")
                 .env("PYTHONIOENCODING", "utf-8:replace")
                 .args(["-u", "dopamine.py", "setup"]);
-            let tx_c = tx.clone();
-            match run_streamed(&mut cmd, move |l| emit_log(&tx_c, format!("  {l}"))) {
+            match run_streamed(&mut cmd, |l, _| emit_log(&tx, format!("  {l}"))) {
                 Ok(0) => emit_log(&tx, "Portable toolchain (.tools/) bootstrapped cleanly."),
                 Ok(code) => {
-                    let _ = tx.send(InstallEvent::Done {
-                        ok: false,
-                        summary: format!("Toolchain bootstrap failed (exit code {code})"),
-                        install_dir: opts.install_dir,
+                    send_done(
+                        false,
+                        format!("Toolchain bootstrap failed (exit code {code})"),
+                        opts.common.install_dir,
                         python_exe,
-                    });
+                    );
                     return;
                 }
                 Err(e) => {
-                    let _ = tx.send(InstallEvent::Done {
-                        ok: false,
-                        summary: format!("Failed to run dopamine.py setup: {e}"),
-                        install_dir: opts.install_dir,
+                    send_done(
+                        false,
+                        format!("Failed to run dopamine.py setup: {e}"),
+                        opts.common.install_dir,
                         python_exe,
-                    });
+                    );
                     return;
                 }
             }
@@ -835,7 +647,7 @@ pub fn run_full_install(
     // Step 5: Start Menu shortcut, Desktop shortcut, & Add/Remove Programs uninstaller
     emit_step(&tx, 5, total_steps, "Creating shortcuts & Windows uninstaller");
     if cfg!(windows) {
-        if let Err(e) = register_shortcuts_and_uninstaller(&opts.install_dir, &opts, &tx) {
+        if let Err(e) = register_shortcuts_and_uninstaller(&opts.common.install_dir, &opts, &tx) {
             emit_log(&tx, format!("Warning: {e}"));
         }
     } else {
@@ -847,28 +659,27 @@ pub fn run_full_install(
     if let Some(ref py) = python_exe {
         let refreshed_path = build_refreshed_env_path(Some(py));
         let mut cmd = Command::new(py);
-        cmd.current_dir(&opts.install_dir)
+        cmd.current_dir(&opts.common.install_dir)
             .env("PATH", &refreshed_path)
             .env("PYTHONUTF8", "1")
             .env("PYTHONIOENCODING", "utf-8:replace")
             .args(["-u", "dopamine.py", "doctor"]);
-        let tx_c = tx.clone();
-        match run_streamed(&mut cmd, move |l| emit_log(&tx_c, format!("  {l}"))) {
+        match run_streamed(&mut cmd, |l, _| emit_log(&tx, format!("  {l}"))) {
             Ok(0) => emit_log(&tx, "Doctor check passed."),
             Ok(code) => emit_log(&tx, format!("Doctor exited with code {code} (check output above).")),
             Err(e) => emit_log(&tx, format!("Doctor check skipped: {e}")),
         }
     }
 
-    let _ = tx.send(InstallEvent::Done {
-        ok: true,
-        summary: format!(
+    send_done(
+        true,
+        format!(
             "DopamineBH Studio installed cleanly to {}",
-            opts.install_dir.display()
+            opts.common.install_dir.display()
         ),
-        install_dir: opts.install_dir,
+        opts.common.install_dir,
         python_exe,
-    });
+    );
 }
 
 pub fn launch_installed_studio(install_dir: &Path, python_exe: Option<&Path>) -> Result<(), String> {

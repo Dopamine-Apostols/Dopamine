@@ -143,47 +143,48 @@ def ensure_hashlink_libs() -> tuple[Path, Path, Path]:
     return patched, libhl, libhl_libs
 
 
-def _sync_tree(src: Path, dst: Path) -> None:
-    dst.mkdir(parents=True, exist_ok=True)
-    want: set[Path] = set()
-    for p in src.rglob("*"):
-        if "__pycache__" in p.parts:
-            continue
-        if p.is_file():
-            rel = p.relative_to(src)
-            want.add(rel)
-            out = dst / rel
-            if out.exists() and out.stat().st_size == p.stat().st_size and out.read_bytes() == p.read_bytes():
-                continue
-            out.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(p, out)
-    for p in list(dst.rglob("*")):
-        if p.is_file() and p.relative_to(dst) not in want:
-            p.unlink()
+def _tool_env_vars(work: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
+    engine_root = str(ROOT / "engine")
+    existing_pp = os.environ.get("PYTHONPATH", "")
+    pp = engine_root + (os.pathsep + existing_pp if existing_pp else "")
+    vars_ = {
+        "BH_PORT_ROOT": str(work),
+        "BH_PORT_SOURCE_ROOT": engine_root,
+        "PYTHONPATH": pp,
+        "PYTHONUTF8": "1",
+    }
+    if extra:
+        vars_.update(extra)
+    return vars_
 
 
 def stage_work_tree(work: Path, info: paths.InstallInfo) -> str:
-    """Create isolated local work tree linking DopamineBH's tools, engine, symbols, and .tools."""
+    """Create isolated local work tree for symbols, SWF, and build outputs (running engine/tools & engine/port directly)."""
     work.mkdir(parents=True, exist_ok=True)
     ver = info.game_version
     if ver == "unknown":
         ver = "11.01.local"
 
     _symlink_force(work / ".tools", ROOT / ".tools")
-    for sub in ("tools", "port"):
-        _sync_tree(ROOT / "engine" / sub, work / sub)
 
-    # Copy reference symbols into work/client/symbols
+    # Copy only the required 10.11 baseline and REF_VERSION symbol tables into work/client/symbols
+    sym_src = ROOT / "engine" / "symbols"
     sym_dst = work / "client" / "symbols"
     sym_dst.mkdir(parents=True, exist_ok=True)
-    for f in (ROOT / "engine" / "symbols").glob("*.json"):
-        if not f.name.startswith("10.11_to_") and not f.name.endswith(".recovered.json"):
-            shutil.copy2(f, sym_dst / f.name)
+    for name in (
+        "10.11.json",
+        "10.11.aliases.json",
+        f"{REF_VERSION}.json",
+        f"{REF_VERSION}.aliases.json",
+    ):
+        src = sym_src / name
+        if src.exists():
+            shutil.copy2(src, sym_dst / name)
 
-    # Copy 10.11_to_11.01.36.json if present
+    # Copy 10.11 -> REF_VERSION version-name map if present
     vnames_dir = work / "build" / "version-names"
     vnames_dir.mkdir(parents=True, exist_ok=True)
-    ref_vnames = ROOT / "engine" / "symbols" / f"10.11_to_{REF_VERSION}.json"
+    ref_vnames = sym_src / f"10.11_to_{REF_VERSION}.json"
     if ref_vnames.exists():
         shutil.copy2(ref_vnames, vnames_dir / ref_vnames.name)
 
@@ -201,11 +202,13 @@ def decompile_and_bridge(work: Path, ver: str, log: Path) -> dict[str, str]:
     """Run FFDec, bridge symbols onto REF_VERSION if needed, apply aliases + fixups + recovered edits."""
     java = str(toolchain.java_bin())
     ffdec = str(toolchain.ffdec_jar())
-    env = dict(os.environ, DOPAMINE_JAVA=java, FFDEC_JAR=ffdec, PYTHONUTF8="1")
+    engine_root = ROOT / "engine"
+    tools_dir = engine_root / "tools"
+    env = dict(os.environ, **_tool_env_vars(work, {"DOPAMINE_JAVA": java, "FFDEC_JAR": ffdec}))
 
     # Pass 1: FFDec rename + export + build local symbol map (without fixups yet so we can bridge aliases)
     run_cmd(
-        [sys.executable, "-u", str(work / "tools" / "export_as3.py"),
+        [sys.executable, "-u", str(tools_dir / "export_as3.py"),
          "--version", ver, "--ffdec", ffdec, "--no-fixups", "--update-map"],
         cwd=work, env=env, log=log,
     )
@@ -233,8 +236,8 @@ def decompile_and_bridge(work: Path, ver: str, log: Path) -> dict[str, str]:
         shutil.copy2(ref_recovered, local_recovered_path)
     else:
         # Join through original obfuscated identifiers
-        if str(work) not in sys.path:
-            sys.path.insert(0, str(work))
+        if str(engine_root) not in sys.path:
+            sys.path.insert(0, str(engine_root))
         from tools import symbol_evidence  # type: ignore
 
         renamed_swf = work / "build" / "as3" / ver / "ffdec" / "renamed.swf"
@@ -259,7 +262,7 @@ def decompile_and_bridge(work: Path, ver: str, log: Path) -> dict[str, str]:
 
     # Pass 2: Apply aliases + as3_fixups (cached FFDec output is reused automatically!)
     run_cmd(
-        [sys.executable, "-u", str(work / "tools" / "export_as3.py"),
+        [sys.executable, "-u", str(tools_dir / "export_as3.py"),
          "--version", ver, "--ffdec", ffdec],
         cwd=work, env=env, log=log,
     )
@@ -270,7 +273,7 @@ def decompile_and_bridge(work: Path, ver: str, log: Path) -> dict[str, str]:
     if recovered_out.exists():
         shutil.rmtree(recovered_out)
     run_cmd(
-        [sys.executable, "-u", str(work / "tools" / "recovered_edits.py"),
+        [sys.executable, "-u", str(tools_dir / "recovered_edits.py"),
          "apply", "--edits", str(local_recovered_path),
          "--ffdec", str(export_aliased), "--out", str(recovered_out)],
         cwd=work, env=env, log=log,
@@ -282,14 +285,24 @@ def convert_to_haxe_and_heaps(work: Path, ver: str, log: Path, *, force: bool = 
     """Convert AS3 -> Haxe and generate Heaps 2.1.0 Flash stand-ins & patched Heaps libs."""
     raw_game = work / "build" / "official-game"
     openfl_engine = work / "build" / "official-openfl"
-    henv = toolchain.haxe_env({"PYTHONUTF8": "1", "BH_PORT_HEAPS_DRIVER": platforms.current().heaps_driver})
+    tools_dir = ROOT / "engine" / "tools"
+    henv = toolchain.haxe_env(_tool_env_vars(work, {"BH_PORT_HEAPS_DRIVER": platforms.current().heaps_driver}))
 
     aliases_file = work / "client" / "symbols" / f"{ver}.aliases.json"
-    converter_file = work / "tools" / "as3_to_haxe.py"
+    converter_files = [p for p in [tools_dir / "as3_to_haxe.py", *sorted((tools_dir / "as3_to_haxe_passes").glob("*.py"))] if p.is_file()]
+    if converter_files:
+        conv_digest = hashlib.sha256()
+        for cf in converter_files:
+            conv_digest.update(cf.relative_to(tools_dir).as_posix().encode("utf-8"))
+            conv_digest.update(b"\0")
+            conv_digest.update(cf.read_bytes())
+        converter_hash = conv_digest.hexdigest()
+    else:
+        converter_hash = "none"
     aliases_key = (
         (paths.sha256_file(aliases_file) if aliases_file.exists() else "none")
         + ":"
-        + (paths.sha256_file(converter_file) if converter_file.exists() else "none")
+        + converter_hash
     )
     stamp_file = raw_game / ".dopamine-aliases.sha256"
     cache_ok = (
@@ -306,7 +319,7 @@ def convert_to_haxe_and_heaps(work: Path, ver: str, log: Path, *, force: bool = 
         # Convert AS3 -> Haxe raw game + OpenFL runtime/lib-patches
         run_cmd(
             [
-                sys.executable, "-u", str(work / "tools" / "port_version_build.py"),
+                sys.executable, "-u", str(tools_dir / "port_version_build.py"),
                 "run", "--version", ver, "--",
                 "port_raw_export.py",
                 "--out", str(raw_game),
@@ -318,9 +331,9 @@ def convert_to_haxe_and_heaps(work: Path, ver: str, log: Path, *, force: bool = 
         stamp_file.write_text(aliases_key + "\n", encoding="utf-8")
     else:
         print(f"  | Reusing cached Haxe conversion in {raw_game} (pass --force to reconvert)", flush=True)
-        # Sync from version-translated staged port/runtime (NOT raw 10.11 work/port/runtime!)
+        # Sync from version-translated staged port/runtime (NOT raw 10.11 engine/port/runtime!)
         run_cmd(
-            [sys.executable, "-u", str(work / "tools" / "port_version_build.py"), "stage", "--version", ver],
+            [sys.executable, "-u", str(tools_dir / "port_version_build.py"), "stage", "--version", ver],
             cwd=work, env=henv, log=log,
         )
         stages = sorted(
@@ -328,7 +341,7 @@ def convert_to_haxe_and_heaps(work: Path, ver: str, log: Path, *, force: bool = 
             key=lambda p: p.stat().st_mtime,
             reverse=True,
         )
-        staged_rt_root = (stages[0] / "port" / "runtime") if stages else (work / "port" / "runtime")
+        staged_rt_root = (stages[0] / "port" / "runtime") if stages else (ROOT / "engine" / "port" / "runtime")
         for rt_sub in (staged_rt_root / "haxe", staged_rt_root / "haxe-hl"):
             if rt_sub.is_dir():
                 for p in rt_sub.rglob("*.hx"):
@@ -371,7 +384,7 @@ def convert_to_haxe_and_heaps(work: Path, ver: str, log: Path, *, force: bool = 
     if force or not (heaps_out / "types.xml").exists():
         run_cmd(
             [
-                sys.executable, "-u", str(work / "tools" / "port_version_build.py"),
+                sys.executable, "-u", str(tools_dir / "port_version_build.py"),
                 "run", "--version", ver, "--",
                 "port_heaps_stubs.py", "--game", str(game_src), "--openfl-engine", str(openfl_engine.resolve()), "dump",
             ],
@@ -379,7 +392,7 @@ def convert_to_haxe_and_heaps(work: Path, ver: str, log: Path, *, force: bool = 
         )
     run_cmd(
         [
-            sys.executable, "-u", str(work / "tools" / "port_version_build.py"),
+            sys.executable, "-u", str(tools_dir / "port_version_build.py"),
             "run", "--version", ver, "--",
             "port_heaps_stubs.py", "--stage-only", "--game", str(game_src), "--openfl-engine", str(openfl_engine.resolve()), "stubs",
         ],
@@ -437,7 +450,7 @@ def assemble_official_overlay(
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(_patch_text(source.read_text(encoding="utf-8"), old, new, rel), encoding="utf-8")
 
-    # 3. Apply GAME_PATCHES (translating any 11.01.36 FFDec IDs onto local version via ref_to_local)
+    # 3. Apply GAME_PATCHES (translating any REF_VERSION FFDec IDs onto local version via ref_to_local)
     game_patches: dict[str, list[tuple[str, str]]] = {}
     for rel, old, new in nc_layer.GAME_PATCHES:
         if ref_to_local:
@@ -632,6 +645,7 @@ def compile_hlc_and_link(
         "-D format=3.7.1",
         "-D bh_port_gc_marks",
         "-D openfl_big_endian",
+        "-D dopamine_official",
         *[f"-D {d}" for d in plat.hxml_extra_defines()],
         f"--class-path {heaps_clean.as_posix()}",
         f"--class-path {format_dir.as_posix()}",
@@ -758,4 +772,96 @@ def build_all(
     }
     (out / "build-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(f"DopamineBH native build complete in {time.monotonic() - started:.1f}s -> {bin_path}", flush=True)
+    return bin_path
+
+
+def build_replay_sim(
+    work_dir: Path | None = None,
+    out_dir: Path | None = None,
+    force: bool = False,
+) -> Path:
+    """Build headless ReplaySimMain native binary reusing the staged client build tree."""
+    work = (work_dir or (ROOT / "build" / "work")).resolve()
+    out = (out_dir or (ROOT / "build" / "client")).resolve()
+    base_hxml = out / "dopamine-hlc.hxml"
+    if not base_hxml.exists():
+        raise BuildError(f"Client build not staged yet ({base_hxml} missing). Run: python3 dopamine.py build")
+
+    plat = platforms.current()
+    exe_suffix = ".exe" if plat.name == "windows" else ""
+    bin_path = out / ("replay-sim" + exe_suffix)
+
+    src_sim = ROOT / "engine" / "port" / "engine-heaps" / "src" / "port" / "engine" / "ReplaySimMain.hx"
+    src_ncwin = ROOT / "engine" / "official" / "runtime" / "port" / "runtime" / "NcWindow.hx"
+    review_files = sorted((ROOT / "engine" / "official" / "runtime" / "bh" / "platform").glob("GameReview*.hx"))
+    deps = [base_hxml, src_sim, src_ncwin, *review_files]
+    if not force and bin_path.exists():
+        bin_mtime = bin_path.stat().st_mtime
+        if all(p.stat().st_mtime <= bin_mtime for p in deps):
+            return bin_path
+
+    log = work / "dopamine-replay-sim-build.log"
+    sim_overlay = work / "build" / "replay-sim-overlay"
+    shutil.rmtree(sim_overlay, ignore_errors=True)
+    (sim_overlay / "port" / "engine").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src_sim, sim_overlay / "port" / "engine" / "ReplaySimMain.hx")
+    (sim_overlay / "port" / "runtime").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src_ncwin, sim_overlay / "port" / "runtime" / "NcWindow.hx")
+    (sim_overlay / "bh" / "platform").mkdir(parents=True, exist_ok=True)
+    for rf in review_files:
+        shutil.copy2(rf, sim_overlay / "bh" / "platform" / rf.name)
+
+    hlc_dir = out / "c-sim"
+    shutil.rmtree(hlc_dir, ignore_errors=True)
+    hlc_dir.mkdir(parents=True, exist_ok=True)
+
+    lines = []
+    for raw in base_hxml.read_text(encoding="utf-8").splitlines():
+        if raw.strip() == "--main port.engine.HeapsMain":
+            lines.append("--main port.engine.ReplaySimMain")
+            lines.append("-D replay_sim")
+        elif raw.strip().startswith("--hl "):
+            lines.append(f"--hl {(hlc_dir / 'main.c').as_posix()}")
+        else:
+            lines.append(raw)
+    lines.append(f"--class-path {sim_overlay.as_posix()}")
+
+    sim_hxml = out / "replay-sim-hlc.hxml"
+    sim_hxml.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    step(1, "Compiling ReplaySimMain to HL/C AOT source")
+    toolchain.ensure_haxelib_shim()
+    hl_patched, libhl, libhl_libs = ensure_hashlink_libs()
+    run_cmd([str(toolchain.haxe_bin()), str(sim_hxml)], cwd=work, env=toolchain.haxe_env(), log=log)
+
+    step(2, f"Compiling native replay-sim binary ({plat.c_compiler()} -O3)")
+    cc = plat.c_compiler()
+    native_dir = ROOT / "native"
+    obj_dir = out / "obj"
+    obj_dir.mkdir(parents=True, exist_ok=True)
+    common_flags = plat.native_compile_flags(hl_patched, native_dir)
+    native_objs: list[Path] = []
+    for src_path in plat.native_c_sources(native_dir):
+        obj = obj_dir / (src_path.stem + ".o")
+        if not obj.exists():
+            extra_flags = ["-fobjc-arc"] if src_path.suffix == ".m" else []
+            run_cmd([cc, *common_flags, *extra_flags, "-c", str(src_path), "-o", str(obj)], cwd=ROOT, log=log)
+        native_objs.append(obj)
+
+    hlc_obj = obj_dir / "hlc_replay_sim.o"
+    hlc_flags = plat.hlc_compile_flags(hlc_dir, hl_patched, cc)
+    run_cmd([cc, *hlc_flags, "-c", str(hlc_dir / "main.c"), "-o", str(hlc_obj)], cwd=ROOT, log=log)
+
+    link_cmd = [
+        cc,
+        *plat.link_prefix_flags(),
+        str(hlc_obj),
+        *[str(o) for o in native_objs],
+        str(libhl_libs),
+        str(libhl),
+        "-o", str(bin_path),
+        *plat.link_flags(out),
+    ]
+    run_cmd(link_cmd, cwd=ROOT, log=log)
+    print(f"  | Built replay-sim -> {bin_path}", flush=True)
     return bin_path

@@ -1,4 +1,5 @@
-use super::{find_cargo, find_in_path, run_streamed, DepStatus};
+use super::{find_cargo, find_in_path, run_prefixed, DepStatus};
+use dopamine_launcher_core::find_python;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -104,43 +105,6 @@ fn linuxbrew_pkgconfig_path() -> Option<String> {
     std::env::join_paths(&dirs)
         .ok()
         .map(|s| s.to_string_lossy().to_string())
-}
-
-fn probe_python() -> Option<PathBuf> {
-    let mut cands = Vec::new();
-    if let Ok(explicit) = std::env::var("DOPAMINE_PYTHON") {
-        let t = explicit.trim();
-        if !t.is_empty() {
-            cands.push(PathBuf::from(t));
-        }
-    }
-    if let Some(p) = find_bin("python3") {
-        cands.push(p);
-    }
-    cands.push(PathBuf::from("/usr/bin/python3"));
-    for root in linuxbrew_roots() {
-        cands.push(root.join("bin").join("python3"));
-    }
-    for cand in cands {
-        if !cand.is_file() {
-            continue;
-        }
-        let ok = Command::new(&cand)
-            .args([
-                "-c",
-                "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if ok {
-            return Some(cand);
-        }
-    }
-    None
 }
 
 fn pkg_config_exists(pkg_config: &Path, name: &str, extra_pc_path: Option<&str>) -> bool {
@@ -321,7 +285,7 @@ fn is_root() -> bool {
 }
 
 pub fn probe() -> DepStatus {
-    let python = probe_python();
+    let python = find_python().map(|(p, _)| p);
     let compiler = find_bin("clang").or_else(|| find_bin("gcc"));
     let pkg_config = find_bin("pkg-config").or_else(|| find_bin("pkgconf"));
     let cargo = find_cargo();
@@ -461,7 +425,7 @@ pub fn ensure_system_deps() -> Result<(), String> {
         );
         let mut args = vec!["install".to_string()];
         args.extend(formulae);
-        let rc = run_streamed(
+        let rc = run_prefixed(
             &brew,
             &args,
             None,
@@ -505,7 +469,7 @@ pub fn ensure_system_deps() -> Result<(), String> {
         ));
     };
 
-    let rc = run_streamed(&exec_path, &exec_args, None, &[], "  [pkg]")?;
+    let rc = run_prefixed(&exec_path, &exec_args, None, &[], "  [pkg]")?;
     if rc != 0 {
         return Err(format!(
             "System package install exited with code {rc}. Run manually:\n  {human}"

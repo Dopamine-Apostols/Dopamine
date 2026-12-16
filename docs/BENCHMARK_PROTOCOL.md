@@ -12,7 +12,7 @@ Every published run must enforce identical conditions across both clients on the
 - **Mods & Overlays**: `DOPAMINE_MODS_DIR` unset (`--with-mods` disabled) and DopamineBH `perfOverlay=off` (`DOPAMINE_OVERLAY=off`) so frame times reflect vanilla game assets without debug UI overhead.
 - **External Measurement**: Frame times and resource usage are measured externally from the OS/driver layer (`MangoHud` on Linux, `PresentMon` via `PresentMonAPI2Loader.dll` / `PresentMonSharedService` on Windows, `MetalHUD` / `Instruments` on macOS) and OS process-tree samplers (`/proc` on Linux; `psutil` / Win32 Toolhelp32 on Windows) so both clients are evaluated on equal footing. Internal `DopaminePerf` / `InputTiming` metrics are recorded alongside as diagnostic cross-checks.
 - **Repetitions**: **3 runs x 30 seconds** steady-state capture per scene (`menu` and `replay`), discarding the startup and warmup window (`>= 2s` on DopamineBH, `>= 5s` on Official Proton / Official Windows).
-- **Asset Hygiene**: `.replay` files and intermediate `.mkv` screen captures stay strictly local (`.gitignore` excludes `*.replay` and `build/`). Only canonical `.json` summaries and `.csv` frame-time/trial logs are committed under `benchmarks/results/<machine>/`.
+- **Asset Hygiene**: `.replay` files, intermediate `.mkv` screen captures, and raw `.csv` frame-time/trial logs stay out of Git (`.gitignore` excludes `*.replay`, `build/`, and `benchmarks/results/**/*.csv`). Only compact `.json` summaries are committed under `benchmarks/results/<machine>/`; raw `.csv` captures are archived as `dopamine-benchmarks-raw-csv.tar.gz` in the [`benchmarks-raw` GitHub Release](https://github.com/Dopamine-Apostols/Dopamine/releases/tag/benchmarks-raw).
 
 Every run JSON records the exact environment metadata (`os`, `kernel`, `cpu_model`, `gpu`, `compositor`, `monitor.width/height/refresh_hz`, `game_version`, `fps_cap`, `vsync`, `launch_flags`).
 
@@ -131,7 +131,9 @@ python benchmarks/bench_suite.py net-loopback --duration 20 --out-dir benchmarks
 
 ## 5. Results Format
 
-Each run writes `<out_dir>/<run_id>.json` (`schema_version: 1`) paired with raw `.csv` samples (`frametime_ms` or per-trial `latency_ms`), aggregated with:
+Each run writes a compact `<out_dir>/<run_id>.json` summary (`schema_version: 1`) paired with raw `.csv` samples (`frametime_ms` or per-trial `latency_ms`). Only `.json` summaries are committed under `benchmarks/results/<machine>/`; raw `.csv` captures are gitignored locally and archived as `dopamine-benchmarks-raw-csv.tar.gz` in the [`benchmarks-raw` GitHub Release](https://github.com/Dopamine-Apostols/Dopamine/releases/tag/benchmarks-raw).
+
+Summaries are aggregated directly from the tracked `.json` files with:
 
 ```bash
 python3 benchmarks/bench_suite.py summarize --dir benchmarks/results/linux-rx6800xt

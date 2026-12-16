@@ -926,7 +926,7 @@ def run_micro_bench(
     check: bool = False,
     max_p50_us: float = 250.0,
 ) -> dict[str, Any]:
-    test_bin = dopamine._ensure_native_test_binary()
+    test_bin = dopamine._ensure_native_test_binary(coverage=False)
     if test_bin is None or not test_bin.is_file():
         raise RuntimeError("Failed to build native test_native binary")
     raw = subprocess.check_output([str(test_bin), "--bench-json"], cwd=ROOT, text=True)

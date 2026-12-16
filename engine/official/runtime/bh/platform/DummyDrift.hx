@@ -41,6 +41,7 @@ class DummyDrift {
     public static var lastTrigger:String = "";
 
     public static var mode(get, set):UInt;
+    static var syncedMode:Int = -1;
 
     public static function init():Void {
         Hooks.gameCreated.add(function(main:Dynamic):Void {
@@ -57,13 +58,20 @@ class DummyDrift {
     }
 
     static function get_mode():UInt {
+        if (OnlineTraining.active && syncedMode >= 0) return cast syncedMode;
+        if (!OnlineTraining.active) syncedMode = -1;
         var v = port.runtime.As3.toUInt(ModSettings.value("dummyDrift"));
         return v < NAMES.length ? v : 0;
     }
 
     static function set_mode(v:UInt):UInt {
         var next:UInt = v % NAMES.length;
-        ModSettings.setValue("dummyDrift", next);
+        if (OnlineTraining.suppressSave || (OnlineTraining.active && OnlineTraining.localSlot != 0)) {
+            syncedMode = cast next;
+        } else {
+            syncedMode = -1;
+            ModSettings.setValue("dummyDrift", next);
+        }
         resetCombo();
         Platform.log("dummy drift " + NAMES[next]);
         show("Dummy DI and drift: " + NAMES[next] + "  (Ctrl+F4)");

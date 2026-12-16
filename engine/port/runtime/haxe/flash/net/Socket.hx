@@ -144,7 +144,7 @@ class Socket extends EventDispatcher {
     }
 
     public function readUnsignedInt():UInt {
-        return Std.int(input().readUnsignedInt());
+        return input().readInt();
     }
 
     public function readUnsignedShort():UInt {

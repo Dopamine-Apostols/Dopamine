@@ -22,7 +22,13 @@ class Sound extends flash.events.EventDispatcher {
 		url = stream.url;
 		var error:String = null;
 		try {
-			var bytes = sys.io.File.getBytes(pathOf(url));
+			var p = pathOf(url);
+			#if dopamine_official
+			var modBytes = port.runtime.ModManager.readBytesOverride(p);
+			var bytes = modBytes != null ? modBytes : sys.io.File.getBytes(p);
+			#else
+			var bytes = sys.io.File.getBytes(p);
+			#end
 			bytesLoaded = bytesTotal = bytes.length;
 			res = hxd.res.Any.fromBytes(pathOf(url), bytes).toSound();
 			res.getData();

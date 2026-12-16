@@ -1,0 +1,8 @@
+[run]
+relative_files = true
+source = .
+omit =
+    pipeline/tests/*
+    .tools/*
+    build/*
+    */__pycache__/*
