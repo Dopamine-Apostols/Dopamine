@@ -144,6 +144,7 @@ class ReplaySimMain {
 		}
 		match.replayFile = name;
 		var moments = bh.platform.GameReviewMoments.fromMatch(match);
+		var humanMetrics = bh.platform.BotHumanMetrics.compute(match);
 
 		if (StringTools.endsWith(outPath.toLowerCase(), ".jsonl")) {
 			var lines:Array<String> = [];
@@ -154,7 +155,8 @@ class ReplaySimMain {
 				durationMs: match.durationMs,
 				players: match.players.length,
 				events: match.events.length,
-				moments: moments.length
+				moments: moments.length,
+				humanMetrics: humanMetrics
 			}));
 			for (ev in match.events) lines.push(haxe.Json.stringify(ev));
 			lines.push(haxe.Json.stringify({moments: moments}));
