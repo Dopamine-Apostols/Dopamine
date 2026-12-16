@@ -84,6 +84,30 @@ class TrainingMenu {
                 enumValue: null
             },
             {
+                name: "Bot_BhHumaniser",
+                label: "Bot Humanisation",
+                values: BotHumaniser.NAMES,
+                get: function():Int return bh.platform.net.TrainingSync.displayHumaniser(),
+                set: function(i:Int):Void {
+                    if (bh.platform.net.TrainingSync.usable) bh.platform.net.TrainingSync.setHumaniser(i);
+                    else BotHumaniser.mode = cast i;
+                },
+                index: 0,
+                enumValue: null
+            },
+            {
+                name: "Bot_BhPlaystyle",
+                label: "Bot Playstyle",
+                values: BotHumaniser.PLAYSTYLES,
+                get: function():Int return bh.platform.net.TrainingSync.displayPlaystyle(),
+                set: function(i:Int):Void {
+                    if (bh.platform.net.TrainingSync.usable) bh.platform.net.TrainingSync.setPlaystyle(i);
+                    else BotHumaniser.playstyle = cast i;
+                },
+                index: 0,
+                enumValue: null
+            },
+            {
                 name: "Online_BhTraining",
                 label: "Online Training 2v2 (F8)",
                 values: ["Open Panel"],

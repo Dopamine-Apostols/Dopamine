@@ -77,6 +77,18 @@ GAME_PATCHES = [
      "         if(mBotInput != null)\n         {\n            _loc7_ = port.runtime.As3.toUInt(_loc7_ | (mBotInput.mIsDownState | mBotInput.mActionThisFrame));\n            mBotInput.mActionThisFrame = 0;\n         }\n",
      "         if(mBotInput != null)\n         {\n            var _bhBotBits:UInt = port.runtime.As3.toUInt(mBotInput.mIsDownState | mBotInput.mActionThisFrame);\n            mBotInput.mActionThisFrame = 0;\n            _bhBotBits = bh.platform.BotHumaniser.filterSample(this,param1,_bhBotBits);\n            _loc7_ = port.runtime.As3.toUInt(_loc7_ | _bhBotBits);\n         }\n"),
     ("Brain.hx",
+     "      public function InitializeDifficulty():Void\n      {\n",
+     "      public function InitializeDifficulty():Void\n      {\n         if(bh.platform.BotHumaniser.onInitDifficulty(this)) return;\n"),
+    ("Brain.hx",
+     "      public function Think(param1:UInt):Void\n      {\n",
+     "      public function Think(param1:UInt):Void\n      {\n         bh.platform.BotHumaniser.onBrainThink(this,param1);\n"),
+    ("Brain.hx",
+     "      public function CheckNeedToDodge(param1:UInt):UInt\n      {\n",
+     "      public function CheckNeedToDodge(param1:UInt):UInt\n      {\n         if(bh.platform.BotHumaniser.shouldSuppressDodgeCheck(this,param1)) return 0;\n"),
+    ("Brain.hx",
+     "      public function FirePowers(param1:UInt):Void\n      {\n",
+     "      public function FirePowers(param1:UInt):Void\n      {\n         if(bh.platform.BotHumaniser.shouldThrottleFirePower(this,param1)) return;\n"),
+    ("Brain.hx",
      "         var _loc1_:UInt = mDifficulty;\n         switch(port.runtime.As3.toInt(_loc1_))\n",
      "         mDifficulty = bh.platform.BotHumaniser.bindBrain(this,mDifficulty);\n         var _loc1_:UInt = mDifficulty;\n         switch(port.runtime.As3.toInt(_loc1_))\n"),
     ("ScreenTrainingMenu.hx",
@@ -264,7 +276,8 @@ GAME_PATCHES = [
     ("GameCore.hx",
      "            mCombatManager.ClearHitQueue();\n",
      "            mCombatManager.ClearHitQueue();\n"
-     "            bh.platform.GameReviewRecorder.onRollback(this,_loc7_);\n"),
+     "            bh.platform.GameReviewRecorder.onRollback(this,_loc7_);\n"
+     "            bh.platform.Hooks.rollback.fire2(this,_loc7_);\n"),
     ("GameCore.hx",
      "            _loc17_ = port.runtime.As3.toUInt(port.runtime.As3.numeric('+', _loc17_, 16));\n",
      "            _loc17_ = port.runtime.As3.toUInt(port.runtime.As3.numeric('+', _loc17_, 16));\n"

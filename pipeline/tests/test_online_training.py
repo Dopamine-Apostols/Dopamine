@@ -82,6 +82,12 @@ class DummyRecovery {
     public static var mode:Int = 0;
 }
 """,
+                    "bh/platform/BotHumaniser.hx": """package bh.platform;
+class BotHumaniser {
+    public static var mode:UInt = 0;
+    public static var playstyle:UInt = 0;
+}
+""",
                     "bh/platform/Hook.hx": """package bh.platform;
 class Hook {
     var fns:Array<Dynamic> = [];

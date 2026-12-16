@@ -1,5 +1,6 @@
 package bh.platform.net;
 
+import bh.platform.BotHumaniser;
 import bh.platform.DummyDrift;
 import bh.platform.DummyRecovery;
 import bh.platform.Hooks;
@@ -51,6 +52,8 @@ private typedef SettingSnapshot = {
     botAtk:UInt,
     driftMode:Int,
     recoveryMode:Int,
+    humaniserMode:Int,
+    playstyleMode:Int,
     teamDamage:Bool
 };
 
@@ -71,6 +74,8 @@ class TrainingSync {
     public static inline var CMD_RECOVERY:Int = 7;
     public static inline var CMD_PLAYER_EQUIP:Int = 8;
     public static inline var CMD_SWAP_HERO:Int = 9;
+    public static inline var CMD_HUMANISER:Int = 10;
+    public static inline var CMD_PLAYSTYLE:Int = 11;
 
     static inline var SETTING_ABS_FLAG:Int = 0x10000;
 
@@ -88,6 +93,8 @@ class TrainingSync {
     static var pendingMenuCount:Int = 0;
     static var pendingDrift:Null<Int> = null;
     static var pendingRecovery:Null<Int> = null;
+    static var pendingHumaniser:Null<Int> = null;
+    static var pendingPlaystyle:Null<Int> = null;
     static var pendingTeamDamage:Null<Bool> = null;
 
     static function get_usable():Bool {
@@ -120,6 +127,8 @@ class TrainingSync {
         pendingMenuCount = 0;
         pendingDrift = null;
         pendingRecovery = null;
+        pendingHumaniser = null;
+        pendingPlaystyle = null;
         pendingTeamDamage = null;
     }
 
@@ -250,6 +259,14 @@ class TrainingSync {
 
     public static function displayRecovery():Int {
         return (usable && pendingRecovery != null) ? pendingRecovery : cast DummyRecovery.mode;
+    }
+
+    public static function displayHumaniser():Int {
+        return (usable && pendingHumaniser != null) ? pendingHumaniser : cast BotHumaniser.mode;
+    }
+
+    public static function displayPlaystyle():Int {
+        return (usable && pendingPlaystyle != null) ? pendingPlaystyle : cast BotHumaniser.playstyle;
     }
 
     public static function displayTeamDamage():Bool {
@@ -391,6 +408,8 @@ class TrainingSync {
                     }
                     DummyDrift.mode = cast firstSnap.driftMode;
                     DummyRecovery.mode = cast firstSnap.recoveryMode;
+                    BotHumaniser.mode = cast firstSnap.humaniserMode;
+                    BotHumaniser.playstyle = cast firstSnap.playstyleMode;
                     OnlineTraining.applyTeamFlags(c, firstSnap.teamDamage);
                 } catch (_:Dynamic) {}
                 applyingRemote = prevApplying;
@@ -421,6 +440,8 @@ class TrainingSync {
             botAtk: port.runtime.As3.toUInt(m.var_10648),
             driftMode: cast DummyDrift.mode,
             recoveryMode: cast DummyRecovery.mode,
+            humaniserMode: cast BotHumaniser.mode,
+            playstyleMode: cast BotHumaniser.playstyle,
             teamDamage: OnlineTraining.teamDamage
         };
         var idx = settingHistory.length;
@@ -631,6 +652,20 @@ class TrainingSync {
         }
     }
 
+    public static function setHumaniser(mode:Int):Void {
+        if (usable && !applyingRemote) {
+            pendingHumaniser = mode;
+            P2PSession.scheduleCommand(OnlineTraining.core(), CMD_HUMANISER, mode, 0, -1);
+        }
+    }
+
+    public static function setPlaystyle(style:Int):Void {
+        if (usable && !applyingRemote) {
+            pendingPlaystyle = style;
+            P2PSession.scheduleCommand(OnlineTraining.core(), CMD_PLAYSTYLE, style, 0, -1);
+        }
+    }
+
     static function refreshMenu():Void {
         var m:Dynamic = ScreenManager.screenTrainingMenu;
         if (m == null || !port.runtime.As3.toBool(m.isActive)) return;
@@ -745,6 +780,20 @@ class TrainingSync {
                         pendingRecovery = null;
                     }
                     DummyRecovery.mode = cast arg1;
+                    if (!isReplay) refreshMenu();
+                case CMD_HUMANISER:
+                    if (!isReplay) {
+                        captureSettingSnapshot(execFrame, senderSlot, seq);
+                        pendingHumaniser = null;
+                    }
+                    BotHumaniser.mode = cast arg1;
+                    if (!isReplay) refreshMenu();
+                case CMD_PLAYSTYLE:
+                    if (!isReplay) {
+                        captureSettingSnapshot(execFrame, senderSlot, seq);
+                        pendingPlaystyle = null;
+                    }
+                    BotHumaniser.playstyle = cast arg1;
                     if (!isReplay) refreshMenu();
                 case CMD_PLAYER_EQUIP:
                     applyPlayerEquip(c, arg1, arg2, isReplay);
