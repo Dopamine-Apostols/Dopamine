@@ -190,13 +190,12 @@ def ensure_ui_fonts() -> Path | None:
     return None
 
 
-def ensure_toolchain() -> dict[str, Path]:
+def ensure_haxe() -> Path:
+    """Download and extract portable Haxe into `.tools/haxe` (without HashLink/Heaps/JRE/FFDec)."""
     sys_name = platform.system()
-    arch = platform.machine().lower()
     DOWNLOADS.mkdir(parents=True, exist_ok=True)
-
-    # 1. Haxe 4.3.7
-    if not haxe_bin().exists():
+    hb = haxe_bin()
+    if not hb.exists():
         if sys_name == "Darwin":
             arc = _download(
                 f"https://github.com/HaxeFoundation/haxe/releases/download/{HAXE_VERSION}/haxe-{HAXE_VERSION}-osx.tar.gz",
@@ -226,6 +225,16 @@ def ensure_toolchain() -> dict[str, Path]:
             dest = TOOLS / "haxe"
             dest.mkdir(parents=True, exist_ok=True)
             subprocess.run(["tar", "-xzf", str(arc), "-C", str(dest), "--strip-components=1"], check=True)
+    return hb
+
+
+def ensure_toolchain() -> dict[str, Path]:
+    sys_name = platform.system()
+    arch = platform.machine().lower()
+    DOWNLOADS.mkdir(parents=True, exist_ok=True)
+
+    # 1. Haxe 4.3.7
+    ensure_haxe()
 
     # 2. HashLink 1.15 source
     hl_src = TOOLS / "hashlink-src"

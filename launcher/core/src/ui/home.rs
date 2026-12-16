@@ -23,13 +23,14 @@ impl<P: PlatformLauncher> StudioApp<P> {
                     "Build, launch, and monitor your native Brawlhalla client.",
                 );
             });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                match self.cfg.effective_online_mode() {
+            ui.with_layout(
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| match self.cfg.effective_online_mode() {
                     "offline" => pill(ui, "OFFLINE ISOLATED", STATUS_WARN),
                     "p2p" => pill(ui, "P2P TRAINING ONLY", accent),
                     _ => pill(ui, "OFFICIAL + P2P", STATUS_OK),
-                }
-            });
+                },
+            );
         });
 
         ui.add_space(14.0);
@@ -156,11 +157,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
                     &format!("avg {:.2} ms  |  {}", t.avg_ms, t.renderer.to_uppercase()),
                     fps_col,
                 );
-                let p99_col = if t.hitches == 0 {
-                    accent
-                } else {
-                    STATUS_WARN
-                };
+                let p99_col = if t.hitches == 0 { accent } else { STATUS_WARN };
                 kpi_tile(
                     &mut cols[1],
                     "Frame Pacing",

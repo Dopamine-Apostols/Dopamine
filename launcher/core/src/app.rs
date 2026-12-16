@@ -194,8 +194,12 @@ impl<P: PlatformLauncher> StudioApp<P> {
         }
         self.progress = None;
         self.status_banner = format!("Running {label}...");
-        self.runner
-            .start_python(self.platform.python_command(), self.root.clone(), label, args);
+        self.runner.start_python(
+            self.platform.python_command(),
+            self.root.clone(),
+            label,
+            args,
+        );
     }
 
     pub(crate) fn client_built(&self) -> bool {
@@ -467,7 +471,10 @@ impl<P: PlatformLauncher> StudioApp<P> {
             return;
         }
         let (back, overlay) = ctx.input(|i| {
-            (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::F10))
+            (
+                i.key_pressed(egui::Key::Escape),
+                i.key_pressed(egui::Key::F10),
+            )
         });
         if back && self.tab != Tab::Dashboard {
             self.tab = Tab::Dashboard;
@@ -618,24 +625,48 @@ mod tests {
 
     struct DummyPlatform;
     impl PlatformLauncher for DummyPlatform {
-        fn os_id(&self) -> &'static str { "test" }
-        fn window_title(&self) -> &'static str { "Test Studio" }
-        fn edition_badge(&self) -> String { "TEST x64".to_string() }
-        fn accent_color(&self) -> Color32 { theme::CYAN }
-        fn default_renderer(&self) -> &'static str { "opengl" }
+        fn os_id(&self) -> &'static str {
+            "test"
+        }
+        fn window_title(&self) -> &'static str {
+            "Test Studio"
+        }
+        fn edition_badge(&self) -> String {
+            "TEST x64".to_string()
+        }
+        fn accent_color(&self) -> Color32 {
+            theme::CYAN
+        }
+        fn default_renderer(&self) -> &'static str {
+            "opengl"
+        }
         fn supported_renderers(&self) -> &'static [(&'static str, &'static str)] {
             &[("opengl", "OpenGL")]
         }
-        fn default_audio_mode(&self) -> &'static str { "async-helper" }
+        fn default_audio_mode(&self) -> &'static str {
+            "async-helper"
+        }
         fn supported_audio_modes(&self) -> &'static [(&'static str, &'static str)] {
             &[("async-helper", "Helper"), ("muted", "Muted")]
         }
-        fn client_binary_name(&self) -> &'static str { "DopamineBH" }
-        fn updater_asset_name(&self) -> String { "DopamineBH-Updater-linux-x86_64".to_string() }
-        fn python_command(&self) -> &'static str { "python3" }
-        fn steam_game_candidates(&self) -> Vec<PathBuf> { Vec::new() }
-        fn exclusive_section_title(&self) -> &'static str { "Test Exclusive" }
-        fn exclusive_section_subtitle(&self) -> &'static str { "Test subtitle" }
+        fn client_binary_name(&self) -> &'static str {
+            "DopamineBH"
+        }
+        fn updater_asset_name(&self) -> String {
+            "DopamineBH-Updater-linux-x86_64".to_string()
+        }
+        fn python_command(&self) -> &'static str {
+            "python3"
+        }
+        fn steam_game_candidates(&self) -> Vec<PathBuf> {
+            Vec::new()
+        }
+        fn exclusive_section_title(&self) -> &'static str {
+            "Test Exclusive"
+        }
+        fn exclusive_section_subtitle(&self) -> &'static str {
+            "Test subtitle"
+        }
         fn render_exclusive_settings(&mut self, ui: &mut egui::Ui, cfg: &mut DopamineConfig) {
             ui.checkbox(&mut cfg.offline_mode, "Dummy");
         }

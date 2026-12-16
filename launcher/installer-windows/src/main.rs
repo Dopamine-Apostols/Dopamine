@@ -266,7 +266,10 @@ mod tests {
         let mut inst = WindowsInstaller::new();
         let cli = parse_cli_args(&mut inst, &args).expect("parse");
         assert!(cli.silent);
-        assert_eq!(cli.common.install_dir, PathBuf::from(r"C:\Temp\DopamineTest"));
+        assert_eq!(
+            cli.common.install_dir,
+            PathBuf::from(r"C:\Temp\DopamineTest")
+        );
         assert!(!cli.common.install_deps);
         assert!(!cli.common.bootstrap_toolchain);
         assert!(!inst.create_start_menu);

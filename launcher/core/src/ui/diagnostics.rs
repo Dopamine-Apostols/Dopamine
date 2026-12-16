@@ -33,8 +33,13 @@ impl<P: PlatformLauncher> StudioApp<P> {
             if secondary_button(ui, "Run All Tests", Vec2::new(132.0, 34.0), !busy).clicked() {
                 self.run_action("Test Suite", vec!["test".to_string()]);
             }
-            if secondary_button(ui, "Clear Console", Vec2::new(124.0, 34.0), !self.logs.is_empty())
-                .clicked()
+            if secondary_button(
+                ui,
+                "Clear Console",
+                Vec2::new(124.0, 34.0),
+                !self.logs.is_empty(),
+            )
+            .clicked()
             {
                 self.logs.clear();
             }

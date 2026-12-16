@@ -248,7 +248,7 @@ def parse_input_timing_log(boot_txt: str) -> list[dict[str, Any]]:
                 "max": float(km.group(4)),
             }
         pm = re.search(
-            rf'pad "([^"]+)":\s*(\d+)\s*changes,\s*updates every\s*(\S+),\s*to game read\s*(\S+)\s*\((\d+)\),\s*to present\s*(\S+)',
+            r'pad "([^"]+)":\s*(\d+)\s*changes,\s*updates every\s*(\S+),\s*to game read\s*(\S+)\s*\((\d+)\),\s*to present\s*(\S+)',
             line,
         )
         if pm:

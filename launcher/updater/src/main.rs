@@ -102,11 +102,15 @@ fn parse_cli(args: &[String]) -> Result<CliOpts, String> {
 fn print_help() {
     println!("DopamineBH Studio Updater v{CRATE_VERSION}");
     println!("Usage: DopamineBH-Updater [OPTIONS]");
-    println!("  --root <path>         DopamineBH workspace/install directory (auto-detected if omitted)");
+    println!(
+        "  --root <path>         DopamineBH workspace/install directory (auto-detected if omitted)"
+    );
     println!("  --launcher-bin <path> Active DopamineBH Studio binary to replace after rebuilding");
     println!("  --tag <tag>           Target GitHub release tag (defaults to latest release)");
     println!("  --repo <owner/repo>   GitHub repository (default: Dopamine-Apostols/Dopamine)");
-    println!("  --skip-deps           Skip checking/installing system, Rust, and .tools/ dependencies");
+    println!(
+        "  --skip-deps           Skip checking/installing system, Rust, and .tools/ dependencies"
+    );
     println!("  --skip-pull           Skip pulling git/release source modifications");
     println!("  --skip-build          Skip rebuilding DopamineBH Studio launcher");
     println!("  --rebuild-client      Also rebuild native Brawlhalla client (`dopamine.py build`)");
@@ -166,7 +170,11 @@ fn run_update(opts: CliOpts) -> Result<(), String> {
         emit_step(1, total_steps, "Skipping dependency checks (--skip-deps)");
         deps::probe_dependencies()
     } else {
-        emit_step(1, total_steps, "Checking and updating system & Rust dependencies");
+        emit_step(
+            1,
+            total_steps,
+            "Checking and updating system & Rust dependencies",
+        );
         deps::ensure_system_and_rust_deps()?
     };
 
@@ -199,7 +207,11 @@ fn run_update(opts: CliOpts) -> Result<(), String> {
 
     // Step 3: Sync portable .tools/ toolchain using the newly updated dopamine.py
     if opts.skip_deps {
-        emit_step(3, total_steps, "Skipping portable toolchain sync (--skip-deps)");
+        emit_step(
+            3,
+            total_steps,
+            "Skipping portable toolchain sync (--skip-deps)",
+        );
     } else {
         emit_step(3, total_steps, "Updating portable toolchain (.tools/)");
         let py = dep_status

@@ -104,7 +104,10 @@ pub fn ensure_system_deps() -> Result<(), String> {
         );
     }
 
-    let pacman_cmd = format!("pacman -Sy --needed --noconfirm {}", MSYS2_PACKAGES.join(" "));
+    let pacman_cmd = format!(
+        "pacman -Sy --needed --noconfirm {}",
+        MSYS2_PACKAGES.join(" ")
+    );
     println!("Updating MSYS2 CLANG64 compiler & static libraries...");
     let rc = run_prefixed(
         &bash,

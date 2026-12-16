@@ -12,7 +12,10 @@ fn main() {
         if !trimmed.is_empty() {
             let p = PathBuf::from(trimmed);
             let canonical = fs::canonicalize(&p).unwrap_or_else(|e| {
-                panic!("DOPAMINE_INSTALLER_PAYLOAD '{}' cannot be resolved: {e}", p.display())
+                panic!(
+                    "DOPAMINE_INSTALLER_PAYLOAD '{}' cannot be resolved: {e}",
+                    p.display()
+                )
             });
             println!("cargo:rerun-if-changed={}", canonical.display());
             let body = format!(
@@ -25,6 +28,7 @@ fn main() {
     }
 
     // Placeholder so `cargo test --workspace` compiles cleanly on all OSes without a packed payload.
-    let placeholder = "pub const PAYLOAD_EMBEDDED: bool = false;\npub const PAYLOAD_BYTES: &[u8] = &[];\n";
+    let placeholder =
+        "pub const PAYLOAD_EMBEDDED: bool = false;\npub const PAYLOAD_BYTES: &[u8] = &[];\n";
     fs::write(&generated, placeholder).expect("write placeholder payload.rs");
 }

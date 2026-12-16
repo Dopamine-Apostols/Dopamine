@@ -23,9 +23,9 @@ Requires a legal Steam installation of Brawlhalla.
 ### Option 1: One-Click Installer (Recommended)
 
 1. Download the Setup installer for your OS from [GitHub Releases](../../releases) (or build it from source with `python3 dopamine.py installer`):
-   - **Windows**: `DopamineBH-Setup-x64.exe`
-   - **Linux**: `DopamineBH-Setup-linux-x86_64`
-   - **macOS**: `DopamineBH-Setup-macos-arm64.dmg`
+   - **Windows (`x86_64`)**: `DopamineBH-Setup-x64.exe`
+   - **Linux (`x86_64`)**: `DopamineBH-Setup-linux-x86_64`
+   - **macOS (`arm64` Apple Silicon)**: `DopamineBH-Setup-macos-arm64.dmg` (`x86_64` Intel Macs: build from source via Option 2 — GitHub retired `macos-13` Intel runners)
 2. Run the installer. It installs **DopamineBH Studio**, required system dependencies, and the portable `.tools/` toolchain.
 3. Open **DopamineBH Studio**, click **Build Client** to compile your local Brawlhalla binary, then click **Launch**.
 

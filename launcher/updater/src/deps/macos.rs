@@ -86,7 +86,10 @@ pub fn ensure_system_deps() -> Result<(), String> {
             to_install.join(", ")
         )
     })?;
-    println!("Installing missing Homebrew formulae: {}", to_install.join(" "));
+    println!(
+        "Installing missing Homebrew formulae: {}",
+        to_install.join(" ")
+    );
     let mut args = vec!["install".to_string()];
     args.extend(to_install);
     let rc = run_prefixed(

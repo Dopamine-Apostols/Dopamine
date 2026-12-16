@@ -91,7 +91,11 @@ impl<P: PlatformLauncher> StudioApp<P> {
                         .selected_text(selected_renderer_label)
                         .show_ui(ui, |ui| {
                             for (id, lbl) in renderers {
-                                ui.selectable_value(&mut self.cfg.renderer, (*id).to_string(), *lbl);
+                                ui.selectable_value(
+                                    &mut self.cfg.renderer,
+                                    (*id).to_string(),
+                                    *lbl,
+                                );
                             }
                         });
                 },

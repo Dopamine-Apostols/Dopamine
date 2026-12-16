@@ -143,7 +143,13 @@ fn header_exists_in_sys_or_brew(rel_headers: &[&str], brew_pkgs: &[&str]) -> boo
                 return true;
             }
             for pkg in brew_pkgs {
-                if root.join("opt").join(pkg).join("include").join(rel).is_file() {
+                if root
+                    .join("opt")
+                    .join(pkg)
+                    .join("include")
+                    .join(rel)
+                    .is_file()
+                {
                     return true;
                 }
             }
@@ -198,9 +204,18 @@ fn parse_os_release_distro(content: &str) -> LinuxDistro {
         id.as_str(),
         "bazzite" | "aurora" | "bluefin" | "silverblue" | "kinoite" | "sericea" | "onyx" | "ublue"
     ) || !ostree_ver.is_empty()
-        || ["bazzite", "silverblue", "kinoite", "atomic", "bluefin", "aurora", "sericea", "onyx"]
-            .iter()
-            .any(|v| variant_id.contains(v))
+        || [
+            "bazzite",
+            "silverblue",
+            "kinoite",
+            "atomic",
+            "bluefin",
+            "aurora",
+            "sericea",
+            "onyx",
+        ]
+        .iter()
+        .any(|v| variant_id.contains(v))
     {
         return LinuxDistro::FedoraAtomic;
     }
@@ -306,7 +321,12 @@ pub fn probe() -> DepStatus {
         ("sdl2", &["sdl2"], &["SDL2/SDL.h"], &["sdl2-compat", "sdl2"]),
         ("gl", &["gl", "opengl"], &["GL/gl.h"], &["mesa"]),
         ("libpng", &["libpng"], &["png.h"], &["libpng"]),
-        ("libturbojpeg", &["libturbojpeg"], &["turbojpeg.h"], &["jpeg-turbo"]),
+        (
+            "libturbojpeg",
+            &["libturbojpeg"],
+            &["turbojpeg.h"],
+            &["jpeg-turbo"],
+        ),
         ("libuv", &["libuv"], &["uv.h"], &["libuv"]),
         ("zlib", &["zlib"], &["zlib.h"], &["zlib", "zlib-ng-compat"]),
     ];
@@ -314,7 +334,11 @@ pub fn probe() -> DepStatus {
     for (label, pc_names, rel_headers, brew_pkgs) in LIB_CHECKS {
         let pc_ok = pkg_config
             .as_deref()
-            .map(|pc| pc_names.iter().any(|n| pkg_config_exists(pc, n, pc_path.as_deref())))
+            .map(|pc| {
+                pc_names
+                    .iter()
+                    .any(|n| pkg_config_exists(pc, n, pc_path.as_deref()))
+            })
             .unwrap_or(false);
         let hdr_ok = header_exists_in_sys_or_brew(rel_headers, brew_pkgs);
         let fallback_ok = *label == "gl" && has_host_libgl();
@@ -359,9 +383,22 @@ fn distro_command(distro: LinuxDistro) -> Option<(String, Vec<String>, String)> 
     match distro {
         LinuxDistro::Arch => {
             let pkgs = [
-                "clang", "gcc", "pkgconf", "python", "git", "sdl2", "libglvnd", "libpng",
-                "libjpeg-turbo", "libuv", "zlib", "libxkbcommon", "openssl", "fontconfig",
-                "libxcb", "ttf-dejavu",
+                "clang",
+                "gcc",
+                "pkgconf",
+                "python",
+                "git",
+                "sdl2",
+                "libglvnd",
+                "libpng",
+                "libjpeg-turbo",
+                "libuv",
+                "zlib",
+                "libxkbcommon",
+                "openssl",
+                "fontconfig",
+                "libxcb",
+                "ttf-dejavu",
             ];
             let mut args = vec!["-S".into(), "--needed".into(), "--noconfirm".into()];
             args.extend(pkgs.iter().map(|s| (*s).to_string()));
@@ -370,10 +407,25 @@ fn distro_command(distro: LinuxDistro) -> Option<(String, Vec<String>, String)> 
         }
         LinuxDistro::Debian => {
             let pkgs = [
-                "clang", "gcc", "g++", "pkg-config", "python3", "git", "libsdl2-dev", "libgl-dev",
-                "libpng-dev", "libturbojpeg0-dev", "libuv1-dev", "zlib1g-dev",
-                "libxcb-render0-dev", "libxcb-shape0-dev", "libxcb-xfixes0-dev",
-                "libxkbcommon-dev", "libssl-dev", "libfontconfig1-dev", "fonts-dejavu-core",
+                "clang",
+                "gcc",
+                "g++",
+                "pkg-config",
+                "python3",
+                "git",
+                "libsdl2-dev",
+                "libgl-dev",
+                "libpng-dev",
+                "libturbojpeg0-dev",
+                "libuv1-dev",
+                "zlib1g-dev",
+                "libxcb-render0-dev",
+                "libxcb-shape0-dev",
+                "libxcb-xfixes0-dev",
+                "libxkbcommon-dev",
+                "libssl-dev",
+                "libfontconfig1-dev",
+                "fonts-dejavu-core",
             ];
             let script = format!("apt-get update && apt-get install -y {}", pkgs.join(" "));
             let human = format!("sudo {script}");
@@ -381,9 +433,22 @@ fn distro_command(distro: LinuxDistro) -> Option<(String, Vec<String>, String)> 
         }
         LinuxDistro::Fedora => {
             let pkgs = [
-                "clang", "gcc", "gcc-c++", "pkgconf-pkg-config", "python3", "git", "SDL2-devel",
-                "mesa-libGL-devel", "libpng-devel", "turbojpeg-devel", "libuv-devel", "zlib-devel",
-                "libxcb-devel", "libxkbcommon-devel", "openssl-devel", "fontconfig-devel",
+                "clang",
+                "gcc",
+                "gcc-c++",
+                "pkgconf-pkg-config",
+                "python3",
+                "git",
+                "SDL2-devel",
+                "mesa-libGL-devel",
+                "libpng-devel",
+                "turbojpeg-devel",
+                "libuv-devel",
+                "zlib-devel",
+                "libxcb-devel",
+                "libxkbcommon-devel",
+                "openssl-devel",
+                "fontconfig-devel",
                 "dejavu-sans-fonts",
             ];
             let mut args = vec!["install".into(), "-y".into()];
@@ -450,7 +515,10 @@ pub fn ensure_system_deps() -> Result<(), String> {
     let has_display =
         std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some();
     let (exec_path, exec_args) = if is_root() {
-        (find_bin(&prog).unwrap_or_else(|| PathBuf::from(&prog)), prog_args)
+        (
+            find_bin(&prog).unwrap_or_else(|| PathBuf::from(&prog)),
+            prog_args,
+        )
     } else if has_display && find_bin("pkexec").is_some() {
         let mut full = vec![prog];
         full.extend(prog_args);
@@ -488,7 +556,10 @@ mod tests {
         assert_eq!(parse_os_release_distro(bazzite), LinuxDistro::FedoraAtomic);
 
         let silverblue = "NAME=\"Fedora Linux\"\nID=fedora\nVARIANT_ID=silverblue\nOSTREE_VERSION='42.20250501.0'\n";
-        assert_eq!(parse_os_release_distro(silverblue), LinuxDistro::FedoraAtomic);
+        assert_eq!(
+            parse_os_release_distro(silverblue),
+            LinuxDistro::FedoraAtomic
+        );
 
         let fedora_ws = "NAME=\"Fedora Linux\"\nID=fedora\nVARIANT_ID=workstation\n";
         assert_eq!(parse_os_release_distro(fedora_ws), LinuxDistro::Fedora);

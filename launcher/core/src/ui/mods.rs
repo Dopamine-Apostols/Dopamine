@@ -26,7 +26,11 @@ impl<P: PlatformLauncher> StudioApp<P> {
         ui.horizontal(|ui| {
             if primary_button(
                 ui,
-                if importing { "Adding Mod..." } else { "Add Mod" },
+                if importing {
+                    "Adding Mod..."
+                } else {
+                    "Add Mod"
+                },
                 accent,
                 Vec2::new(124.0, 34.0),
                 !importing,
