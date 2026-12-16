@@ -458,6 +458,15 @@ class TestReleaseAutomation(unittest.TestCase):
             "flags: rust",
         ):
             self.assertIn(expected, ci_yml)
+        self.assertNotIn("continue-on-error", ci_yml)
+
+        bench_yml = (ROOT / ".github" / "workflows" / "benchmark-ci.yml").read_text(encoding="utf-8")
+        self.assertIn("macos-15", bench_yml)
+        self.assertNotIn("continue-on-error", bench_yml)
+
+        rel_yml = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        self.assertNotIn("if: false", rel_yml)
+        self.assertIn("needs: [build-windows, build-linux, build-macos]", rel_yml)
 
         codecov_yml = (ROOT / "codecov.yml").read_text(encoding="utf-8")
         for flag in ("c:", "python:", "rust:"):
