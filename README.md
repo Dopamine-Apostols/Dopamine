@@ -1,5 +1,13 @@
 # DopamineBH
 
+[![Version](https://img.shields.io/github/v/release/Dopamine-Apostols/Dopamine)](https://github.com/Dopamine-Apostols/Dopamine/releases/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/Dopamine-Apostols/Dopamine/ci.yml?branch=main)](https://github.com/Dopamine-Apostols/Dopamine/actions/workflows/ci.yml)
+[![Coverage](https://img.shields.io/codecov/c/github/Dopamine-Apostols/Dopamine)](https://codecov.io/gh/Dopamine-Apostols/Dopamine)
+[![License](https://img.shields.io/github/license/Dopamine-Apostols/Dopamine)](LICENSE)
+[![Platforms](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-blue)](#setup)
+[![Downloads](https://img.shields.io/github/downloads/Dopamine-Apostols/Dopamine/total)](https://github.com/Dopamine-Apostols/Dopamine/releases)
+[![Python](https://img.shields.io/badge/python-3.11%2B-blue)](docs/SETUP.md)
+
 A cross-platform native client and desktop launcher (**DopamineBH Studio**) for Brawlhalla (yes, ai was used).
 
 It compiles your local Steam `BrawlhallaAir.swf` ahead-of-time (AS3 -> Haxe -> Heaps 2.1.0 -> HashLink/C) into a standalone native binary for **Windows (`x86_64`)**, **Linux (`x86_64`)**, and **macOS (`arm64` / `x86_64`)**, replacing Adobe AIR and Rosetta 2 overhead with native rendering, precision frame pacing, parallel GC, low-latency UDP handling, and native/bridged Wwise audio.
