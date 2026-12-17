@@ -493,9 +493,6 @@ def assemble_official_overlay(
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(changed, encoding="utf-8")
 
-    if "dopamine_metal" in platforms.current().hxml_extra_defines():
-        _apply_metal_lib_overlays(overlay)
-
     if game_patches:
         missing_required = sorted(k for k in game_patches if not k.startswith("Class_"))
         missing_optional = sorted(k for k in game_patches if k.startswith("Class_"))
@@ -503,6 +500,9 @@ def assemble_official_overlay(
             print(f"  | note: skipped non-matching optional game patches: {missing_optional}", flush=True)
         if missing_required:
             raise BuildError(f"Required GAME_PATCHES target files missing from game_src: {missing_required}")
+
+    if "dopamine_metal" in platforms.current().hxml_extra_defines():
+        _apply_metal_lib_overlays(overlay)
     print(f"  | overlay ready at {overlay} ({logged} checksum log hooks)", flush=True)
     return overlay
 

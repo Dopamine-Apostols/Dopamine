@@ -1545,7 +1545,7 @@ mod tests {
         fs::write(&bad_bmod, b"FWS\x0f\x08\x00\x00\x00").expect("write bad bmod");
         assert!(install_mod_archive(&base, &bad_bmod, &py).is_err());
 
-        let bad_swf = base.join("evil|pipe.swf");
+        let bad_swf = base.join("evil%TEMP%.swf");
         fs::write(&bad_swf, b"FWS\x0f\x08\x00\x00\x00").expect("write bad swf");
         assert!(install_mod_archive(&base, &bad_swf, &py).is_err());
 

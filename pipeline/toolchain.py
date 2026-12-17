@@ -190,17 +190,18 @@ def _extract_tar_strip1(arc: Path, dest: Path) -> None:
                         out.chmod(m.mode & 0o777)
                     except OSError:
                         pass
-            elif m.issym() and platform.system() != "Windows":
+            elif m.issym():
                 link_target = Path(m.linkname)
                 if link_target.is_absolute() or link_target.drive:
                     raise ValueError(f"Unsafe absolute symlink in tar: {m.name} -> {m.linkname}")
                 resolved_target = (out.parent / link_target).resolve()
                 if not resolved_target.is_relative_to(dest_root):
                     raise ValueError(f"Unsafe escaping symlink in tar: {m.name} -> {m.linkname}")
-                out.parent.mkdir(parents=True, exist_ok=True)
-                if out.is_symlink() or out.exists():
-                    out.unlink()
-                out.symlink_to(m.linkname)
+                if platform.system() != "Windows":
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    if out.is_symlink() or out.exists():
+                        out.unlink()
+                    out.symlink_to(m.linkname)
 
 
 def haxe_env(extra: dict[str, str] | None = None) -> dict[str, str]:
