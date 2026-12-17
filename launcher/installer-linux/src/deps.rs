@@ -1,8 +1,8 @@
 use dopamine_launcher_core::bundle;
 use dopamine_launcher_core::installer::{emit_log, emit_step, CommonInstallOptions, InstallEvent};
-pub use dopamine_launcher_core::linux_deps::{detect_distro, LinuxDistro};
 #[cfg(test)]
 use dopamine_launcher_core::linux_deps::parse_os_release;
+pub use dopamine_launcher_core::linux_deps::{detect_distro, LinuxDistro};
 use dopamine_launcher_core::linux_deps::{
     find_linux_bin as find_in_path, linuxbrew_roots, probe_missing_dev_libs,
     unquote_os_release_value,

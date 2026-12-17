@@ -1520,13 +1520,21 @@ mod tests {
             assert!(st.success(), "failed building test zip");
         };
 
-        for bad_dir in ["mod&calc.exe", "mod|whoami", "mod%TEMP%", "mod^x", "mod<in", "mod>out"] {
+        for bad_dir in [
+            "mod&calc.exe",
+            "mod|whoami",
+            "mod%TEMP%",
+            "mod^x",
+            "mod<in",
+            "mod>out",
+        ] {
             let z = base.join("payload.zip");
             make_zip(&z, &format!("{bad_dir}/mapArt/bg.jpg"));
             let err = install_mod_archive(&base, &z, &py)
                 .expect_err(&format!("must reject zip folder {bad_dir}"));
             assert!(
-                err.to_lowercase().contains("metacharacter") || err.to_lowercase().contains("unsafe"),
+                err.to_lowercase().contains("metacharacter")
+                    || err.to_lowercase().contains("unsafe"),
                 "unexpected err for {bad_dir}: {err}"
             );
             assert!(!base.join("build/mods").join(bad_dir).exists());

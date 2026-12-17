@@ -176,7 +176,9 @@ pub fn validate_release_tag(tag: &str) -> Result<(), String> {
 pub fn validate_repo_slug(repo: &str) -> Result<(), String> {
     let mut parts = repo.split('/');
     let (Some(owner), Some(name), None) = (parts.next(), parts.next(), parts.next()) else {
-        return Err(format!("Invalid repository slug (expected owner/repo): {repo}"));
+        return Err(format!(
+            "Invalid repository slug (expected owner/repo): {repo}"
+        ));
     };
     let valid_part = |s: &str| {
         !s.is_empty()
@@ -956,9 +958,7 @@ mod tests {
         let expected = sha256_bytes(b"abc");
 
         // Missing SHA256SUMS.txt -> error
-        assert!(
-            verify_downloaded_checksum(None, "DopamineBH-Updater-linux-x86_64", &bin).is_err()
-        );
+        assert!(verify_downloaded_checksum(None, "DopamineBH-Updater-linux-x86_64", &bin).is_err());
         // Missing entry in SHA256SUMS.txt -> error
         let other_sums = format!("{expected}  DopamineBH-Updater-macos-arm64\n");
         assert!(verify_downloaded_checksum(
