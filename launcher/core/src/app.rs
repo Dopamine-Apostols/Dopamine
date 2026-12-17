@@ -8,7 +8,7 @@ use crate::runner::{stream_command, TaskEvent, TaskRunner};
 use crate::theme::{self, apply_theme};
 use crate::updater::{
     check_for_updates, cleanup_stale_old_binary, detect_installed_version, https_download_file,
-    https_get_text, is_installer_asset_name, parse_sha256sums, set_executable_0755, sha256_file,
+    https_get_text, is_installer_asset_name, set_executable_0755, verify_downloaded_checksum,
     UpdateCheckResult,
 };
 use eframe::egui;
@@ -319,52 +319,41 @@ impl<P: PlatformLauncher> StudioApp<P> {
                     }
                 }
 
-                if let Some(ref sums_asset) = checksums_asset {
-                    match https_get_text(&sums_asset.browser_download_url, None) {
-                        Ok(body) => {
-                            let map = parse_sha256sums(&body);
-                            if let Some(expected_hash) = map.get(&asset.name) {
-                                match sha256_file(&dst) {
-                                    Ok(actual) if actual == *expected_hash => {
-                                        let _ = tx.send(TaskEvent::Line(format!(
-                                            "Verified SHA-256 ({}) [PASS]",
-                                            &actual[..16]
-                                        )));
-                                    }
-                                    Ok(actual) => {
-                                        let _ = fs::remove_file(&dst);
-                                        let msg = format!(
-                                            "SHA-256 mismatch for {}: expected {expected_hash}, got {actual}",
-                                            asset.name
-                                        );
-                                        let _ = tx.send(TaskEvent::Line(format!("[err] {msg}")));
-                                        let _ = tx.send(TaskEvent::Finished {
-                                            ok: false,
-                                            summary: msg,
-                                        });
-                                        return;
-                                    }
-                                    Err(e) => {
-                                        let _ = tx.send(TaskEvent::Line(format!("[err] {e}")));
-                                        let _ = tx.send(TaskEvent::Finished {
-                                            ok: false,
-                                            summary: format!("Failed to hash updater: {e}"),
-                                        });
-                                        return;
-                                    }
-                                }
-                            } else {
-                                let _ = tx.send(TaskEvent::Line(format!(
-                                    "Note: SHA256SUMS.txt had no entry for {}; continuing.",
-                                    asset.name
-                                )));
-                            }
-                        }
+                let sums_body = match checksums_asset {
+                    Some(ref sums_asset) => match https_get_text(&sums_asset.browser_download_url, None) {
+                        Ok(body) => Some(body),
                         Err(e) => {
-                            let _ = tx.send(TaskEvent::Line(format!(
-                                "Note: could not fetch SHA256SUMS.txt ({e}); continuing."
-                            )));
+                            let _ = fs::remove_file(&dst);
+                            let msg = format!(
+                                "Failed to fetch SHA256SUMS.txt ({e}); refusing to execute unverified {}",
+                                asset.name
+                            );
+                            let _ = tx.send(TaskEvent::Line(format!("[err] {msg}")));
+                            let _ = tx.send(TaskEvent::Finished {
+                                ok: false,
+                                summary: msg,
+                            });
+                            return;
                         }
+                    },
+                    None => None,
+                };
+
+                match verify_downloaded_checksum(sums_body.as_deref(), &asset.name, &dst) {
+                    Ok(actual) => {
+                        let _ = tx.send(TaskEvent::Line(format!(
+                            "Verified SHA-256 ({}) [PASS]",
+                            &actual[..16]
+                        )));
+                    }
+                    Err(msg) => {
+                        let _ = fs::remove_file(&dst);
+                        let _ = tx.send(TaskEvent::Line(format!("[err] {msg}")));
+                        let _ = tx.send(TaskEvent::Finished {
+                            ok: false,
+                            summary: msg,
+                        });
+                        return;
                     }
                 }
 

@@ -74,8 +74,9 @@ fn parse_cli(args: &[String]) -> Result<CliOpts, String> {
             "--tag" => {
                 i += 1;
                 if i >= args.len() {
-                    return Err("--tag requires a release tag (e.g. v0.3.0)".to_string());
+                    return Err("--tag requires a release tag (e.g. v1.0.0)".to_string());
                 }
+                dopamine_launcher_core::updater::validate_release_tag(&args[i])?;
                 opts.tag = Some(args[i].clone());
             }
             "--repo" => {
@@ -83,6 +84,7 @@ fn parse_cli(args: &[String]) -> Result<CliOpts, String> {
                 if i >= args.len() {
                     return Err("--repo requires an owner/repo string".to_string());
                 }
+                dopamine_launcher_core::updater::validate_repo_slug(&args[i])?;
                 opts.repo = args[i].clone();
             }
             "--game" => {
@@ -320,5 +322,9 @@ mod tests {
 
         assert!(parse_cli(&["bin".into(), "--bogus".into()]).is_err());
         assert!(parse_cli(&["bin".into(), "--root".into()]).is_err());
+        assert!(parse_cli(&["bin".into(), "--tag".into(), "../evil".into()]).is_err());
+        assert!(parse_cli(&["bin".into(), "--tag".into(), "v1.0.0/bad".into()]).is_err());
+        assert!(parse_cli(&["bin".into(), "--repo".into(), "not-a-slug".into()]).is_err());
+        assert!(parse_cli(&["bin".into(), "--repo".into(), "a/b/c".into()]).is_err());
     }
 }

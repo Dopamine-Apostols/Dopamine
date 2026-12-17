@@ -1,5 +1,6 @@
 use dopamine_launcher_core::updater::{
-    https_download_file, set_executable_0755, write_version_stamp, InstalledVersionStamp,
+    https_download_file, set_executable_0755, validate_release_tag, validate_repo_slug,
+    write_version_stamp, InstalledVersionStamp,
 };
 use flate2::read::GzDecoder;
 use std::fs::{self, File};
@@ -186,6 +187,8 @@ fn pull_via_release_tarball(
     if target_tag.trim().is_empty() {
         return Err("Target release tag is required for standalone tarball update.".to_string());
     }
+    validate_release_tag(target_tag)?;
+    validate_repo_slug(repo)?;
     let url = format!("https://github.com/{repo}/archive/refs/tags/{target_tag}.tar.gz");
     let archive_path = root
         .join("build")
@@ -339,9 +342,24 @@ fn skip_exact<R: Read>(r: &mut R, mut n: u64) -> io::Result<()> {
     Ok(())
 }
 
-/// Pure-Rust streaming tar.gz extractor (ustar + PAX + GNU LongLink) that updates only
-/// allowed open-source directories and preserves user `build/` and `.tools/` data.
+/// Pure-Rust streaming tar.gz extractor (ustar + PAX + GNU LongLink) that extracts allowed
+/// open-source directories to a staging directory and swaps them cleanly, removing stale/deleted
+/// files while preserving `launcher/target`, `build/`, and `.tools/`.
 pub fn extract_source_tar_gz(archive_path: &Path, dest_root: &Path) -> Result<usize, String> {
+    let stage = dest_root.join(format!(".dopamine-update-stage-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&stage);
+    fs::create_dir_all(&stage).map_err(|e| format!("create {}: {e}", stage.display()))?;
+
+    let res = extract_source_tar_gz_staged(archive_path, dest_root, &stage);
+    let _ = fs::remove_dir_all(&stage);
+    res
+}
+
+fn extract_source_tar_gz_staged(
+    archive_path: &Path,
+    dest_root: &Path,
+    stage: &Path,
+) -> Result<usize, String> {
     let file =
         File::open(archive_path).map_err(|e| format!("open {}: {e}", archive_path.display()))?;
     let mut dec = GzDecoder::new(file);
@@ -420,7 +438,7 @@ pub fn extract_source_tar_gz(archive_path: &Path, dest_root: &Path) -> Result<us
             continue;
         }
 
-        let dst = dest_root.join(&rel);
+        let dst = stage.join(&rel);
         if let Some(parent) = dst.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
         }
@@ -447,6 +465,52 @@ pub fn extract_source_tar_gz(archive_path: &Path, dest_root: &Path) -> Result<us
     if extracted == 0 {
         return Err("Release source archive contained no recognized DopamineBH files.".to_string());
     }
+
+    // Swap updated top-level directories cleanly so deleted/renamed files do not accumulate.
+    for dir in ALLOWED_TOP_DIRS {
+        let staged_dir = stage.join(dir);
+        if !staged_dir.is_dir() {
+            continue;
+        }
+        let live_dir = dest_root.join(dir);
+        // Preserve cargo build cache inside launcher/target across the swap.
+        if *dir == "launcher" {
+            let live_target = live_dir.join("target");
+            if live_target.exists() {
+                let staged_target = staged_dir.join("target");
+                if staged_target.exists() {
+                    let _ = fs::remove_dir_all(&staged_target);
+                }
+                fs::rename(&live_target, &staged_target)
+                    .map_err(|e| format!("preserve launcher/target: {e}"))?;
+            }
+        }
+        let backup = stage.join(format!(".old-{dir}"));
+        let had_live = live_dir.exists();
+        if had_live {
+            fs::rename(&live_dir, &backup)
+                .map_err(|e| format!("move old {} aside: {e}", live_dir.display()))?;
+        }
+        if let Err(e) = fs::rename(&staged_dir, &live_dir) {
+            if had_live {
+                let _ = fs::rename(&backup, &live_dir);
+            }
+            return Err(format!("swap {} into place: {e}", live_dir.display()));
+        }
+    }
+
+    // Swap updated allowed root files.
+    for root_file in ALLOWED_ROOT_FILES {
+        let staged_file = stage.join(root_file);
+        if !staged_file.is_file() {
+            continue;
+        }
+        let live_file = dest_root.join(root_file);
+        let _ = fs::remove_file(&live_file);
+        fs::rename(&staged_file, &live_file)
+            .map_err(|e| format!("replace {}: {e}", live_file.display()))?;
+    }
+
     Ok(extracted)
 }
 
@@ -522,6 +586,11 @@ mod tests {
         fs::write(dir.join("build/storage/user.sav"), b"keep-me").unwrap();
         fs::create_dir_all(dir.join(".tools/haxe")).unwrap();
         fs::write(dir.join(".tools/haxe/marker"), b"keep-tool").unwrap();
+        // Pre-existing stale files inside updated dirs must be removed while launcher/target is preserved.
+        fs::create_dir_all(dir.join("pipeline")).unwrap();
+        fs::write(dir.join("pipeline/deleted_old.py"), b"# stale").unwrap();
+        fs::create_dir_all(dir.join("launcher/target/debug")).unwrap();
+        fs::write(dir.join("launcher/target/debug/cache.bin"), b"keep-cargo").unwrap();
 
         let arc = dir.join("release.tar.gz");
         write_test_tar_gz(
@@ -559,6 +628,11 @@ mod tests {
             fs::read(dir.join(".tools/haxe/marker")).unwrap(),
             b"keep-tool"
         );
+        assert_eq!(
+            fs::read(dir.join("launcher/target/debug/cache.bin")).unwrap(),
+            b"keep-cargo"
+        );
+        assert!(!dir.join("pipeline/deleted_old.py").exists());
         assert!(!dir.join(".github").exists());
         let _ = fs::remove_dir_all(&dir);
     }

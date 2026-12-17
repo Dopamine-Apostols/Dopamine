@@ -161,19 +161,77 @@ pub fn validate_https_url(url: &str) -> Result<(), String> {
     }
 }
 
-pub fn parse_version_tuple(raw: &str) -> Option<(u32, u32, u32)> {
+pub fn validate_release_tag(tag: &str) -> Result<(), String> {
+    if tag.is_empty()
+        || tag.contains("..")
+        || !tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
+    {
+        return Err(format!("Invalid release tag: {tag}"));
+    }
+    Ok(())
+}
+
+pub fn validate_repo_slug(repo: &str) -> Result<(), String> {
+    let mut parts = repo.split('/');
+    let (Some(owner), Some(name), None) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(format!("Invalid repository slug (expected owner/repo): {repo}"));
+    };
+    let valid_part = |s: &str| {
+        !s.is_empty()
+            && !s.contains("..")
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+    };
+    if !valid_part(owner) || !valid_part(name) {
+        return Err(format!("Invalid repository slug: {repo}"));
+    }
+    Ok(())
+}
+
+pub fn verify_downloaded_checksum(
+    checksums_body: Option<&str>,
+    asset_name: &str,
+    file_path: &Path,
+) -> Result<String, String> {
+    let body = checksums_body.ok_or_else(|| {
+        format!("Release is missing SHA256SUMS.txt; refusing to execute unverified {asset_name}")
+    })?;
+    let map = parse_sha256sums(body);
+    let expected = map.get(asset_name).ok_or_else(|| {
+        format!("SHA256SUMS.txt has no entry for {asset_name}; refusing to execute")
+    })?;
+    let actual = sha256_file(file_path)?;
+    if actual != *expected {
+        return Err(format!(
+            "SHA-256 mismatch for {asset_name}: expected {expected}, got {actual}"
+        ));
+    }
+    Ok(actual)
+}
+
+pub fn parse_version_tuple(raw: &str) -> Option<(u32, u32, u32, bool)> {
     let cleaned = raw.trim().trim_start_matches(['v', 'V']);
-    let core = cleaned.split(['-', '+', ' ']).next()?;
+    let core_with_pre = cleaned.split(['+', ' ']).next()?;
+    let (core, has_prerelease) = match core_with_pre.split_once('-') {
+        Some((c, pre)) => (c, !pre.is_empty()),
+        None => (core_with_pre, false),
+    };
     let mut parts = core.split('.');
     let major: u32 = parts.next()?.parse().ok()?;
     let minor: u32 = parts.next().unwrap_or("0").parse().ok()?;
     let patch: u32 = parts.next().unwrap_or("0").parse().ok()?;
-    Some((major, minor, patch))
+    Some((major, minor, patch, has_prerelease))
 }
 
 pub fn is_newer_version(installed: &str, latest: &str) -> bool {
     match (parse_version_tuple(installed), parse_version_tuple(latest)) {
-        (Some(cur), Some(lat)) => lat > cur,
+        (Some((cmaj, cmin, cpat, cur_pre)), Some((lmaj, lmin, lpat, lat_pre))) => {
+            let cur = (cmaj, cmin, cpat);
+            let lat = (lmaj, lmin, lpat);
+            lat > cur || (lat == cur && cur_pre && !lat_pre)
+        }
         _ => {
             let a = installed.trim().trim_start_matches(['v', 'V']);
             let b = latest.trim().trim_start_matches(['v', 'V']);
@@ -546,11 +604,17 @@ $resp = Invoke-WebRequest -Uri $env:DOPAMINE_HTTP_URL -Headers $headers -UseBasi
             .env("DOPAMINE_HTTP_ACCEPT", accept.unwrap_or(""))
             .args([
                 "-c",
-                "import os, sys, urllib.request\n\
+                "import os, sys, urllib.error, urllib.request\n\
+                 class HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):\n\
+                     def redirect_request(self, req, fp, code, msg, headers, newurl):\n\
+                         if not newurl.lower().startswith('https://'):\n\
+                             raise urllib.error.URLError(f'Refusing non-HTTPS redirect: {newurl}')\n\
+                         return super().redirect_request(req, fp, code, msg, headers, newurl)\n\
+                 opener = urllib.request.build_opener(HttpsOnlyRedirect)\n\
                  h = {'User-Agent': 'DopamineBH-Updater/1.0'}\n\
                  if os.environ.get('DOPAMINE_HTTP_ACCEPT'): h['Accept'] = os.environ['DOPAMINE_HTTP_ACCEPT']\n\
                  req = urllib.request.Request(os.environ['DOPAMINE_HTTP_URL'], headers=h)\n\
-                 with urllib.request.urlopen(req, timeout=60) as r: sys.stdout.buffer.write(r.read())\n",
+                 with opener.open(req, timeout=60) as r: sys.stdout.buffer.write(r.read())\n",
             ])
             .stdin(Stdio::null());
         let out = cmd
@@ -645,9 +709,15 @@ Invoke-WebRequest -Uri $env:DOPAMINE_HTTP_URL -Headers @{ 'User-Agent' = 'Dopami
                 .env("DOPAMINE_HTTP_OUT", &part)
                 .args([
                     "-c",
-                    "import os, shutil, urllib.request\n\
+                    "import os, shutil, urllib.error, urllib.request\n\
+                     class HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):\n\
+                         def redirect_request(self, req, fp, code, msg, headers, newurl):\n\
+                             if not newurl.lower().startswith('https://'):\n\
+                                 raise urllib.error.URLError(f'Refusing non-HTTPS redirect: {newurl}')\n\
+                             return super().redirect_request(req, fp, code, msg, headers, newurl)\n\
+                     opener = urllib.request.build_opener(HttpsOnlyRedirect)\n\
                      req = urllib.request.Request(os.environ['DOPAMINE_HTTP_URL'], headers={'User-Agent': 'DopamineBH-Updater/1.0'})\n\
-                     with urllib.request.urlopen(req, timeout=300) as r, open(os.environ['DOPAMINE_HTTP_OUT'], 'wb') as out: shutil.copyfileobj(r, out, 1<<20)\n",
+                     with opener.open(req, timeout=300) as r, open(os.environ['DOPAMINE_HTTP_OUT'], 'wb') as out: shutil.copyfileobj(r, out, 1<<20)\n",
                 ])
                 .stdin(Stdio::null());
             let out = cmd
@@ -862,6 +932,10 @@ mod tests {
         assert!(is_newer_version("0.2.1", "v0.3.0"));
         assert!(!is_newer_version("v0.2.1", "v0.2.1"));
         assert!(!is_newer_version("v0.3.0", "v0.2.9"));
+        // Prerelease -> stable upgrade is newer; stable -> prerelease is not.
+        assert!(is_newer_version("v1.0.0-rc.1", "v1.0.0"));
+        assert!(!is_newer_version("v1.0.0", "v1.0.0-rc.1"));
+        assert!(!is_newer_version("v1.0.0-rc.1", "v1.0.0-rc.1"));
 
         assert!(validate_https_url("https://github.com/Dopamine-Apostols/Dopamine/releases/download/v0.3.0/DopamineBH-Updater-linux-x86_64").is_ok());
         assert!(validate_https_url(
@@ -870,6 +944,62 @@ mod tests {
         .is_ok());
         assert!(validate_https_url("http://github.com/evil").is_err());
         assert!(validate_https_url("https://evil.example.com/payload").is_err());
+    }
+
+    #[test]
+    fn checksum_verification_fails_closed_on_missing_or_mismatch() {
+        let dir = std::env::temp_dir().join(format!("dopamine_chk_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("DopamineBH-Updater-linux-x86_64");
+        fs::write(&bin, b"abc").unwrap();
+        let expected = sha256_bytes(b"abc");
+
+        // Missing SHA256SUMS.txt -> error
+        assert!(
+            verify_downloaded_checksum(None, "DopamineBH-Updater-linux-x86_64", &bin).is_err()
+        );
+        // Missing entry in SHA256SUMS.txt -> error
+        let other_sums = format!("{expected}  DopamineBH-Updater-macos-arm64\n");
+        assert!(verify_downloaded_checksum(
+            Some(&other_sums),
+            "DopamineBH-Updater-linux-x86_64",
+            &bin
+        )
+        .is_err());
+        // Mismatched hash -> error
+        let bad_sums = "0000000000000000000000000000000000000000000000000000000000000000  DopamineBH-Updater-linux-x86_64\n";
+        assert!(verify_downloaded_checksum(
+            Some(bad_sums),
+            "DopamineBH-Updater-linux-x86_64",
+            &bin
+        )
+        .is_err());
+        // Matching hash -> ok
+        let good_sums = format!("{expected}  DopamineBH-Updater-linux-x86_64\n");
+        assert_eq!(
+            verify_downloaded_checksum(Some(&good_sums), "DopamineBH-Updater-linux-x86_64", &bin)
+                .expect("matching checksum"),
+            expected
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn release_tag_and_repo_validation() {
+        assert!(validate_release_tag("v1.0.0").is_ok());
+        assert!(validate_release_tag("v1.0.0-rc.1+build.2").is_ok());
+        assert!(validate_release_tag("").is_err());
+        assert!(validate_release_tag("../v1.0.0").is_err());
+        assert!(validate_release_tag("v1.0.0/../../pwn").is_err());
+        assert!(validate_release_tag("v1.0.0?evil=1").is_err());
+
+        assert!(validate_repo_slug("Dopamine-Apostols/Dopamine").is_ok());
+        assert!(validate_repo_slug("org_1/repo.name-2").is_ok());
+        assert!(validate_repo_slug("no-slash").is_err());
+        assert!(validate_repo_slug("a/b/c").is_err());
+        assert!(validate_repo_slug("../evil/repo").is_err());
+        assert!(validate_repo_slug("owner/repo?x=1").is_err());
     }
 
     #[test]

@@ -608,8 +608,7 @@ fn symlink_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
         return Ok(());
     }
     // Non-admin Windows accounts without Developer Mode cannot create symlinks (WinError 1314),
-    // so fall back to an NTFS directory junction via mklink /J (no elevation required).
-    // cmd.exe treats '/' as an option switch, so normalize both paths to backslashes.
+    // so fall back to an NTFS directory junction via PowerShell with env-bound paths (no cmd.exe).
     let target = fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
     let target_str = target.to_string_lossy();
     let clean_target = target_str
@@ -617,8 +616,15 @@ fn symlink_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
         .unwrap_or(&target_str)
         .replace('/', "\\");
     let clean_dst = dst.to_string_lossy().replace('/', "\\");
-    let status = std::process::Command::new("cmd")
-        .args(["/C", "mklink", "/J", &clean_dst, &clean_target])
+    let status = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "New-Item -ItemType Junction -Path $env:DOPAMINE_DST -Target $env:DOPAMINE_SRC | Out-Null",
+        ])
+        .env("DOPAMINE_DST", &clean_dst)
+        .env("DOPAMINE_SRC", &clean_target)
         .output()?;
     if status.status.success() {
         Ok(())
@@ -626,7 +632,7 @@ fn symlink_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
         Err(std::io::Error::new(
             std::io::ErrorKind::Other,
             format!(
-                "mklink /J failed: {}",
+                "New-Item Junction failed: {}",
                 String::from_utf8_lossy(&status.stderr).trim()
             ),
         ))
@@ -777,6 +783,12 @@ mods_root = pathlib.Path(sys.argv[2])
 GAME_DIRS = {"mapart", "images", "bones", "audio", "anims", "fontdata", "backgrounds", "thumbnails", "cupbackgrounds"}
 IGNORED_DOCS = {"readme.txt", "readme.md", "license.txt", "license", "thumbs.db", "desktop.ini"}
 
+SHELL_META = set("&|^%<>")
+
+def validate_mod_name(name: str):
+    if not name or name in (".", "..") or any(ch in SHELL_META or ch in "/\\:" for ch in name):
+        raise ValueError(f"Unsafe characters in mod name: {name}")
+
 def clean_parts(name: str):
     norm = name.replace("\\", "/")
     if norm.startswith("/") or (len(norm) >= 2 and norm[1] == ":"):
@@ -784,6 +796,8 @@ def clean_parts(name: str):
     parts = [p for p in norm.split("/") if p not in ("", ".")]
     if any(p == ".." for p in parts):
         raise ValueError(f"Path traversal in archive: {name}")
+    if any(ch in SHELL_META for p in parts for ch in p):
+        raise ValueError(f"Unsafe shell metacharacter in archive path: {name}")
     if not parts or parts[0] == "__MACOSX" or parts[-1] == ".DS_Store" or parts[-1].startswith("._"):
         return None
     return parts
@@ -801,11 +815,13 @@ def find_rar_tool():
             ("bsdtar", shutil.which("tar")),
         ])
     else:
+        unar = shutil.which("unar")
+        lsar = shutil.which("lsar")
         candidates.extend([
             ("unrar", shutil.which("unrar")),
             ("7z", shutil.which("7z") or shutil.which("7zz")),
             ("bsdtar", shutil.which("bsdtar")),
-            ("unar", shutil.which("unar")),
+            ("unar", unar if lsar else None),
         ])
         if platform.system() == "Darwin":
             candidates.append(("bsdtar", shutil.which("tar")))
@@ -830,8 +846,22 @@ def validate_rar_entries(kind: str, exe: str, rar_path: pathlib.Path):
         if r.returncode != 0:
             raise RuntimeError(r.stderr.strip() or f"bsdtar failed (exit {r.returncode})")
         names = [line.strip() for line in r.stdout.splitlines() if line.strip()]
+    elif kind == "unar":
+        lsar = shutil.which("lsar")
+        if not lsar:
+            raise RuntimeError("lsar is required to validate RAR archives before unar extraction")
+        r = subprocess.run([lsar, "-j", "--", str(rar_path)], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr.strip() or f"lsar failed (exit {r.returncode})")
+        import json
+        payload = json.loads(r.stdout)
+        names = [
+            entry.get("XADFileName", "")
+            for entry in payload.get("lsarContents", [])
+            if entry.get("XADFileName")
+        ]
     else:
-        return
+        raise RuntimeError(f"Unsupported RAR tool: {kind}")
     for n in names:
         clean_parts(n)
 
@@ -897,6 +927,7 @@ try:
     if len(non_doc) == 1 and len(non_doc[0][1]) == 1 and non_doc[0][1][0].lower().endswith(".bmod"):
         src_p, parts = non_doc[0]
         mod_name = parts[0]
+        validate_mod_name(mod_name)
         dst = mods_root / mod_name
         shutil.copy2(src_p, dst)
         print(mod_name)
@@ -914,6 +945,8 @@ try:
     else:
         mod_name = archive_path.stem
         rel_files = files
+
+    validate_mod_name(mod_name)
 
     tmp = pathlib.Path(tempfile.mkdtemp(prefix=".import-", dir=mods_root))
     for src_p, parts in rel_files:
@@ -935,6 +968,19 @@ finally:
     if tmp is not None:
         shutil.rmtree(tmp, ignore_errors=True)
 "#;
+
+fn validate_mod_name(name: &str) -> Result<(), String> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name
+            .chars()
+            .any(|c| matches!(c, '&' | '|' | '^' | '%' | '<' | '>' | '/' | '\\' | ':'))
+    {
+        return Err(format!("Unsafe characters in mod name: {name}"));
+    }
+    Ok(())
+}
 
 pub fn install_mod_archive(
     root: &Path,
@@ -994,6 +1040,7 @@ pub fn install_mod_archive(
                 .ok_or_else(|| "Invalid .bmod file name".to_string())?
                 .to_string_lossy()
                 .to_string();
+            validate_mod_name(&file_name)?;
             let dst = mods_root.join(&file_name);
             fs::copy(archive, &dst).map_err(|e| format!("Failed to copy .bmod: {e}"))?;
             Ok(file_name)
@@ -1009,6 +1056,8 @@ pub fn install_mod_archive(
                 .map(|s| s.to_string_lossy().to_string())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "swf-mod".to_string());
+            validate_mod_name(&file_name)?;
+            validate_mod_name(&stem)?;
             let dir = mods_root.join(&stem);
             fs::create_dir_all(&dir).map_err(|e| format!("Failed to create mod folder: {e}"))?;
             fs::copy(archive, dir.join(&file_name))
@@ -1449,5 +1498,54 @@ mod tests {
                 PathBuf::from(r"D:\SteamLibrary"),
             ]
         );
+    }
+
+    #[test]
+    fn install_mod_archive_rejects_shell_metacharacters() {
+        let base =
+            std::env::temp_dir().join(format!("dopamine_mod_meta_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).expect("create temp root");
+        let py = crate::runner::resolve_python("python3");
+
+        let make_zip = |zip_path: &Path, entry_name: &str| {
+            let script = format!(
+                "import sys, zipfile\nwith zipfile.ZipFile(sys.argv[1], 'w') as z:\n    z.writestr({entry_name:?}, b'data')\n"
+            );
+            let st = std::process::Command::new(&py)
+                .args(["-c", &script])
+                .arg(zip_path)
+                .status()
+                .expect("run python zip builder");
+            assert!(st.success(), "failed building test zip");
+        };
+
+        for bad_dir in ["mod&calc.exe", "mod|whoami", "mod%TEMP%", "mod^x", "mod<in", "mod>out"] {
+            let z = base.join("payload.zip");
+            make_zip(&z, &format!("{bad_dir}/mapArt/bg.jpg"));
+            let err = install_mod_archive(&base, &z, &py)
+                .expect_err(&format!("must reject zip folder {bad_dir}"));
+            assert!(
+                err.to_lowercase().contains("metacharacter") || err.to_lowercase().contains("unsafe"),
+                "unexpected err for {bad_dir}: {err}"
+            );
+            assert!(!base.join("build/mods").join(bad_dir).exists());
+        }
+
+        // Reject metacharacters in direct .bmod / .swf names and validate_mod_name directly.
+        let bad_bmod = base.join("evil&calc.bmod");
+        fs::write(&bad_bmod, b"FWS\x0f\x08\x00\x00\x00").expect("write bad bmod");
+        assert!(install_mod_archive(&base, &bad_bmod, &py).is_err());
+
+        let bad_swf = base.join("evil|pipe.swf");
+        fs::write(&bad_swf, b"FWS\x0f\x08\x00\x00\x00").expect("write bad swf");
+        assert!(install_mod_archive(&base, &bad_swf, &py).is_err());
+
+        assert!(validate_mod_name("CleanMod_1.0").is_ok());
+        assert!(validate_mod_name("mod&calc").is_err());
+        assert!(validate_mod_name("mod|pipe").is_err());
+        assert!(validate_mod_name("mod%PATH%").is_err());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
