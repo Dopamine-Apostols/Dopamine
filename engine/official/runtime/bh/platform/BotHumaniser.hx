@@ -608,7 +608,9 @@ class BotHumaniser {
             brain.InitializeDifficulty();
             captureBaseBrainParams(brain);
             applyBrainProfile(brain);
-        } catch (_:Dynamic) {}
+        } catch (e:Dynamic) {
+            Platform.log("BotHumaniser.onInitDifficulty error: " + Std.string(e));
+        }
         initReentry = false;
         return true;
     }

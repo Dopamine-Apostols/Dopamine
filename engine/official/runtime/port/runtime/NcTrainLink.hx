@@ -136,7 +136,7 @@ class NcTrainLink {
         if (m == null) return;
         var kind = Std.string(m.t);
         if (m.v != PROTOCOL) {
-            peerMismatch.set(from, Std.int(m.v));
+            peerMismatch.set(from, Std.isOfType(m.v, Int) ? (m.v : Int) : -1);
             peerSeen.remove(from);
             if (kind != "ping" && kind != "pong") {
                 say("Version mismatch with " + friendName(from) + " (protocol " + m.v + " vs " + PROTOCOL + ") - update both clients");

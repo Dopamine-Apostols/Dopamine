@@ -72,8 +72,8 @@ def load_config() -> dict:
             cfg.update(loaded)
             if not has_online_mode and cfg.get("offlineMode"):
                 cfg["onlineMode"] = "offline"
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"Warning: failed to parse {p} ({exc}); using default config.", file=sys.stderr)
     return cfg
 
 
@@ -486,24 +486,32 @@ def cmd_test(args: argparse.Namespace) -> int:
             rc |= subprocess.call([sys.executable, "-m", "unittest", "discover", "-s", "pipeline/tests"], cwd=ROOT)
 
     # 3. Rust OS launcher workspace tests (core + linux + macos + windows)
-    if (ROOT / "launcher" / "Cargo.toml").exists() and shutil.which("cargo"):
-        print("=== Running Rust launcher workspace tests ===", flush=True)
-        if use_cov:
-            chk = subprocess.run(["cargo", "llvm-cov", "--version"], capture_output=True)
-            if chk.returncode != 0:
-                print("=== FAILED: 'cargo-llvm-cov' not installed (cargo install cargo-llvm-cov) ===", file=sys.stderr, flush=True)
-                rc |= 1
-            else:
-                lcov_out = cov_dir / "rust.lcov"
-                rust_rc = subprocess.call(
-                    ["cargo", "llvm-cov", "--workspace", "--lcov", "--output-path", str(lcov_out)],
-                    cwd=ROOT / "launcher",
-                )
-                rc |= rust_rc
-                if rust_rc == 0:
-                    print(f"Rust coverage written: {lcov_out}", flush=True)
+    if (ROOT / "launcher" / "Cargo.toml").exists():
+        if not shutil.which("cargo"):
+            print(
+                "=== FAILED: 'cargo' not found on PATH; cannot run Rust launcher workspace tests ===",
+                file=sys.stderr,
+                flush=True,
+            )
+            rc |= 1
         else:
-            rc |= subprocess.call(["cargo", "test", "--workspace"], cwd=ROOT / "launcher")
+            print("=== Running Rust launcher workspace tests ===", flush=True)
+            if use_cov:
+                chk = subprocess.run(["cargo", "llvm-cov", "--version"], capture_output=True)
+                if chk.returncode != 0:
+                    print("=== FAILED: 'cargo-llvm-cov' not installed (cargo install cargo-llvm-cov) ===", file=sys.stderr, flush=True)
+                    rc |= 1
+                else:
+                    lcov_out = cov_dir / "rust.lcov"
+                    rust_rc = subprocess.call(
+                        ["cargo", "llvm-cov", "--workspace", "--lcov", "--output-path", str(lcov_out)],
+                        cwd=ROOT / "launcher",
+                    )
+                    rc |= rust_rc
+                    if rust_rc == 0:
+                        print(f"Rust coverage written: {lcov_out}", flush=True)
+            else:
+                rc |= subprocess.call(["cargo", "test", "--workspace"], cwd=ROOT / "launcher")
     return 0 if rc == 0 else 1
 
 
@@ -719,7 +727,7 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--seconds", type=float, default=None)
     p_run.add_argument("--shots", nargs="*", default=None)
     p_run.add_argument("--fps", type=int, default=None)
-    p_run.add_argument("--vsync", action="store_true", default=None)
+    p_run.add_argument("--vsync", action=argparse.BooleanOptionalAction, default=None)
     p_run.add_argument("--renderer", choices=("metal", "opengl", "dx11", "dx12", "vulkan"), default=None)
     p_run.add_argument("--overlay", choices=("off", "compact", "full"), default=None)
     p_run.add_argument("--overlay-pos", choices=("top-left", "top-right", "bottom-left", "bottom-right"), default=None)

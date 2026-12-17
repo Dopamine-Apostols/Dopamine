@@ -472,52 +472,61 @@ def rewrite_c_manifest(files: list[str], c_path: Path = C_MANIFEST, kind: str = 
 # ------------------------------------------------------------------- checks
 
 def _pe_exports(dll_path: Path) -> set[str]:
-    blob = dll_path.read_bytes()
-    if len(blob) < 0x40 or blob[:2] != b"MZ":
-        return set()
-    pe = struct.unpack_from("<I", blob, 0x3C)[0]
-    if pe + 24 > len(blob) or blob[pe:pe + 4] != b"PE\x00\x00":
-        return set()
-    _mach, nsec = struct.unpack_from("<HH", blob, pe + 4)
-    opt_sz = struct.unpack_from("<H", blob, pe + 20)[0]
-    opt = pe + 24
-    magic = struct.unpack_from("<H", blob, opt)[0]
-    dd = opt + (112 if magic == 0x20B else 96)
-    exp_rva, _exp_sz = struct.unpack_from("<II", blob, dd)
-    if not exp_rva:
-        return set()
-    secs: list[tuple[int, int, int]] = []
-    soff = opt + opt_sz
-    for i in range(nsec):
-        _name, vsz, vrva, rsz, rptr = struct.unpack_from("<8sIIII", blob, soff + i * 40)
-        secs.append((vrva, max(vsz, rsz), rptr))
+    try:
+        blob = dll_path.read_bytes()
+        if len(blob) < 0x40 or blob[:2] != b"MZ":
+            return set()
+        pe = struct.unpack_from("<I", blob, 0x3C)[0]
+        if pe + 24 > len(blob) or blob[pe:pe + 4] != b"PE\x00\x00":
+            return set()
+        _mach, nsec = struct.unpack_from("<HH", blob, pe + 4)
+        opt_sz = struct.unpack_from("<H", blob, pe + 20)[0]
+        opt = pe + 24
+        if opt + 2 > len(blob):
+            return set()
+        magic = struct.unpack_from("<H", blob, opt)[0]
+        dd = opt + (112 if magic == 0x20B else 96)
+        if dd + 8 > len(blob):
+            return set()
+        exp_rva, _exp_sz = struct.unpack_from("<II", blob, dd)
+        if not exp_rva:
+            return set()
+        secs: list[tuple[int, int, int]] = []
+        soff = opt + opt_sz
+        if soff + nsec * 40 > len(blob):
+            return set()
+        for i in range(nsec):
+            _name, vsz, vrva, rsz, rptr = struct.unpack_from("<8sIIII", blob, soff + i * 40)
+            secs.append((vrva, max(vsz, rsz), rptr))
 
-    def r2o(rva: int) -> int | None:
-        for vrva, sz, rptr in secs:
-            if vrva <= rva < vrva + sz:
-                return rptr + (rva - vrva)
-        return None
+        def r2o(rva: int) -> int | None:
+            for vrva, sz, rptr in secs:
+                if vrva <= rva < vrva + sz:
+                    return rptr + (rva - vrva)
+            return None
 
-    eo = r2o(exp_rva)
-    if eo is None or eo + 40 > len(blob):
+        eo = r2o(exp_rva)
+        if eo is None or eo + 40 > len(blob):
+            return set()
+        nnames, = struct.unpack_from("<I", blob, eo + 24)
+        names_rva, = struct.unpack_from("<I", blob, eo + 32)
+        no = r2o(names_rva)
+        if no is None:
+            return set()
+        out: set[str] = set()
+        for i in range(nnames):
+            if no + i * 4 + 4 > len(blob):
+                break
+            nrva, = struct.unpack_from("<I", blob, no + i * 4)
+            off = r2o(nrva)
+            if off is None:
+                continue
+            end = blob.find(b"\x00", off)
+            if end > off:
+                out.add(blob[off:end].decode("ascii", "replace"))
+        return out
+    except (OSError, struct.error):
         return set()
-    nnames, = struct.unpack_from("<I", blob, eo + 24)
-    names_rva, = struct.unpack_from("<I", blob, eo + 32)
-    no = r2o(names_rva)
-    if no is None:
-        return set()
-    out: set[str] = set()
-    for i in range(nnames):
-        if no + i * 4 + 4 > len(blob):
-            break
-        nrva, = struct.unpack_from("<I", blob, no + i * 4)
-        off = r2o(nrva)
-        if off is None:
-            continue
-        end = blob.find(b"\x00", off)
-        if end > off:
-            out.add(blob[off:end].decode("ascii", "replace"))
-    return out
 
 
 def check_symbols(lib: Path) -> tuple[list[str], list[str]]:
