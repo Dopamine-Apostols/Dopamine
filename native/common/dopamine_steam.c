@@ -313,10 +313,15 @@ static int g_p2p_state = 0; /* 0 = unopened, 1 = ready, <0 = error */
 static uint64_t g_p2p_requests[DS_P2P_MAX_REQUESTS];
 static int g_p2p_request_count = 0;
 #ifdef _WIN32
+static INIT_ONCE g_p2p_lock_once = INIT_ONCE_STATIC_INIT;
 static CRITICAL_SECTION g_p2p_lock;
-static int g_p2p_lock_inited = 0;
+static BOOL CALLBACK ds_p2p_lock_init_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once; (void)param; (void)ctx;
+    InitializeCriticalSection(&g_p2p_lock);
+    return TRUE;
+}
 static void ds_p2p_lock_init(void) {
-    if (!g_p2p_lock_inited) { InitializeCriticalSection(&g_p2p_lock); g_p2p_lock_inited = 1; }
+    InitOnceExecuteOnce(&g_p2p_lock_once, ds_p2p_lock_init_cb, NULL, NULL);
 }
 static void ds_p2p_lock(void) { ds_p2p_lock_init(); EnterCriticalSection(&g_p2p_lock); }
 static void ds_p2p_unlock(void) { LeaveCriticalSection(&g_p2p_lock); }
@@ -1616,6 +1621,7 @@ static int ds_mac_init_session(int need_attestation) {
         *(void **)(&g_api.field) = dlsym(g_lib, name);                             \
         if (!g_api.field) {                                                        \
             fprintf(stderr, "steam: missing symbol %s\n", name);                   \
+            dopamine_steam_shutdown();                                             \
             if (need_attestation) g_state = -1;                                    \
             return 0;                                                              \
         }                                                                          \
@@ -1634,8 +1640,8 @@ static int ds_mac_init_session(int need_attestation) {
     DS_SYM(language, "SteamAPI_ISteamApps_GetCurrentGameLanguage");
 #undef DS_SYM
 
-    if (!ds_appid_init()) { if (need_attestation) g_state = -1; return 0; }
-    if (need_attestation && !ds_build_userdata()) { g_state = -1; return 0; }
+    if (!ds_appid_init()) { dopamine_steam_shutdown(); if (need_attestation) g_state = -1; return 0; }
+    if (need_attestation && !ds_build_userdata()) { dopamine_steam_shutdown(); g_state = -1; return 0; }
     ds_persona_id();
     g_inited = 1;
     fprintf(stderr, "steam: base=%s appid=%s\n", g_base, g_appid);

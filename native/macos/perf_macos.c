@@ -45,7 +45,15 @@ double dopamine_platform_default_overshoot_ns(void) {
 static void macos_crash_handler(int sig) {
     void *frames[32];
     int n = backtrace(frames, 32);
-    fprintf(stderr, "\n=== DOPAMINE CRASH signal %d ===\n", sig);
+    char msg[64] = "\n=== DOPAMINE CRASH signal ";
+    size_t pos = 27;
+    int s = sig < 0 ? 0 : sig;
+    char digits[12];
+    int nd = 0;
+    do { digits[nd++] = (char)('0' + (s % 10)); s /= 10; } while (s > 0 && nd < 12);
+    while (nd > 0 && pos < sizeof(msg) - 6) msg[pos++] = digits[--nd];
+    msg[pos++] = ' '; msg[pos++] = '='; msg[pos++] = '='; msg[pos++] = '='; msg[pos++] = '\n';
+    (void)!write(STDERR_FILENO, msg, pos);
     backtrace_symbols_fd(frames, n, STDERR_FILENO);
     _exit(128 + sig);
 }
@@ -67,7 +75,7 @@ int dopamine_platform_boost_thread(int realtime_hint) {
         policy.computation = (uint32_t)ns_to_mach(1500000ULL);  /* 1.5ms budget */
         policy.constraint = (uint32_t)ns_to_mach(3500000ULL);   /* 3.5ms max deadline */
         policy.preemptible = TRUE;
-        kern_return_t kr = thread_policy_set(mach_thread_self(), THREAD_TIME_CONSTRAINT_POLICY,
+        kern_return_t kr = thread_policy_set(pthread_mach_thread_np(pthread_self()), THREAD_TIME_CONSTRAINT_POLICY,
                                              (thread_policy_t)&policy, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
         if (kr == KERN_SUCCESS) return 1;
     }

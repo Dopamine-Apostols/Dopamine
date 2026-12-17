@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -270,14 +271,25 @@ int dopamine_platform_audio_helper_call(const char *fn_name, uint8_t sync, const
 
 int dopamine_platform_shell_open(const char *path) {
     pid_t pid = fork();
-    if (pid == 0) { execlp("open", "open", path, (char *)NULL); _exit(127); }
-    return pid > 0 ? 33 : 0;
+    if (pid == 0) {
+        pid_t gpid = fork();
+        if (gpid == 0) {
+            execlp("open", "open", path, (char *)NULL);
+            _exit(127);
+        }
+        _exit(0);
+    }
+    if (pid > 0) {
+        waitpid(pid, NULL, 0);
+        return 33;
+    }
+    return 0;
 }
 
 double dopamine_platform_thread_user_ms(void) {
     thread_basic_info_data_t info;
     mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
-    if (thread_info(mach_thread_self(), THREAD_BASIC_INFO, (thread_info_t)&info, &count) == KERN_SUCCESS) {
+    if (thread_info(pthread_mach_thread_np(pthread_self()), THREAD_BASIC_INFO, (thread_info_t)&info, &count) == KERN_SUCCESS) {
         return (double)info.user_time.seconds * 1000.0 + (double)info.user_time.microseconds * 0.001;
     }
     return 0.0;
@@ -286,7 +298,7 @@ double dopamine_platform_thread_user_ms(void) {
 double dopamine_platform_thread_kernel_ms(void) {
     thread_basic_info_data_t info;
     mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
-    if (thread_info(mach_thread_self(), THREAD_BASIC_INFO, (thread_info_t)&info, &count) == KERN_SUCCESS) {
+    if (thread_info(pthread_mach_thread_np(pthread_self()), THREAD_BASIC_INFO, (thread_info_t)&info, &count) == KERN_SUCCESS) {
         return (double)info.system_time.seconds * 1000.0 + (double)info.system_time.microseconds * 0.001;
     }
     return 0.0;

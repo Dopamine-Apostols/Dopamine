@@ -60,6 +60,8 @@ extern FREResult FRESetArrayElementAt(FREObject arrayOrVector, uint32_t index, F
 extern FREResult FREGetArrayElementAt(FREObject arrayOrVector, uint32_t index, FREObject *value);
 extern FREResult FRENewObject(const uint8_t *className, uint32_t argc, FREObject argv[], FREObject *object, FREObject *thrown);
 extern FREResult FRESetObjectProperty(FREObject object, const uint8_t *name, FREObject val, FREObject *thrown);
+extern FREResult FRECallObjectMethod(FREObject object, const uint8_t *methodName, uint32_t argc, FREObject argv[], FREObject *result, FREObject *thrown);
+extern FREResult FRESetArrayLength(FREObject arrayOrVector, uint32_t length);
 extern FREResult FREAcquireByteArray(FREObject object, FREByteArray *ba);
 extern FREResult FREReleaseByteArray(FREObject object);
 extern FREResult FREDispatchStatusEventAsync(FREContext ctx, const uint8_t *code, const uint8_t *level);
@@ -107,6 +109,24 @@ static void test_fre_shim(void) {
     assert(ctx_out == &fake_ctx && strcmp(code, "1") == 0 && strcmp(level, "OK") == 0);
     ncfre_free(code);
     ncfre_free(level);
+
+    /* Negative bounds checks on FRE array, ByteArray, and writeBytes overflow */
+    assert(FRESetArrayLength(arr, 0x7FFFFFFFu) == FRE_INSUFFICIENT_MEMORY);
+    FREObject huge_len = NULL;
+    assert(FRENewObjectFromUint32(0x7FFFFFFFu, &huge_len) == FRE_OK);
+    assert(FRESetObjectProperty(ba, (const uint8_t *)"length", huge_len, NULL) == FRE_INSUFFICIENT_MEMORY);
+    FREObject dst_ba = NULL, pos_obj = NULL, off_obj = NULL, copy_len_obj = NULL;
+    assert(FRENewObject((const uint8_t *)"flash.utils.ByteArray", 0, NULL, &dst_ba, NULL) == FRE_OK);
+    assert(FRENewObjectFromUint32(0xFFFFFFF8u, &pos_obj) == FRE_OK);
+    assert(FRESetObjectProperty(dst_ba, (const uint8_t *)"position", pos_obj, NULL) == FRE_OK);
+    assert(FRENewObjectFromUint32(0, &off_obj) == FRE_OK);
+    assert(FRENewObjectFromUint32(16, &copy_len_obj) == FRE_OK);
+    FREObject wb_args[3] = { ba, off_obj, copy_len_obj };
+    assert(FRECallObjectMethod(dst_ba, (const uint8_t *)"writeBytes", 3, wb_args, NULL, NULL) == FRE_INSUFFICIENT_MEMORY);
+    assert(FRENewObjectFromUint32(100, &off_obj) == FRE_OK);
+    wb_args[1] = off_obj;
+    assert(FRECallObjectMethod(dst_ba, (const uint8_t *)"writeBytes", 3, wb_args, NULL, NULL) == FRE_INVALID_ARGUMENT);
+
     ncfre_reset();
     printf("[PASS] FRE ABI shim\n");
 }
@@ -140,6 +160,38 @@ static void test_ipc_codec(void) {
     assert(v1 && v1->type == BHFRE_STRING && v1->length == 8 && strcmp((const char *)v1->s, "Init.bnk") == 0);
     assert(v2 && v2->type == NCFRE_BOOL && v2->u == 1);
     dopamine_arena_free(&arena);
+
+    /* Negative bounds tests: signed int wrap on length (0xFFFFFFFF) and recursion depth > 16 */
+    {
+        DopamineArena neg_arena = {0};
+        uint8_t bad_str[5] = { BHFRE_STRING, 0xFF, 0xFF, 0xFF, 0xFF };
+        int p = 0;
+        BhFreValue *vs = dopamine_decode_fre_arg(&neg_arena, bad_str, (int)sizeof(bad_str), &p);
+        assert(vs && vs->type == BHFRE_NULL);
+
+        uint8_t bad_bytes[9] = { NCFRE_BYTES, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0 };
+        p = 0;
+        BhFreValue *vb = dopamine_decode_fre_arg(&neg_arena, bad_bytes, (int)sizeof(bad_bytes), &p);
+        assert(vb && vb->type == BHFRE_NULL);
+
+        uint8_t bad_arr[5] = { BHFRE_ARRAY, 0xFF, 0xFF, 0xFF, 0xFF };
+        p = 0;
+        BhFreValue *va = dopamine_decode_fre_arg(&neg_arena, bad_arr, (int)sizeof(bad_arr), &p);
+        assert(va && va->type == BHFRE_NULL);
+
+        /* 20 nested 1-element arrays must cap cleanly at depth 16 without stack overflow */
+        uint8_t deep[20 * 5 + 1];
+        for (int i = 0; i < 20; i++) {
+            deep[i * 5 + 0] = BHFRE_ARRAY;
+            uint32_t one = 1;
+            memcpy(deep + i * 5 + 1, &one, 4);
+        }
+        deep[20 * 5] = BHFRE_NULL;
+        p = 0;
+        BhFreValue *vd = dopamine_decode_fre_arg(&neg_arena, deep, (int)sizeof(deep), &p);
+        assert(vd != NULL);
+        dopamine_arena_free(&neg_arena);
+    }
     printf("[PASS] Audio IPC wire codec\n");
 }
 
@@ -270,6 +322,13 @@ static void test_udp_ringbuffer(void) {
     int a = dopamine_udp_open("127.0.0.1", 0, &port_a);
     int b = dopamine_udp_open("127.0.0.1", 0, &port_b);
     assert(a >= 0 && b >= 0 && port_a > 0 && port_b > 0);
+    /* Null/non-positive buffer guards must return 0 safely */
+    assert(dopamine_udp_pop(b, NULL, 128, NULL, NULL, NULL) == 0);
+    {
+        uint8_t tiny[4];
+        assert(dopamine_udp_pop(b, tiny, 0, NULL, NULL, NULL) == 0);
+        assert(dopamine_udp_pop(b, tiny, -5, NULL, NULL, NULL) == 0);
+    }
 
     const uint32_t loopback = 0x7F000001u;
     for (int i = 0; i < 32; i++) {
@@ -466,7 +525,81 @@ static void test_metal_driver(void) {
 }
 #endif
 
-#ifndef _WIN32
+#ifdef _WIN32
+static int read_all_pipe(HANDLE h, void *buf, int len) {
+    uint8_t *p = (uint8_t *)buf;
+    int got = 0;
+    while (got < len) {
+        DWORD rd = 0;
+        if (!ReadFile(h, p + got, (DWORD)(len - got), &rd, NULL) || rd == 0) return 0;
+        got += (int)rd;
+    }
+    return 1;
+}
+
+static void test_discord_ipc(void) {
+    char base[128];
+    wchar_t pipe_path[160];
+    DWORD pid = GetCurrentProcessId();
+    snprintf(base, sizeof(base), "\\\\?\\pipe\\dopamine-discord-test-%lu-", (unsigned long)pid);
+    _snwprintf(pipe_path, 160, L"\\\\?\\pipe\\dopamine-discord-test-%lu-0", (unsigned long)pid);
+
+    HANDLE hpipe = CreateNamedPipeW(
+        pipe_path,
+        PIPE_ACCESS_DUPLEX,
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+        1, 4096, 4096, 2000, NULL
+    );
+    assert(hpipe != INVALID_HANDLE_VALUE);
+
+    dopamine_discord_set_pipe_override(base);
+    dopamine_discord_update("828146347348721694", "{\"details\":\"Playing Ranked 1v1\",\"instance\":false}");
+
+    BOOL connected = ConnectNamedPipe(hpipe, NULL) ? TRUE : (GetLastError() == ERROR_PIPE_CONNECTED);
+    assert(connected);
+
+    uint8_t hdr[8];
+    assert(read_all_pipe(hpipe, hdr, 8));
+    uint32_t op = (uint32_t)hdr[0] | ((uint32_t)hdr[1] << 8) | ((uint32_t)hdr[2] << 16) | ((uint32_t)hdr[3] << 24);
+    uint32_t plen = (uint32_t)hdr[4] | ((uint32_t)hdr[5] << 8) | ((uint32_t)hdr[6] << 16) | ((uint32_t)hdr[7] << 24);
+    assert(op == 0 && plen > 0 && plen < 256);
+    char body[512];
+    assert(read_all_pipe(hpipe, body, (int)plen));
+    body[plen] = '\0';
+    assert(strstr(body, "828146347348721694") != NULL);
+
+    const char *ready = "{\"cmd\":\"DISPATCH\",\"evt\":\"READY\",\"data\":{}}";
+    uint32_t rlen = (uint32_t)strlen(ready);
+    uint8_t rhdr[8] = {1, 0, 0, 0, (uint8_t)(rlen & 0xFF), (uint8_t)((rlen >> 8) & 0xFF), 0, 0};
+    DWORD wr = 0;
+    assert(WriteFile(hpipe, rhdr, 8, &wr, NULL) && wr == 8);
+    assert(WriteFile(hpipe, ready, rlen, &wr, NULL) && wr == rlen);
+
+    assert(read_all_pipe(hpipe, hdr, 8));
+    op = (uint32_t)hdr[0] | ((uint32_t)hdr[1] << 8) | ((uint32_t)hdr[2] << 16) | ((uint32_t)hdr[3] << 24);
+    plen = (uint32_t)hdr[4] | ((uint32_t)hdr[5] << 8) | ((uint32_t)hdr[6] << 16) | ((uint32_t)hdr[7] << 24);
+    assert(op == 1 && plen > 0 && plen < sizeof(body) - 1);
+    assert(read_all_pipe(hpipe, body, (int)plen));
+    body[plen] = '\0';
+    assert(strstr(body, "\"cmd\":\"SET_ACTIVITY\"") != NULL);
+    assert(strstr(body, "Playing Ranked 1v1") != NULL);
+    assert(dopamine_discord_is_connected() == 1);
+
+    dopamine_discord_shutdown();
+    assert(read_all_pipe(hpipe, hdr, 8));
+    op = (uint32_t)hdr[0] | ((uint32_t)hdr[1] << 8) | ((uint32_t)hdr[2] << 16) | ((uint32_t)hdr[3] << 24);
+    plen = (uint32_t)hdr[4] | ((uint32_t)hdr[5] << 8) | ((uint32_t)hdr[6] << 16) | ((uint32_t)hdr[7] << 24);
+    assert(op == 1 && plen > 0 && plen < sizeof(body) - 1);
+    assert(read_all_pipe(hpipe, body, (int)plen));
+    body[plen] = '\0';
+    assert(strstr(body, "\"activity\":null") != NULL);
+
+    DisconnectNamedPipe(hpipe);
+    CloseHandle(hpipe);
+    dopamine_discord_set_pipe_override(NULL);
+    printf("[PASS] Native Discord IPC handshake, SET_ACTIVITY & shutdown clear\n");
+}
+#else
 static int read_all_fd(int fd, void *buf, int len, int timeout_ms) {
     uint8_t *p = (uint8_t *)buf;
     int got = 0;
@@ -607,9 +740,7 @@ int main(int argc, char **argv) {
     test_system_metrics();
     test_frame_pacer_120hz();
     test_udp_ringbuffer();
-#ifndef _WIN32
     test_discord_ipc();
-#endif
 #ifdef __APPLE__
     test_metal_driver();
 #endif

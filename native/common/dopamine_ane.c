@@ -5,6 +5,7 @@
  * thread profiling, display metrics, and shell helpers to native/{macos,linux,windows}/ane_<os>.c.
  */
 #include <hl.h>
+#include <limits.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -26,57 +27,59 @@
  * Shared FRE Wire Codec (BytesOutput/BytesInput <-> BhFreValue)
  * ============================================================================ */
 
-static BhFreValue *decode_val(DopamineArena *a, const unsigned char *buf, int len, int *pos) {
+static BhFreValue *decode_val_depth(DopamineArena *a, const unsigned char *buf, int len, int *pos, int depth) {
     BhFreValue *v;
-    if (*pos >= len) return NULL;
+    if (!buf || !pos || *pos < 0 || *pos >= len) return NULL;
     v = (BhFreValue *)dopamine_arena_alloc(a, sizeof(BhFreValue));
     if (!v) return NULL;
+    if (depth > 16) { v->type = BHFRE_NULL; return v; }
     v->type = buf[(*pos)++];
     switch (v->type) {
     case BHFRE_UINT:
     case NCFRE_INT:
-        if (*pos + 4 > len) { v->type = BHFRE_NULL; return v; }
+        if (len - *pos < 4) { v->type = BHFRE_NULL; return v; }
         memcpy(&v->u, buf + *pos, 4);
         *pos += 4;
         break;
     case NCFRE_BOOL:
-        if (*pos + 1 > len) { v->type = BHFRE_NULL; return v; }
+        if (len - *pos < 1) { v->type = BHFRE_NULL; return v; }
         v->u = buf[(*pos)++] ? 1u : 0u;
         break;
     case BHFRE_DOUBLE:
-        if (*pos + 8 > len) { v->type = BHFRE_NULL; return v; }
+        if (len - *pos < 8) { v->type = BHFRE_NULL; return v; }
         memcpy(&v->d, buf + *pos, 8);
         *pos += 8;
         break;
     case BHFRE_STRING: {
-        if (*pos + 4 > len) { v->type = BHFRE_NULL; return v; }
+        if (len - *pos < 4) { v->type = BHFRE_NULL; return v; }
         memcpy(&v->length, buf + *pos, 4);
         *pos += 4;
-        if (*pos + (int)v->length > len) { v->type = BHFRE_NULL; return v; }
+        if (v->length > (uint32_t)(len - *pos)) { v->type = BHFRE_NULL; v->length = 0; return v; }
         uint8_t *s = (uint8_t *)dopamine_arena_alloc(a, (size_t)v->length + 1);
-        if (!s) { v->type = BHFRE_NULL; return v; }
+        if (!s) { v->type = BHFRE_NULL; v->length = 0; return v; }
         if (v->length > 0) memcpy(s, buf + *pos, v->length);
         *pos += (int)v->length;
         v->s = s;
         break;
     }
     case BHFRE_ARRAY: {
-        if (*pos + 4 > len) { v->type = BHFRE_NULL; return v; }
+        if (len - *pos < 4) { v->type = BHFRE_NULL; return v; }
         memcpy(&v->length, buf + *pos, 4);
         *pos += 4;
+        if (depth >= 16 || v->length > (uint32_t)(len - *pos)) { v->type = BHFRE_NULL; v->length = 0; return v; }
         v->items = (BhFreValue **)dopamine_arena_alloc(a, sizeof(BhFreValue *) * ((size_t)v->length + 1));
-        if (!v->items) { v->type = BHFRE_NULL; return v; }
-        for (uint32_t i = 0; i < v->length; i++) v->items[i] = decode_val(a, buf, len, pos);
+        if (!v->items) { v->type = BHFRE_NULL; v->length = 0; return v; }
+        for (uint32_t i = 0; i < v->length; i++) v->items[i] = decode_val_depth(a, buf, len, pos, depth + 1);
         break;
     }
     case NCFRE_BYTES: {
         uint32_t capacity;
         uint8_t *data;
-        if (*pos + 8 > len) { v->type = BHFRE_NULL; return v; }
+        if (len - *pos < 8) { v->type = BHFRE_NULL; return v; }
         memcpy(&v->length, buf + *pos, 4);
         memcpy(&v->u, buf + *pos + 4, 4);
         *pos += 8;
-        if (*pos + (int)v->length > len) { v->type = BHFRE_NULL; return v; }
+        if (v->length > (uint32_t)(len - *pos)) { v->type = BHFRE_NULL; v->length = 0; return v; }
         capacity = v->length < 64 ? 64 : v->length;
         data = (uint8_t *)calloc(1, capacity);
         if (data && v->length > 0) memcpy(data, buf + *pos, v->length);
@@ -94,13 +97,36 @@ static BhFreValue *decode_val(DopamineArena *a, const unsigned char *buf, int le
     return v;
 }
 
+static BhFreValue *decode_val(DopamineArena *a, const unsigned char *buf, int len, int *pos) {
+    return decode_val_depth(a, buf, len, pos, 0);
+}
+
+static void free_decoded_bytes(BhFreValue *v, int depth) {
+    if (!v || depth > 16) return;
+    if (v->type == NCFRE_BYTES && v->s) {
+        free((void *)v->s);
+        v->s = NULL;
+    } else if (v->type == BHFRE_ARRAY && v->items) {
+        for (uint32_t i = 0; i < v->length; i++) {
+            free_decoded_bytes(v->items[i], depth + 1);
+        }
+    }
+}
+
 typedef struct { unsigned char *data; int length, capacity; } OutBuf;
 
 static void out_put(OutBuf *o, const void *bytes, int n) {
+    if (n <= 0 || !bytes) return;
+    if (o->length > INT_MAX - n) return;
     if (o->length + n > o->capacity) {
         int cap = o->capacity ? o->capacity : 256;
-        while (cap < o->length + n) cap *= 2;
-        o->data = (unsigned char *)realloc(o->data, (size_t)cap);
+        while (cap < o->length + n) {
+            if (cap > INT_MAX / 2) { cap = o->length + n; break; }
+            cap *= 2;
+        }
+        unsigned char *grown = (unsigned char *)realloc(o->data, (size_t)cap);
+        if (!grown) return;
+        o->data = grown;
         o->capacity = cap;
     }
     memcpy(o->data + o->length, bytes, (size_t)n);
@@ -227,6 +253,7 @@ HL_PRIM double bhsound_call(vbyte *name, vbyte *args, int length) {
             break;
         }
     }
+    for (uint32_t k = 0; k < argc; k++) free_decoded_bytes(argv[k], 0);
     dopamine_arena_free(&arena);
     ncfre_reset();
     return out;
@@ -459,10 +486,7 @@ HL_PRIM vbyte *ncane_call(int handle, vbyte *name, vbyte *args, int length, int 
         break;
     }
     for (uint32_t k = 0; k < argc; k++) {
-        if (argv[k] && argv[k]->type == NCFRE_BYTES && argv[k]->s) {
-            free((void *)argv[k]->s);
-            argv[k]->s = NULL;
-        }
+        free_decoded_bytes(argv[k], 0);
     }
     dopamine_arena_free(&arena);
     ncfre_reset();
@@ -553,6 +577,10 @@ HL_PRIM vbyte *ncane_documents_directory(int *out_length) {
     char buf[1024];
     int n = dopamine_platform_documents_dir(buf, sizeof(buf));
     if (n <= 0) { *out_length = 0; return NULL; }
+    if (n >= (int)sizeof(buf)) {
+        n = (int)sizeof(buf) - 1;
+        buf[n] = '\0';
+    }
     vbyte *res = hl_alloc_bytes(n + 1);
     memcpy(res, buf, (size_t)n + 1);
     *out_length = n;

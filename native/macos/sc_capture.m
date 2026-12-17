@@ -132,6 +132,13 @@ static void on_sig(int sig) { (void)sig; g_stop = 1; }
         if (!self.prevBuf || self.prevW != rw || self.prevH != rh) {
             free(self.prevBuf);
             self.prevBuf = (uint8_t *)malloc(need);
+            if (!self.prevBuf) {
+                self.prevBufSize = 0;
+                self.prevW = 0;
+                self.prevH = 0;
+                CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+                return;
+            }
             self.prevBufSize = need;
             self.prevW = rw;
             self.prevH = rh;

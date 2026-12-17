@@ -946,6 +946,13 @@ static void dmtl_core_dispose(void) {
     @autoreleasepool {
         if (!G.initialized) return;
         dmtl_flush_and_wait();
+        if (G.queue) {
+            id<MTLCommandBuffer> fence = [G.queue commandBuffer];
+            if (fence) {
+                [fence commit];
+                [fence waitUntilCompleted];
+            }
+        }
         if (G.sem_acquired) {
             dispatch_semaphore_signal(G.in_flight_sem);
             G.sem_acquired = 0;

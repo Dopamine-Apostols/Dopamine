@@ -13,13 +13,21 @@
 #ifdef _WIN32
 #include <windows.h>
 typedef CRITICAL_SECTION fre_mutex_t;
-static void fre_mutex_init(fre_mutex_t *m) { InitializeCriticalSection(m); }
+static INIT_ONCE event_lock_once = INIT_ONCE_STATIC_INIT;
+static fre_mutex_t event_lock;
+static BOOL CALLBACK init_event_lock_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once; (void)param; (void)ctx;
+    InitializeCriticalSection(&event_lock);
+    return TRUE;
+}
+static void ensure_lock(void) { InitOnceExecuteOnce(&event_lock_once, init_event_lock_cb, NULL, NULL); }
 static void fre_mutex_lock(fre_mutex_t *m) { EnterCriticalSection(m); }
 static void fre_mutex_unlock(fre_mutex_t *m) { LeaveCriticalSection(m); }
 #else
 #include <pthread.h>
 typedef pthread_mutex_t fre_mutex_t;
-static void fre_mutex_init(fre_mutex_t *m) { pthread_mutex_init(m, NULL); }
+static fre_mutex_t event_lock = PTHREAD_MUTEX_INITIALIZER;
+static void ensure_lock(void) {}
 static void fre_mutex_lock(fre_mutex_t *m) { pthread_mutex_lock(m); }
 static void fre_mutex_unlock(fre_mutex_t *m) { pthread_mutex_unlock(m); }
 #endif
@@ -34,16 +42,7 @@ typedef struct Event {
     struct Event *next;
 } Event;
 
-static fre_mutex_t event_lock;
-static int event_lock_ready = 0;
 static Event *event_head = NULL, *event_tail = NULL;
-
-static void ensure_lock(void) {
-    if (!event_lock_ready) {
-        fre_mutex_init(&event_lock);
-        event_lock_ready = 1;
-    }
-}
 
 static BhFreValue *fresh(int type) {
     BhFreValue *v = (BhFreValue *)calloc(1, sizeof(BhFreValue));
@@ -271,14 +270,19 @@ DOPAMINE_EXPORT FREResult FRENewObject(const uint8_t *className, uint32_t argc, 
 }
 
 static FREResult reserve_items(BhFreValue *v, uint32_t need) {
+    enum { MAX_ARRAY_ITEMS = 1u << 24 };
     uint32_t cap = (uint32_t)v->d;
     uint32_t grown = cap ? cap : 16;
     BhFreValue **items;
+    if (need > MAX_ARRAY_ITEMS) return FRE_INSUFFICIENT_MEMORY;
     if (need <= cap) return FRE_OK;
-    while (grown < need) grown *= 2;
-    items = (BhFreValue **)realloc(v->items, sizeof(BhFreValue *) * grown);
+    while (grown < need) {
+        if (grown > MAX_ARRAY_ITEMS / 2) { grown = need; break; }
+        grown *= 2;
+    }
+    items = (BhFreValue **)realloc(v->items, sizeof(BhFreValue *) * (size_t)grown);
     if (!items) return FRE_INSUFFICIENT_MEMORY;
-    memset(items + cap, 0, sizeof(BhFreValue *) * (grown - cap));
+    memset(items + cap, 0, sizeof(BhFreValue *) * (size_t)(grown - cap));
     v->items = items;
     v->d = (double)grown;
     return FRE_OK;
@@ -326,14 +330,19 @@ DOPAMINE_EXPORT FREResult FRESetArrayElementAt(FREObject arrayOrVector, uint32_t
 }
 
 static FREResult ensure_byte_capacity(BhFreValue *v, uint32_t need) {
+    enum { MAX_BYTE_ARRAY = 256u * 1024u * 1024u };
     uint32_t cap = (uint32_t)v->d;
     uint32_t grown = cap ? cap : 64;
     uint8_t *buf;
+    if (need > MAX_BYTE_ARRAY) return FRE_INSUFFICIENT_MEMORY;
     if (need <= cap && v->s != NULL) return FRE_OK;
-    while (grown < need) grown *= 2;
-    buf = (uint8_t *)realloc((void *)v->s, grown);
+    while (grown < need) {
+        if (grown > MAX_BYTE_ARRAY / 2) { grown = need; break; }
+        grown *= 2;
+    }
+    buf = (uint8_t *)realloc((void *)v->s, (size_t)grown);
     if (!buf) return FRE_INSUFFICIENT_MEMORY;
-    if (grown > cap) memset(buf + cap, 0, grown - cap);
+    if (grown > cap) memset(buf + cap, 0, (size_t)(grown - cap));
     v->s = buf;
     v->d = (double)grown;
     return FRE_OK;
@@ -421,7 +430,8 @@ DOPAMINE_EXPORT FREResult FRECallObjectMethod(FREObject object, const uint8_t *m
             if (argc >= 2) FREGetObjectAsUint32(argv[1], &off);
             if (argc >= 3) FREGetObjectAsUint32(argv[2], &len);
             if (off > src->length) return FRE_INVALID_ARGUMENT;
-            if (len == 0 || off + len > src->length) len = src->length - off;
+            if (len == 0 || len > src->length - off) len = src->length - off;
+            if (len > UINT32_MAX - v->u) return FRE_INSUFFICIENT_MEMORY;
             FREResult r = ensure_byte_capacity(v, v->u + len);
             if (r != FRE_OK) return r;
             if (len > 0) memcpy((uint8_t *)v->s + v->u, src->s + off, len);

@@ -68,57 +68,59 @@ static inline void dopamine_arena_free(DopamineArena *a) {
     a->capacity = 0;
 }
 
-static inline BhFreValue *dopamine_decode_fre_arg(DopamineArena *a, const unsigned char *buf, int len, int *pos) {
+static inline BhFreValue *dopamine_decode_fre_arg_depth(DopamineArena *a, const unsigned char *buf, int len, int *pos, int depth) {
     BhFreValue *v;
-    if (*pos >= len) return NULL;
+    if (!buf || !pos || *pos < 0 || *pos >= len) return NULL;
     v = (BhFreValue *)dopamine_arena_alloc(a, sizeof(BhFreValue));
     if (!v) return NULL;
+    if (depth > 16) { v->type = BHFRE_NULL; return v; }
     v->type = buf[(*pos)++];
     switch (v->type) {
     case BHFRE_UINT:
     case NCFRE_INT:
-        if (*pos + 4 > len) { v->type = BHFRE_NULL; return v; }
+        if (len - *pos < 4) { v->type = BHFRE_NULL; return v; }
         memcpy(&v->u, buf + *pos, 4);
         *pos += 4;
         break;
     case NCFRE_BOOL:
-        if (*pos + 1 > len) { v->type = BHFRE_NULL; return v; }
+        if (len - *pos < 1) { v->type = BHFRE_NULL; return v; }
         v->u = buf[(*pos)++] ? 1u : 0u;
         break;
     case BHFRE_DOUBLE:
-        if (*pos + 8 > len) { v->type = BHFRE_NULL; return v; }
+        if (len - *pos < 8) { v->type = BHFRE_NULL; return v; }
         memcpy(&v->d, buf + *pos, 8);
         *pos += 8;
         break;
     case BHFRE_STRING: {
-        if (*pos + 4 > len) { v->type = BHFRE_NULL; return v; }
+        if (len - *pos < 4) { v->type = BHFRE_NULL; return v; }
         memcpy(&v->length, buf + *pos, 4);
         *pos += 4;
-        if (*pos + (int)v->length > len) { v->type = BHFRE_NULL; return v; }
+        if (v->length > (uint32_t)(len - *pos)) { v->type = BHFRE_NULL; v->length = 0; return v; }
         uint8_t *s = (uint8_t *)dopamine_arena_alloc(a, (size_t)v->length + 1);
-        if (!s) { v->type = BHFRE_NULL; return v; }
+        if (!s) { v->type = BHFRE_NULL; v->length = 0; return v; }
         if (v->length > 0) memcpy(s, buf + *pos, v->length);
         *pos += (int)v->length;
         v->s = s;
         break;
     }
     case BHFRE_ARRAY: {
-        if (*pos + 4 > len) { v->type = BHFRE_NULL; return v; }
+        if (len - *pos < 4) { v->type = BHFRE_NULL; return v; }
         memcpy(&v->length, buf + *pos, 4);
         *pos += 4;
+        if (depth >= 16 || v->length > (uint32_t)(len - *pos)) { v->type = BHFRE_NULL; v->length = 0; return v; }
         v->items = (BhFreValue **)dopamine_arena_alloc(a, sizeof(BhFreValue *) * ((size_t)v->length + 1));
-        if (!v->items) { v->type = BHFRE_NULL; return v; }
-        for (uint32_t i = 0; i < v->length; i++) v->items[i] = dopamine_decode_fre_arg(a, buf, len, pos);
+        if (!v->items) { v->type = BHFRE_NULL; v->length = 0; return v; }
+        for (uint32_t i = 0; i < v->length; i++) v->items[i] = dopamine_decode_fre_arg_depth(a, buf, len, pos, depth + 1);
         break;
     }
     case NCFRE_BYTES: {
-        if (*pos + 8 > len) { v->type = BHFRE_NULL; return v; }
+        if (len - *pos < 8) { v->type = BHFRE_NULL; return v; }
         memcpy(&v->length, buf + *pos, 4);
         memcpy(&v->u, buf + *pos + 4, 4);
         *pos += 8;
-        if (*pos + (int)v->length > len) { v->type = BHFRE_NULL; return v; }
+        if (v->length > (uint32_t)(len - *pos)) { v->type = BHFRE_NULL; v->length = 0; return v; }
         uint8_t *s = (uint8_t *)dopamine_arena_alloc(a, (size_t)v->length + 1);
-        if (!s) { v->type = BHFRE_NULL; return v; }
+        if (!s) { v->type = BHFRE_NULL; v->length = 0; return v; }
         if (v->length > 0) memcpy(s, buf + *pos, v->length);
         *pos += (int)v->length;
         v->s = s;
@@ -129,6 +131,10 @@ static inline BhFreValue *dopamine_decode_fre_arg(DopamineArena *a, const unsign
         break;
     }
     return v;
+}
+
+static inline BhFreValue *dopamine_decode_fre_arg(DopamineArena *a, const unsigned char *buf, int len, int *pos) {
+    return dopamine_decode_fre_arg_depth(a, buf, len, pos, 0);
 }
 
 #endif
