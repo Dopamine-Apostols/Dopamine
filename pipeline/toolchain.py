@@ -6,6 +6,7 @@ plus the Bespoke Sans font Studio uses for its titles and text.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
@@ -33,17 +34,57 @@ BESPOKE_URL = "https://api.fontshare.com/v2/fonts/download/bespoke-sans"
 BESPOKE_DIR = TOOLS / "fonts" / "bespoke-sans"
 BESPOKE_FILES = ("BespokeSans-Bold.otf", "BespokeSans-Extrabold.otf")
 
+PINNED_SHA256: dict[str, str] = {
+    f"haxe-{HAXE_VERSION}-linux64.tar.gz": "a156b3d039daa572f1f9329870ee753e3c39b7514fe8c818069323579659acca",
+    f"haxe-{HAXE_VERSION}-osx.tar.gz": "1d355cb28bc25784b33acce023caeb28d50ccb14e953134a62b889697947efdc",
+    f"haxe-{HAXE_VERSION}-win64.zip": "29f7acb0fb9fc66a2b9f6bd9453af3474ccb14ebd9fd0142f351d7311c4010c9",
+    f"hashlink-{HL_VERSION}.tar.gz": "3c3e3d47ed05139163310cbe49200de8fb220cd343a979cd1f39afd91e176973",
+    "heaps-2,1,0.zip": "147c174644f977c70438b6eed30c57b8e654dc41c02dc6f89656427c1b3d3b81",
+    f"format-{FORMAT_COMMIT}.zip": "14f5eed1af4f96b2b26272d8d32a320b63d068de719a102289025a97951f16d7",
+    "hlsdl-1,15,0.zip": "9940f93f229be94b9a31d241e91f76e3a655f5cd96bf69be29a0042655b49ac9",
+    "hldx-1,15,0.zip": "25d27f14fce515f694c99b61c4401d1e607b81c02b88623f7f5d343983561464",
+    "openfl-9,5,2.zip": "873fa3739d80cc9ac0f48d3e27cc5684bfd60331f68caf647979de6ff437d273",
+    "lime-8,3,2.zip": "ab44323146dff6512458fcb03b1c32cb9c492c64f2c0e574de9d5d929b929dff",
+    f"ffdec_{FFDEC_VERSION}.zip": "0333b56998a55bd83f4e0deb678a811fcdc45607582b4f5dd438309c8c3ad5ce",
+    "bespoke-sans.zip": "eefae53b91b6af3062a57dc79f5f0de73a39fb8f4be141546830ccaf229cf15a",
+}
 
-def _download(url: str, dst: Path) -> Path:
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _download(url: str, dst: Path, sha256: str | None = None) -> Path:
+    expected = (sha256 if sha256 is not None else PINNED_SHA256.get(dst.name))
+    if expected is not None:
+        expected = expected.lower()
     if dst.exists() and dst.stat().st_size > 0:
-        return dst
+        if expected is None or _sha256_file(dst) == expected:
+            return dst
+        dst.unlink(missing_ok=True)
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst.with_suffix(dst.suffix + ".part")
     print(f"Downloading {url} -> {dst.name}", flush=True)
     req = urllib.request.Request(url, headers={"User-Agent": "DopamineBH-Toolchain/1.0"})
-    with urllib.request.urlopen(req, timeout=180) as resp, tmp.open("wb") as out:
-        shutil.copyfileobj(resp, out, length=1 << 20)
-    tmp.replace(dst)
+    h = hashlib.sha256()
+    try:
+        with urllib.request.urlopen(req, timeout=180) as resp, tmp.open("wb") as out:
+            while chunk := resp.read(1 << 20):
+                out.write(chunk)
+                h.update(chunk)
+        if expected is not None and h.hexdigest() != expected:
+            tmp.unlink(missing_ok=True)
+            raise ValueError(
+                f"SHA-256 mismatch for {dst.name}: expected {expected}, got {h.hexdigest()}"
+            )
+        tmp.replace(dst)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
     return dst
 
 
@@ -62,9 +103,6 @@ def java_bin() -> Path:
 
 
 def ffdec_jar() -> Path:
-    pinned = TOOLS / "bifrost-kit" / "air" / ".tools" / "ffdec" / "ffdec.jar"
-    if pinned.exists():
-        return pinned
     return TOOLS / "ffdec" / "ffdec.jar"
 
 
@@ -83,39 +121,62 @@ def ensure_haxelib_shim() -> Path:
     return bin_dir
 
 
+def _safe_extract_path(dest_root: Path, rel: Path, raw_name: str) -> Path:
+    if rel.is_absolute() or rel.drive or ".." in rel.parts:
+        raise ValueError(f"Unsafe archive path (traversal rejected): {raw_name}")
+    out = (dest_root / rel).resolve()
+    if not out.is_relative_to(dest_root):
+        raise ValueError(f"Unsafe archive path (escapes destination): {raw_name}")
+    return out
+
+
 def _extract_zip_strip1(arc: Path, dest: Path) -> None:
     dest.mkdir(parents=True, exist_ok=True)
+    dest_root = dest.resolve()
     with zipfile.ZipFile(arc) as zf:
         infos = zf.infolist()
         if not infos:
             return
-        top = Path(infos[0].filename).parts[0]
-        has_common_top = all(Path(i.filename).parts and Path(i.filename).parts[0] == top for i in infos)
+        first_parts = Path(infos[0].filename).parts
+        top = first_parts[0] if first_parts else ""
+        has_common_top = bool(top) and all(
+            Path(i.filename).parts and Path(i.filename).parts[0] == top for i in infos
+        )
         for info in infos:
             if info.is_dir():
                 continue
-            parts = Path(info.filename).parts
+            raw_path = Path(info.filename)
+            if raw_path.is_absolute() or raw_path.drive or ".." in raw_path.parts:
+                raise ValueError(f"Unsafe zip entry path: {info.filename}")
+            parts = raw_path.parts
             rel = Path(*parts[1:]) if (has_common_top and len(parts) > 1) else Path(*parts)
             if not rel.parts:
                 continue
-            out = dest / rel
+            out = _safe_extract_path(dest_root, rel, info.filename)
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_bytes(zf.read(info))
 
 
 def _extract_tar_strip1(arc: Path, dest: Path) -> None:
     dest.mkdir(parents=True, exist_ok=True)
+    dest_root = dest.resolve()
     with tarfile.open(arc) as tf:
         members = tf.getmembers()
         if not members:
             return
-        top = Path(members[0].name).parts[0]
+        first_parts = Path(members[0].name).parts
+        if not first_parts:
+            return
+        top = first_parts[0]
         for m in members:
-            parts = Path(m.name).parts
+            raw_path = Path(m.name)
+            if raw_path.is_absolute() or raw_path.drive or ".." in raw_path.parts:
+                raise ValueError(f"Unsafe tar entry path: {m.name}")
+            parts = raw_path.parts
             if len(parts) <= 1 or parts[0] != top:
                 continue
             rel = Path(*parts[1:])
-            out = dest / rel
+            out = _safe_extract_path(dest_root, rel, m.name)
             if m.isdir():
                 out.mkdir(parents=True, exist_ok=True)
             elif m.isfile():
@@ -130,6 +191,12 @@ def _extract_tar_strip1(arc: Path, dest: Path) -> None:
                     except OSError:
                         pass
             elif m.issym() and platform.system() != "Windows":
+                link_target = Path(m.linkname)
+                if link_target.is_absolute() or link_target.drive:
+                    raise ValueError(f"Unsafe absolute symlink in tar: {m.name} -> {m.linkname}")
+                resolved_target = (out.parent / link_target).resolve()
+                if not resolved_target.is_relative_to(dest_root):
+                    raise ValueError(f"Unsafe escaping symlink in tar: {m.name} -> {m.linkname}")
                 out.parent.mkdir(parents=True, exist_ok=True)
                 if out.is_symlink() or out.exists():
                     out.unlink()
@@ -192,37 +259,21 @@ def ensure_ui_fonts() -> Path | None:
 
 def ensure_haxe() -> Path:
     """Download and extract portable Haxe into `.tools/haxe` (without HashLink/Heaps/JRE/FFDec)."""
-    sys_name = platform.system()
+    from pipeline import platforms
+
+    plat = platforms.current()
     DOWNLOADS.mkdir(parents=True, exist_ok=True)
     hb = haxe_bin()
     if not hb.exists():
-        if sys_name == "Darwin":
-            arc = _download(
-                f"https://github.com/HaxeFoundation/haxe/releases/download/{HAXE_VERSION}/haxe-{HAXE_VERSION}-osx.tar.gz",
-                DOWNLOADS / f"haxe-{HAXE_VERSION}-osx.tar.gz",
-            )
-            dest = TOOLS / "haxe"
-            dest.mkdir(parents=True, exist_ok=True)
-            with tarfile.open(arc) as tf:
-                members = tf.getmembers()
-                top = members[0].name.split("/")[0]
-                for m in members:
-                    parts = Path(m.name).parts
-                    if len(parts) > 1 and parts[0] == top:
-                        m.name = str(Path(*parts[1:]))
-                        tf.extract(m, dest)
-        elif sys_name == "Windows":
-            arc = _download(
-                f"https://github.com/HaxeFoundation/haxe/releases/download/{HAXE_VERSION}/haxe-{HAXE_VERSION}-win64.zip",
-                DOWNLOADS / f"haxe-{HAXE_VERSION}-win64.zip",
-            )
-            _extract_zip_strip1(arc, TOOLS / "haxe")
+        arc_name = plat.haxe_archive_name(HAXE_VERSION)
+        arc = _download(
+            f"https://github.com/HaxeFoundation/haxe/releases/download/{HAXE_VERSION}/{arc_name}",
+            DOWNLOADS / arc_name,
+        )
+        dest = TOOLS / "haxe"
+        if arc_name.endswith(".zip"):
+            _extract_zip_strip1(arc, dest)
         else:
-            arc = _download(
-                f"https://github.com/HaxeFoundation/haxe/releases/download/{HAXE_VERSION}/haxe-{HAXE_VERSION}-linux64.tar.gz",
-                DOWNLOADS / f"haxe-{HAXE_VERSION}-linux64.tar.gz",
-            )
-            dest = TOOLS / "haxe"
             dest.mkdir(parents=True, exist_ok=True)
             subprocess.run(["tar", "-xzf", str(arc), "-C", str(dest), "--strip-components=1"], check=True)
     return hb
@@ -269,11 +320,22 @@ def ensure_toolchain() -> dict[str, Path]:
 
     # 4. Temurin JRE 21 (if not present)
     if not java_bin().exists():
-        adopt_os = {"Darwin": "mac", "Windows": "windows", "Linux": "linux"}.get(sys_name, "linux")
+        from pipeline import platforms
+
+        adopt_os = platforms.current().adoptium_os
         adopt_arch = "aarch64" if "arm" in arch or "aarch64" in arch else "x64"
         ext = "zip" if adopt_os == "windows" else "tar.gz"
-        url = f"https://api.adoptium.net/v3/binary/latest/21/ga/{adopt_os}/{adopt_arch}/jre/hotspot/normal/eclipse"
-        arc = _download(url, DOWNLOADS / f"temurin21-jre-{adopt_os}-{adopt_arch}.{ext}")
+        meta_url = (
+            f"https://api.adoptium.net/v3/assets/latest/21/hotspot"
+            f"?image_type=jre&os={adopt_os}&architecture={adopt_arch}&vendor=eclipse"
+        )
+        req = urllib.request.Request(meta_url, headers={"User-Agent": "DopamineBH-Toolchain/1.0"})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            assets = json.loads(resp.read().decode("utf-8"))
+        pkg = assets[0]["binary"]["package"]
+        url = pkg["link"]
+        jre_sha256 = pkg["checksum"]
+        arc = _download(url, DOWNLOADS / f"temurin21-jre-{adopt_os}-{adopt_arch}.{ext}", sha256=jre_sha256)
         jre_dir = TOOLS / "jre"
         jre_dir.mkdir(parents=True, exist_ok=True)
         if ext == "zip":

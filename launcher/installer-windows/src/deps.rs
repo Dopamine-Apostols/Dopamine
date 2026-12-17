@@ -269,7 +269,13 @@ fn ensure_python(tx: &Sender<InstallEvent>) -> Result<PathBuf, String> {
     let ps_cmd = r#"
 $ProgressPreference = 'SilentlyContinue'
 $out = Join-Path $env:TEMP 'dopamine-python-3.12.10-amd64.exe'
+$expected = '67b5635e80ea51072b87941312d00ec8927c4db9ba18938f7ad2d27b328b95fb'
 Invoke-WebRequest -Uri 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe' -OutFile $out -UseBasicParsing
+$actual = (Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($actual -ne $expected) {
+    Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
+    throw "Python 3.12.10 SHA-256 mismatch: expected $expected, got $actual"
+}
 $p = Start-Process -FilePath $out -ArgumentList '/quiet','InstallAllUsers=0','PrependPath=1','Include_test=0' -Wait -PassThru
 Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
 exit $p.ExitCode
@@ -338,9 +344,18 @@ $ProgressPreference = 'SilentlyContinue'
 $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/msys2/msys2-installer/releases/latest' -Headers @{ 'User-Agent' = 'DopamineBH-Installer' }
 $asset = $rel.assets | Where-Object { $_.name -match '^msys2-base-x86_64-.*\.sfx\.exe$' } | Select-Object -First 1
 if (-not $asset) { throw 'Could not locate msys2-base-x86_64 sfx.exe release asset' }
+$shaAsset = $rel.assets | Where-Object { $_.name -eq "$($asset.name).sha256" } | Select-Object -First 1
+if (-not $shaAsset) { throw "Missing .sha256 checksum asset for $($asset.name)" }
+$expected = ((Invoke-WebRequest -Uri $shaAsset.browser_download_url -UseBasicParsing).Content.Trim() -split '\s+')[0].ToLowerInvariant()
+if ($expected -notmatch '^[0-9a-f]{64}$') { throw "Invalid SHA-256 checksum in $($shaAsset.name)" }
 $out = Join-Path $env:TEMP $asset.name
 Write-Output "Downloading $($asset.name)..."
 Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $out -UseBasicParsing
+$actual = (Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($actual -ne $expected) {
+    Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
+    throw "MSYS2 SHA-256 mismatch: expected $expected, got $actual"
+}
 Write-Output 'Extracting MSYS2 to C:\msys64...'
 $p = Start-Process -FilePath $out -ArgumentList '-y','-oC:\' -Wait -PassThru
 Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
