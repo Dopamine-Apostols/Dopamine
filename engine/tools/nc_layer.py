@@ -1,26 +1,8 @@
-"""new-client's layer over an engine export: the official game's build files, with no change to the engine.
-
-    python nc_layer.py --engine DIR --game-src DIR [--out official]
-
-writes into the engine folder:
-
-- ``official/overlay/``: new-client's ``runtime/`` and the patched copies of the few engine and game files it changes,
-  last on the class path so they win;
-- ``build-official-<renderer>.hxml``: the engine's ``build-<renderer>.hxml`` with the raw game as the game, no
-  ``-D bifrost``, the overlay last, and ``official/game-<renderer>.hl`` as the output.
-"""
+"""DopamineBH official-client patch table and log instrumentation for `pipeline/build_client.py`."""
 from __future__ import annotations
 
-import argparse
 import re
-import shutil
-import sys
-from pathlib import Path
 
-LAYER = Path(__file__).resolve().parents[1]
-RUNTIME = LAYER / "runtime"
-BIFROST = (LAYER / "bifrost-gen", LAYER / "bifrost-stubs")
-RENDERERS = ("dx11", "dx12")
 LOGGED_TAGS = ("ChecksumManager",)
 
 # Owned engine hooks live directly in engine/port/ behind -D dopamine_official (no substring patches needed).
@@ -29,8 +11,6 @@ ENGINE_PATCHES: list[tuple[str, str, str]] = []
 PREVIEW_START = "      public function UpdatePlayerPreviews():Void\n      {\n"
 CLEAR_START = "      override public function OnClearScreen():Void\n      {\n"
 DESTROY_START = "      override public function OnDestroyScreen():Void\n      {\n"
-STATS_WRITE = ("      public function method_6611(param1:Dynamic, param2:String, param3:String = null, param4:Bool = false):Void\n"
-               "      {\n")
 
 GAME_PATCHES = [
     ("HttpCall.hx",
@@ -379,16 +359,6 @@ GAME_PATCHES = [
 ]
 
 
-class LayerError(Exception):
-    pass
-
-
-def patched(text: str, old: str, new: str, where: str) -> str:
-    if text.count(old) != 1:
-        raise LayerError(f"anchor not found once in {where}: {old.strip()[:80]}")
-    return text.replace(old, new)
-
-
 def log_lines(text: str) -> tuple[str, int]:
     pattern = re.compile(r'^(\s*)(_loc\d+_) = \(?port\.runtime\.As3\.coerceString\(\(?"\[(' + "|".join(LOGGED_TAGS)
                          + r')\b.*;\s*$')
@@ -400,102 +370,3 @@ def log_lines(text: str) -> tuple[str, int]:
             lines[i] = line.rstrip("\r\n") + f" port.runtime.NcLog.say({match.group(2)});\n"
             count += 1
     return "".join(lines), count
-
-
-def bifrost_hooks() -> list[tuple[str, str, str]]:
-    path = BIFROST[0] / "hooks.json"
-    if not path.exists():
-        return []
-    import json
-    return [(h["file"], h["anchor"] + h.get("replaces", ""), h["anchor"] + h["insert"])
-            for h in json.loads(path.read_text(encoding="utf-8"))]
-
-
-def write_overlay(engine: Path, game_src: Path, overlay: Path) -> int:
-    shutil.rmtree(overlay, ignore_errors=True)
-    for base in (RUNTIME, *BIFROST):
-        for path in sorted(base.rglob("*.hx")) if base.exists() else []:
-            target = overlay / path.relative_to(base)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(path, target)
-    for rel, old, new in ENGINE_PATCHES:
-        target = overlay / rel
-        source = target if target.exists() else engine / "src" / rel
-        if not source.exists():
-            source = engine / "runtime" / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(patched(source.read_text(encoding="utf-8"), old, new, f"engine src/{rel}"), encoding="utf-8")
-    game: dict[str, list[tuple[str, str]]] = {}
-    for rel, old, new in GAME_PATCHES + bifrost_hooks():
-        game.setdefault(rel, []).append((old, new))
-    logged = 0
-    for path in sorted(game_src.rglob("*.hx")):
-        rel = path.relative_to(game_src).as_posix()
-        text = path.read_text(encoding="utf-8")
-        changed = text
-        for old, new in game.pop(rel, []):
-            changed = patched(changed, old, new, f"game {rel}")
-        changed, count = log_lines(changed)
-        logged += count
-        if changed != text:
-            target = overlay / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(changed, encoding="utf-8")
-    if game:
-        raise LayerError(f"game files to patch not found: {', '.join(game)}")
-    return logged
-
-
-def official_hxml(template: str, game_src: Path, overlay: Path, renderer: str, out: str) -> str:
-    lines = template.splitlines()
-    game_line = next((i for i, line in enumerate(lines) if line.startswith("--class-path ")), None)
-    if game_line is None:
-        raise LayerError("the engine's hxml names no class path")
-    old_game = lines[game_line].removeprefix("--class-path ").strip()
-    result = []
-    for i, line in enumerate(lines):
-        if i == game_line:
-            line = f"--class-path {game_src.as_posix()}"
-        elif line.startswith("--macro include("):
-            line = line.replace(f"['{old_game}']", f"['{game_src.as_posix()}']")
-        elif line.strip() == "-D bifrost":
-            continue
-        elif line.startswith("--hl "):
-            line = f"--hl {out}/game-{renderer}.hl"
-        elif line.startswith("#"):
-            line = f"# the official game on the Heaps engine, {renderer} (new-client's nc_layer.py)"
-        result.append(line)
-    result.append("-D dopamine_official")
-    result.append(f"--class-path {overlay.as_posix()}")
-    return "\n".join(result) + "\n"
-
-
-def make(engine: Path, game_src: Path, out: str = "official") -> str:
-    engine, game_src = engine.resolve(), game_src.resolve()
-    folder = engine / out
-    folder.mkdir(parents=True, exist_ok=True)
-    overlay = folder / "overlay"
-    logged = write_overlay(engine, game_src, overlay)
-    for renderer in RENDERERS:
-        template = (engine / f"build-{renderer}.hxml").read_text(encoding="utf-8")
-        (engine / f"build-{out}-{renderer}.hxml").write_text(
-            official_hxml(template, game_src, overlay, renderer, out), encoding="utf-8")
-    return f"official layer: overlay {overlay} ({logged} game messages logged), build-{out}-<renderer>.hxml"
-
-
-def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--engine", type=Path, required=True)
-    p.add_argument("--game-src", type=Path, required=True)
-    p.add_argument("--out", default="official")
-    a = p.parse_args(argv)
-    try:
-        print(make(a.engine, a.game_src, a.out))
-        return 0
-    except (LayerError, OSError) as e:
-        print(f"nc_layer: {e}", file=sys.stderr)
-        return 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())
