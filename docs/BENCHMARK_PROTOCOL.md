@@ -22,7 +22,7 @@ Every run JSON records the exact environment metadata (`os`, `kernel`, `cpu_mode
 
 | Client Profile | Runtime | Launch Flags / Config |
 | --- | --- | --- |
-| **DopamineBH Native** | Compiled `HL/C` + Heaps 2.1.0 (`OpenGL` on Linux, `Direct3D 11 hldx` on Windows) | `fpsCap=240`, `vsync=false`, `precisionPacer=true`, `directPresent=true`, `pcoreQos=true`, `gcDeferInMatch=true`, `fastNet=true`, mods disabled |
+| **DopamineBH Native** | Compiled `HL/C` + Heaps 2.1.0 (`Metal` on macOS, `OpenGL` on Linux, `Direct3D 11 hldx` on Windows) | `fpsCap=240`, `vsync=false`, `precisionPacer=true`, `directPresent=true`, `pcoreQos=true`, `gcDeferInMatch=true`, `fastNet=true`, mods disabled |
 | **Official (Stock)** | Native Windows `Brawlhalla.exe` (or Steam Proton on Linux) | Default Steam launch options (60 FPS cap) |
 | **Official (Flags)** | Native Windows `Brawlhalla.exe` (or Steam Proton on Linux) | `-setfps 240 -triplebuffer -noeac` (note: game source parses single-`p` `-triplebuffer`) |
 
