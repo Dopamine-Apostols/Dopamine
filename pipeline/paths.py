@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import platform
 import re
 import zlib
 from dataclasses import dataclass
@@ -18,7 +17,7 @@ from pathlib import Path
 
 
 STEAM_APP_ID = "291550"
-VERSION_RE = re.compile(rb"\b1[01]\.\d\d(?:\.\d+)?\b")
+VERSION_RE = re.compile(rb"\b1\d\.\d\d(?:\.\d+)?\b")
 
 
 @dataclass

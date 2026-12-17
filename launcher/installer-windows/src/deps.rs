@@ -20,12 +20,7 @@ pub const MSYS2_PACKAGES: &[&str] = &[
     "mingw-w64-clang-x86_64-zlib",
 ];
 
-pub const REQUIRED_STATIC_LIBS: &[&str] = &[
-    "libpng.a",
-    "libturbojpeg.a",
-    "libuv.a",
-    "libz.a",
-];
+pub const REQUIRED_STATIC_LIBS: &[&str] = &["libpng.a", "libturbojpeg.a", "libuv.a", "libz.a"];
 
 #[derive(Debug, Clone)]
 pub struct InstallOptions {
@@ -238,11 +233,17 @@ Write-Host 'DopamineBH Studio uninstalled.'
 
 fn ensure_python(tx: &Sender<InstallEvent>) -> Result<PathBuf, String> {
     if let Some((exe, ver)) = find_python() {
-        emit_log(tx, format!("Python {ver} already installed: {}", exe.display()));
+        emit_log(
+            tx,
+            format!("Python {ver} already installed: {}", exe.display()),
+        );
         return Ok(exe);
     }
 
-    emit_log(tx, "Python 3.11+ not found; installing Python 3.12 (user scope, no admin)...");
+    emit_log(
+        tx,
+        "Python 3.11+ not found; installing Python 3.12 (user scope, no admin)...",
+    );
     let mut wg = Command::new("winget");
     wg.args([
         "install",
@@ -268,13 +269,25 @@ fn ensure_python(tx: &Sender<InstallEvent>) -> Result<PathBuf, String> {
     let ps_cmd = r#"
 $ProgressPreference = 'SilentlyContinue'
 $out = Join-Path $env:TEMP 'dopamine-python-3.12.10-amd64.exe'
+$expected = '67b5635e80ea51072b87941312d00ec8927c4db9ba18938f7ad2d27b328b95fb'
 Invoke-WebRequest -Uri 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe' -OutFile $out -UseBasicParsing
+$actual = (Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($actual -ne $expected) {
+    Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
+    throw "Python 3.12.10 SHA-256 mismatch: expected $expected, got $actual"
+}
 $p = Start-Process -FilePath $out -ArgumentList '/quiet','InstallAllUsers=0','PrependPath=1','Include_test=0' -Wait -PassThru
 Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
 exit $p.ExitCode
 "#;
     let mut ps = Command::new("powershell");
-    ps.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd]);
+    ps.args([
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        ps_cmd,
+    ]);
     let rc = run_streamed(&mut ps, |l, _| emit_log(tx, format!("  [python] {l}")))?;
     if rc != 0 {
         return Err(format!("Python 3.12 installer exited with code {rc}"));
@@ -285,7 +298,9 @@ exit $p.ExitCode
             emit_log(tx, format!("Installed Python {ver}: {}", exe.display()));
             exe
         })
-        .ok_or_else(|| "Python 3.12 installation finished, but python.exe could not be located.".to_string())
+        .ok_or_else(|| {
+            "Python 3.12 installation finished, but python.exe could not be located.".to_string()
+        })
 }
 
 fn ensure_msys2_clang64(tx: &Sender<InstallEvent>) -> Result<(), String> {
@@ -303,7 +318,10 @@ fn ensure_msys2_clang64(tx: &Sender<InstallEvent>) -> Result<(), String> {
 
     let bash = msys2_root().join("usr").join("bin").join("bash.exe");
     if !bash.is_file() {
-        emit_log(tx, "MSYS2 not found; installing MSYS2 into C:\\msys64 (no admin required)...");
+        emit_log(
+            tx,
+            "MSYS2 not found; installing MSYS2 into C:\\msys64 (no admin required)...",
+        );
         let mut wg = Command::new("winget");
         wg.args([
             "install",
@@ -326,24 +344,44 @@ $ProgressPreference = 'SilentlyContinue'
 $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/msys2/msys2-installer/releases/latest' -Headers @{ 'User-Agent' = 'DopamineBH-Installer' }
 $asset = $rel.assets | Where-Object { $_.name -match '^msys2-base-x86_64-.*\.sfx\.exe$' } | Select-Object -First 1
 if (-not $asset) { throw 'Could not locate msys2-base-x86_64 sfx.exe release asset' }
+$shaAsset = $rel.assets | Where-Object { $_.name -eq "$($asset.name).sha256" } | Select-Object -First 1
+if (-not $shaAsset) { throw "Missing .sha256 checksum asset for $($asset.name)" }
+$expected = ((Invoke-WebRequest -Uri $shaAsset.browser_download_url -UseBasicParsing).Content.Trim() -split '\s+')[0].ToLowerInvariant()
+if ($expected -notmatch '^[0-9a-f]{64}$') { throw "Invalid SHA-256 checksum in $($shaAsset.name)" }
 $out = Join-Path $env:TEMP $asset.name
 Write-Output "Downloading $($asset.name)..."
 Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $out -UseBasicParsing
+$actual = (Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($actual -ne $expected) {
+    Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
+    throw "MSYS2 SHA-256 mismatch: expected $expected, got $actual"
+}
 Write-Output 'Extracting MSYS2 to C:\msys64...'
 $p = Start-Process -FilePath $out -ArgumentList '-y','-oC:\' -Wait -PassThru
 Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
 exit $p.ExitCode
 "#;
         let mut ps = Command::new("powershell");
-        ps.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd]);
+        ps.args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            ps_cmd,
+        ]);
         let rc = run_streamed(&mut ps, |l, _| emit_log(tx, format!("  [msys2] {l}")))?;
         if rc != 0 || !bash.is_file() {
-            return Err(format!("Failed to install MSYS2 into C:\\msys64 (exit {rc})"));
+            return Err(format!(
+                "Failed to install MSYS2 into C:\\msys64 (exit {rc})"
+            ));
         }
     }
 
     let pkg_list = MSYS2_PACKAGES.join(" ");
-    emit_log(tx, format!("Installing CLANG64 compiler & HashLink static libs: {pkg_list}"));
+    emit_log(
+        tx,
+        format!("Installing CLANG64 compiler & HashLink static libs: {pkg_list}"),
+    );
     let pacman_cmd = format!("pacman -Sy --needed --noconfirm {pkg_list}");
     let mut cmd = Command::new(&bash);
     cmd.env("MSYSTEM", "CLANG64")
@@ -398,7 +436,10 @@ fn persist_user_path(python_exe: Option<&Path>, tx: &Sender<InstallEvent>) {
 
     let merged = merge_user_path(&existing, &additions);
     if merged == existing {
-        emit_log(tx, "Windows User PATH already contains Python & MSYS2 CLANG64.");
+        emit_log(
+            tx,
+            "Windows User PATH already contains Python & MSYS2 CLANG64.",
+        );
         return;
     }
 
@@ -407,11 +448,20 @@ fn persist_user_path(python_exe: Option<&Path>, tx: &Sender<InstallEvent>) {
     let mut cmd = Command::new("powershell");
     hide_console_window(&mut cmd);
     match cmd
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &script,
+        ])
         .output()
     {
         Ok(out) if out.status.success() => {
-            emit_log(tx, format!("Updated Windows User PATH with: {}", additions.join("; ")));
+            emit_log(
+                tx,
+                format!("Updated Windows User PATH with: {}", additions.join("; ")),
+            );
         }
         Ok(out) => {
             emit_log(
@@ -444,16 +494,31 @@ fn register_shortcuts_and_uninstaller(
     .map_err(|e| format!("failed to write Uninstall-DopamineBH.cmd: {e}"))?;
 
     if !opts.create_start_menu && !opts.create_desktop_shortcut && !opts.register_uninstaller {
-        emit_log(tx, "Wrote Uninstall-DopamineBH.cmd (shortcuts & registry skipped).");
+        emit_log(
+            tx,
+            "Wrote Uninstall-DopamineBH.cmd (shortcuts & registry skipped).",
+        );
         return Ok(());
     }
 
     let dir_ps = ps_escape(&install_dir.to_string_lossy());
     let exe_ps = ps_escape(&exe_path.to_string_lossy());
     let uninst_ps = ps_escape(&uninstall_cmd.to_string_lossy());
-    let make_start = if opts.create_start_menu { "$true" } else { "$false" };
-    let make_desk = if opts.create_desktop_shortcut { "$true" } else { "$false" };
-    let reg_uninst = if opts.register_uninstaller { "$true" } else { "$false" };
+    let make_start = if opts.create_start_menu {
+        "$true"
+    } else {
+        "$false"
+    };
+    let make_desk = if opts.create_desktop_shortcut {
+        "$true"
+    } else {
+        "$false"
+    };
+    let reg_uninst = if opts.register_uninstaller {
+        "$true"
+    } else {
+        "$false"
+    };
 
     let script = format!(
         r#"
@@ -495,19 +560,23 @@ if ({reg_uninst}) {{
     );
 
     let mut cmd = Command::new("powershell");
-    cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script]);
+    cmd.args([
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        &script,
+    ]);
     let rc = run_streamed(&mut cmd, |l, _| emit_log(tx, format!("  {l}")))?;
     if rc != 0 {
-        return Err(format!("Shortcut / registry setup failed with exit code {rc}"));
+        return Err(format!(
+            "Shortcut / registry setup failed with exit code {rc}"
+        ));
     }
     Ok(())
 }
 
-pub fn run_full_install(
-    payload: &'static [u8],
-    opts: InstallOptions,
-    tx: Sender<InstallEvent>,
-) {
+pub fn run_full_install(payload: &'static [u8], opts: InstallOptions, tx: Sender<InstallEvent>) {
     let total_steps = 6u32;
     let send_done = |ok: bool, summary: String, dir: PathBuf, py: Option<PathBuf>| {
         let _ = tx.send(InstallEvent::Done {
@@ -535,7 +604,7 @@ pub fn run_full_install(
         &opts.common.install_dir,
         |_| false,
         |i, n, rel| {
-            let pct = if n > 0 { (i * 100) / n } else { 100 };
+            let pct = (i * 100).checked_div(n).unwrap_or(100);
             if i == 1 || i == n || pct >= last_pct + 20 || rel.ends_with(".exe") {
                 last_pct = pct;
                 emit_log(&tx, format!("  [{i}/{n}] {rel}"));
@@ -561,7 +630,12 @@ pub fn run_full_install(
     // Step 2: Ensure Python 3.11+
     let mut python_exe: Option<PathBuf> = find_python().map(|(p, _)| p);
     if opts.common.install_deps {
-        emit_step(&tx, 2, total_steps, "Checking / installing Python 3.12 (user scope)");
+        emit_step(
+            &tx,
+            2,
+            total_steps,
+            "Checking / installing Python 3.12 (user scope)",
+        );
         match ensure_python(&tx) {
             Ok(p) => python_exe = Some(p),
             Err(e) => {
@@ -575,7 +649,12 @@ pub fn run_full_install(
             }
         }
     } else {
-        emit_step(&tx, 2, total_steps, "Skipping Python installation (--skip-deps)");
+        emit_step(
+            &tx,
+            2,
+            total_steps,
+            "Skipping Python installation (--skip-deps)",
+        );
     }
 
     // Step 3: Ensure MSYS2 + CLANG64 compiler & static HashLink libraries
@@ -597,7 +676,12 @@ pub fn run_full_install(
         }
         persist_user_path(python_exe.as_deref(), &tx);
     } else {
-        emit_step(&tx, 3, total_steps, "Skipping MSYS2 CLANG64 installation (--skip-deps)");
+        emit_step(
+            &tx,
+            3,
+            total_steps,
+            "Skipping MSYS2 CLANG64 installation (--skip-deps)",
+        );
     }
 
     // Step 4: Bootstrap portable toolchain (Haxe 4.3.7, HashLink 1.15, Heaps 2.1.0, JRE 21, FFDec)
@@ -638,14 +722,27 @@ pub fn run_full_install(
                 }
             }
         } else {
-            emit_log(&tx, "Warning: Python not found; skipped portable toolchain bootstrap.");
+            emit_log(
+                &tx,
+                "Warning: Python not found; skipped portable toolchain bootstrap.",
+            );
         }
     } else {
-        emit_step(&tx, 4, total_steps, "Skipping portable toolchain bootstrap (--skip-toolchain)");
+        emit_step(
+            &tx,
+            4,
+            total_steps,
+            "Skipping portable toolchain bootstrap (--skip-toolchain)",
+        );
     }
 
     // Step 5: Start Menu shortcut, Desktop shortcut, & Add/Remove Programs uninstaller
-    emit_step(&tx, 5, total_steps, "Creating shortcuts & Windows uninstaller");
+    emit_step(
+        &tx,
+        5,
+        total_steps,
+        "Creating shortcuts & Windows uninstaller",
+    );
     if cfg!(windows) {
         if let Err(e) = register_shortcuts_and_uninstaller(&opts.common.install_dir, &opts, &tx) {
             emit_log(&tx, format!("Warning: {e}"));
@@ -655,7 +752,12 @@ pub fn run_full_install(
     }
 
     // Step 6: Run dopamine.py doctor to confirm everything is ready
-    emit_step(&tx, 6, total_steps, "Verifying installation (dopamine.py doctor)");
+    emit_step(
+        &tx,
+        6,
+        total_steps,
+        "Verifying installation (dopamine.py doctor)",
+    );
     if let Some(ref py) = python_exe {
         let refreshed_path = build_refreshed_env_path(Some(py));
         let mut cmd = Command::new(py);
@@ -666,7 +768,10 @@ pub fn run_full_install(
             .args(["-u", "dopamine.py", "doctor"]);
         match run_streamed(&mut cmd, |l, _| emit_log(&tx, format!("  {l}"))) {
             Ok(0) => emit_log(&tx, "Doctor check passed."),
-            Ok(code) => emit_log(&tx, format!("Doctor exited with code {code} (check output above).")),
+            Ok(code) => emit_log(
+                &tx,
+                format!("Doctor exited with code {code} (check output above)."),
+            ),
             Err(e) => emit_log(&tx, format!("Doctor check skipped: {e}")),
         }
     }
@@ -682,7 +787,10 @@ pub fn run_full_install(
     );
 }
 
-pub fn launch_installed_studio(install_dir: &Path, python_exe: Option<&Path>) -> Result<(), String> {
+pub fn launch_installed_studio(
+    install_dir: &Path,
+    python_exe: Option<&Path>,
+) -> Result<(), String> {
     let exe = install_dir.join("dopamine-studio-windows.exe");
     if !exe.is_file() {
         return Err(format!("Launcher not found at {}", exe.display()));
@@ -714,7 +822,10 @@ mod tests {
         );
         let parts: Vec<&str> = merged.split(';').collect();
         assert_eq!(parts.len(), 3);
-        assert_eq!(parts[2], r"C:\Users\me\AppData\Local\Programs\Python\Python312");
+        assert_eq!(
+            parts[2],
+            r"C:\Users\me\AppData\Local\Programs\Python\Python312"
+        );
     }
 
     #[test]

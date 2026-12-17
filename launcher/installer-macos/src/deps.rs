@@ -10,13 +10,8 @@ use std::sync::mpsc::Sender;
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const STUDIO_BINARY_ENTRY: &str = "dopamine-studio-macos";
 
-pub const BREW_REQUIRED_FORMULAE: &[&str] = &[
-    "sdl2-compat",
-    "libpng",
-    "jpeg-turbo",
-    "libuv",
-    "zlib",
-];
+pub const BREW_REQUIRED_FORMULAE: &[&str] =
+    &["sdl2-compat", "libpng", "jpeg-turbo", "libuv", "zlib"];
 
 #[derive(Debug, Clone)]
 pub struct InstallOptions {
@@ -458,7 +453,8 @@ fn ad_hoc_codesign(app_bundle: &Path, tx: &Sender<InstallEvent>) -> Result<(), S
         return Ok(());
     }
     let mut cmd = Command::new("codesign");
-    cmd.args(["--force", "--deep", "--sign", "-"]).arg(app_bundle);
+    cmd.args(["--force", "--deep", "--sign", "-"])
+        .arg(app_bundle);
     let rc = run_streamed(&mut cmd, |l, _| emit_log(tx, format!("  [codesign] {l}")))?;
     if rc != 0 {
         return Err(format!("codesign failed with exit code {rc}"));
@@ -502,7 +498,9 @@ fn ensure_homebrew(tx: &Sender<InstallEvent>) -> Result<PathBuf, String> {
         "-c",
         "set -euo pipefail; script=$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh); /bin/bash -c \"$script\"",
     ]);
-    let rc = run_streamed(&mut cmd, |l, _| emit_log(tx, format!("  [brew-install] {l}")))?;
+    let rc = run_streamed(&mut cmd, |l, _| {
+        emit_log(tx, format!("  [brew-install] {l}"))
+    })?;
     if rc != 0 {
         return Err(format!(
             "Automatic Homebrew installation exited with code {rc} (sudo/TTY may be required). \
@@ -515,7 +513,10 @@ fn ensure_homebrew(tx: &Sender<InstallEvent>) -> Result<PathBuf, String> {
     })
 }
 
-fn ensure_brew_deps_and_python(brew_exe: &Path, tx: &Sender<InstallEvent>) -> Result<PathBuf, String> {
+fn ensure_brew_deps_and_python(
+    brew_exe: &Path,
+    tx: &Sender<InstallEvent>,
+) -> Result<PathBuf, String> {
     let brew_prefix = brew_exe
         .parent()
         .and_then(|bin| bin.parent())
@@ -535,7 +536,10 @@ fn ensure_brew_deps_and_python(brew_exe: &Path, tx: &Sender<InstallEvent>) -> Re
     } else {
         emit_log(
             tx,
-            format!("Installing missing Homebrew formulae: {}", to_install.join(" ")),
+            format!(
+                "Installing missing Homebrew formulae: {}",
+                to_install.join(" ")
+            ),
         );
         let cur_path = std::env::var("PATH").unwrap_or_default();
         let env_path = build_refreshed_env_path(&cur_path, None, brew_prefix.as_deref());
@@ -563,9 +567,7 @@ fn ensure_brew_deps_and_python(brew_exe: &Path, tx: &Sender<InstallEvent>) -> Re
             emit_log(tx, format!("Using Python {ver}: {}", p.display()));
             p
         })
-        .ok_or_else(|| {
-            "Python 3.11+ could not be located after Homebrew installation.".to_string()
-        })
+        .ok_or_else(|| "Python 3.11+ could not be located after Homebrew installation.".to_string())
 }
 
 fn ensure_rosetta(tx: &Sender<InstallEvent>) -> Result<(), String> {
@@ -574,7 +576,10 @@ fn ensure_rosetta(tx: &Sender<InstallEvent>) -> Result<(), String> {
         return Ok(());
     }
     if probe_rosetta() {
-        emit_log(tx, "Rosetta 2 is already installed (x86_64 Wwise audio helper ready).");
+        emit_log(
+            tx,
+            "Rosetta 2 is already installed (x86_64 Wwise audio helper ready).",
+        );
         return Ok(());
     }
     emit_log(
@@ -593,11 +598,7 @@ fn ensure_rosetta(tx: &Sender<InstallEvent>) -> Result<(), String> {
     Ok(())
 }
 
-pub fn run_full_install(
-    payload: &'static [u8],
-    opts: InstallOptions,
-    tx: Sender<InstallEvent>,
-) {
+pub fn run_full_install(payload: &'static [u8], opts: InstallOptions, tx: Sender<InstallEvent>) {
     let total_steps = 6u32;
     let app_bundle = resolve_app_bundle_path(&opts.common.install_dir);
     let contents_dir = app_bundle.join("Contents");
@@ -618,11 +619,14 @@ pub fn run_full_install(
         &tx,
         1,
         total_steps,
-        format!("Installing DopamineBH Studio.app to {}", app_bundle.display()),
+        format!(
+            "Installing DopamineBH Studio.app to {}",
+            app_bundle.display()
+        ),
     );
     let mut last_pct = 0usize;
     let extract_res = extract_app_bundle(payload, &app_bundle, |i, n, rel| {
-        let pct = if n > 0 { (i * 100) / n } else { 100 };
+        let pct = (i * 100).checked_div(n).unwrap_or(100);
         if i == 1 || i == n || pct >= last_pct + 20 || rel == STUDIO_BINARY_ENTRY {
             last_pct = pct;
             emit_log(&tx, format!("  [{i}/{n}] {rel}"));
@@ -682,7 +686,12 @@ pub fn run_full_install(
     // Step 2: Check / install Xcode CLT & Homebrew
     let mut brew_exe = find_brew_exe();
     if opts.common.install_deps {
-        emit_step(&tx, 2, total_steps, "Checking Xcode Command Line Tools & Homebrew");
+        emit_step(
+            &tx,
+            2,
+            total_steps,
+            "Checking Xcode Command Line Tools & Homebrew",
+        );
         if let Err(e) = ensure_xcode_clt(&tx) {
             send_done(false, e, app_bundle, None);
             return;
@@ -695,7 +704,12 @@ pub fn run_full_install(
             }
         }
     } else {
-        emit_step(&tx, 2, total_steps, "Skipping Xcode CLT / Homebrew checks (--skip-deps)");
+        emit_step(
+            &tx,
+            2,
+            total_steps,
+            "Skipping Xcode CLT / Homebrew checks (--skip-deps)",
+        );
     }
 
     // Step 3: Install missing Homebrew dependencies & Python 3.11+
@@ -797,7 +811,10 @@ pub fn run_full_install(
                 }
             }
         } else {
-            emit_log(&tx, "Warning: Python 3.11+ not found; skipped portable toolchain bootstrap.");
+            emit_log(
+                &tx,
+                "Warning: Python 3.11+ not found; skipped portable toolchain bootstrap.",
+            );
         }
     } else {
         emit_step(
@@ -809,7 +826,12 @@ pub fn run_full_install(
     }
 
     // Step 6: Run dopamine.py doctor inside the installed bundle
-    emit_step(&tx, 6, total_steps, "Verifying installation (dopamine.py doctor)");
+    emit_step(
+        &tx,
+        6,
+        total_steps,
+        "Verifying installation (dopamine.py doctor)",
+    );
     if let Some(ref py) = python_exe {
         let cur_path = std::env::var("PATH").unwrap_or_default();
         let refreshed = build_refreshed_env_path(&cur_path, Some(py), brew_prefix.as_deref());
@@ -822,7 +844,10 @@ pub fn run_full_install(
             .args(["-u", "dopamine.py", "doctor"]);
         match run_streamed(&mut cmd, |l, _| emit_log(&tx, format!("  {l}"))) {
             Ok(0) => emit_log(&tx, "Doctor check passed."),
-            Ok(code) => emit_log(&tx, format!("Doctor exited with code {code} (check output above).")),
+            Ok(code) => emit_log(
+                &tx,
+                format!("Doctor exited with code {code} (check output above)."),
+            ),
             Err(e) => emit_log(&tx, format!("Doctor check skipped: {e}")),
         }
     } else {
@@ -881,9 +906,8 @@ mod tests {
 
     #[test]
     fn uninstall_script_targets_app_bundle_and_leaves_steam_untouched() {
-        let script = generate_uninstall_script(Path::new(
-            "/Users/test/Applications/DopamineBH Studio.app",
-        ));
+        let script =
+            generate_uninstall_script(Path::new("/Users/test/Applications/DopamineBH Studio.app"));
         assert!(script.starts_with("#!/bin/bash"));
         assert!(script.contains("'/Users/test/Applications/DopamineBH Studio.app'"));
         assert!(script.contains("Library/Application Support/DopamineBH"));
@@ -960,11 +984,16 @@ mod tests {
     fn refreshed_path_prepends_homebrew_and_python() {
         let p = build_refreshed_env_path(
             "/usr/bin:/bin",
-            Some(Path::new("/Library/Frameworks/Python.framework/Versions/3.14/bin/python3")),
+            Some(Path::new(
+                "/Library/Frameworks/Python.framework/Versions/3.14/bin/python3",
+            )),
             Some(Path::new("/opt/homebrew")),
         );
         let items: Vec<&str> = p.split(':').collect();
-        assert_eq!(items[0], "/Library/Frameworks/Python.framework/Versions/3.14/bin");
+        assert_eq!(
+            items[0],
+            "/Library/Frameworks/Python.framework/Versions/3.14/bin"
+        );
         assert_eq!(items[1], "/opt/homebrew/bin");
         assert!(items.contains(&"/usr/local/bin"));
         assert!(items.contains(&"/usr/bin"));
@@ -984,7 +1013,8 @@ mod tests {
             ("dopamine.py", b"#!/usr/bin/env python3\nprint('ok')\n"),
             ("pipeline/platforms/macos.py", b"# macos\n"),
         ];
-        enc.write_all(&(entries.len() as u32).to_le_bytes()).unwrap();
+        enc.write_all(&(entries.len() as u32).to_le_bytes())
+            .unwrap();
         for (path, data) in entries {
             enc.write_all(&(path.len() as u32).to_le_bytes()).unwrap();
             enc.write_all(path.as_bytes()).unwrap();
@@ -1010,14 +1040,23 @@ mod tests {
         let py = tmp.join("Contents/Resources/dopamine.py");
         let plat = tmp.join("Contents/Resources/pipeline/platforms/macos.py");
         assert_eq!(fs::read(&bin).unwrap(), b"\xcf\xfa\xed\xfeFAKE");
-        assert_eq!(fs::read(&py).unwrap(), b"#!/usr/bin/env python3\nprint('ok')\n");
+        assert_eq!(
+            fs::read(&py).unwrap(),
+            b"#!/usr/bin/env python3\nprint('ok')\n"
+        );
         assert_eq!(fs::read(&plat).unwrap(), b"# macos\n");
 
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(fs::metadata(&bin).unwrap().permissions().mode() & 0o111, 0o111);
-            assert_eq!(fs::metadata(&py).unwrap().permissions().mode() & 0o111, 0o111);
+            assert_eq!(
+                fs::metadata(&bin).unwrap().permissions().mode() & 0o111,
+                0o111
+            );
+            assert_eq!(
+                fs::metadata(&py).unwrap().permissions().mode() & 0o111,
+                0o111
+            );
         }
 
         let _ = fs::remove_dir_all(&tmp);

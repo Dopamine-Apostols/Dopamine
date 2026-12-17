@@ -9,6 +9,29 @@ on:
   workflow_dispatch:
 
 jobs:
+  lint:
+    name: Lint (Rust & Python)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-ci
+        with:
+          coverage: "false"
+          haxe: "false"
+          rust-components: rustfmt, clippy
+
+      - name: Check Rust formatting
+        run: cargo fmt --all --check --manifest-path launcher/Cargo.toml
+
+      - name: Run Clippy
+        run: cargo clippy --manifest-path launcher/Cargo.toml --all-targets -- -D warnings
+
+      - name: Run Ruff Python lint
+        uses: astral-sh/ruff-action@v3
+        with:
+          args: check dopamine.py pipeline benchmarks
+
   test:
     name: Test Suite (${{ matrix.os }})
     strategy:
@@ -22,46 +45,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: msys2/setup-msys2@v2
-        if: runner.os == 'Windows'
+      - uses: ./.github/actions/setup-ci
         with:
-          msystem: CLANG64
-          update: false
-          install: mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-llvm
-
-      - name: Install Linux C/Rust build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            clang llvm pkg-config libgl-dev libxcb-render0-dev libxcb-shape0-dev \
-            libxcb-xfixes0-dev libxkbcommon-dev libfontconfig1-dev libssl-dev
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install Python coverage
-        shell: bash
-        run: python -m pip install --disable-pip-version-check coverage
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: llvm-tools-preview
-
-      - uses: taiki-e/install-action@cargo-llvm-cov
-
-      - name: Cache Cargo registry and launcher target
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            launcher/target
-          key: cargo-cov-${{ runner.os }}-${{ hashFiles('launcher/Cargo.lock') }}
-          restore-keys: |
-            cargo-cov-${{ runner.os }}-
+          coverage: "true"
+          msys2: "true"
+          haxe: "true"
+          rust-components: llvm-tools-preview
 
       - name: Run full test suite with coverage (C, Python, Rust)
         shell: bash
@@ -93,3 +82,6 @@ jobs:
           flags: rust
           name: rust-${{ runner.os }}
           fail_ci_if_error: false
+
+      - name: Build and smoke-test installer & updater
+        uses: ./.github/actions/build-smoke-installer

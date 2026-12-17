@@ -25,7 +25,7 @@ int dopamine_steam_request(void);
  * Returns 1 once the ticket has arrived. */
 int dopamine_steam_pump(void);
 
-/* 0 = requesting/idle, 1 = ticket ready, -1 = failed. */
+/* 0 = idle, 1 = requesting, 2 = ready, -1 = failed. */
 int dopamine_steam_state(void);
 
 /* Consume a pending ANE status event: 0 none, 1 ok, 2 general failure,

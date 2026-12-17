@@ -7,75 +7,99 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to create/update (e.g. v0.2.0)"
+        description: "Release tag to create/update (e.g. v1.0.0)"
         required: true
-        default: "v0.2.0"
+        default: "v1.0.0"
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
+  # Enforce in-workflow that ci.yml succeeded for the target commit (waiting if in progress).
+  # Repo admins should also configure GitHub Rulesets to require CI checks on `main` and restrict `v*` tag pushes.
+  verify-ci:
+    name: Verify CI Passed on Commit
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require passing CI workflow for release commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, sys, time
+
+          repo = os.environ["GH_REPO"]
+          sha = os.environ["TARGET_SHA"]
+
+          def list_ci_runs():
+              out = subprocess.check_output(
+                  [
+                      "gh", "run", "list",
+                      "--repo", repo,
+                      "--workflow", "ci.yml",
+                      "--commit", sha,
+                      "--json", "databaseId,status,conclusion,url",
+                  ],
+                  text=True,
+              )
+              return json.loads(out)
+
+          runs = []
+          for _ in range(6):
+              runs = list_ci_runs()
+              if runs:
+                  break
+              time.sleep(5)
+
+          if not runs:
+              print(
+                  f"ERROR: No CI workflow run found for commit {sha}. "
+                  "Ensure CI has run and passed before tagging a release.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          if any(r.get("conclusion") == "success" for r in runs):
+              print(f"CI already passed for {sha}.")
+              sys.exit(0)
+
+          active = next((r for r in runs if r.get("status") != "completed"), None)
+          if active is not None:
+              print(f"Waiting for in-progress CI run {active['databaseId']} ({active.get('url', '')})...")
+              rc = subprocess.call(["gh", "run", "watch", str(active["databaseId"]), "--repo", repo, "--exit-status"])
+              sys.exit(rc)
+
+          print(f"ERROR: Latest CI run for {sha} did not succeed: {runs[0]}", file=sys.stderr)
+          sys.exit(1)
+          PY
+
   build-windows:
     name: Build Windows x64 Installer
+    needs: verify-ci
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-ci
         with:
-          python-version: "3.12"
-
-      - uses: dtolnay/rust-toolchain@stable
+          haxe: "true"
 
       - name: Run Python & Rust workspace tests
-        shell: pwsh
+        shell: bash
         run: |
           python -m unittest discover -s pipeline/tests
           cargo test --workspace --manifest-path launcher/Cargo.toml
 
-      - name: Build DopamineBH-Setup-x64.exe
-        shell: pwsh
-        run: python -u dopamine.py installer
-
-      - name: Smoke-test Windows installer
-        shell: pwsh
-        run: |
-          python -u -c "
-          import pathlib, shutil, subprocess
-          exe = pathlib.Path('dist/DopamineBH-Setup-x64.exe').resolve()
-          r = subprocess.run([str(exe), '--help'], capture_output=True, text=True)
-          assert r.returncode == 0 and 'DopamineBH Studio' in r.stdout, r
-          smoke = pathlib.Path('build/ci-smoke').resolve()
-          r2 = subprocess.run([str(exe), '--silent', '--dir', str(smoke), '--skip-deps', '--skip-toolchain', '--no-shortcuts', '--no-uninstall-entry'], capture_output=True, text=True)
-          assert r2.returncode == 0, f'{r2.stdout}\n{r2.stderr}'
-          assert (smoke / 'dopamine-studio-windows.exe').is_file()
-          assert (smoke / 'dopamine.py').is_file()
-          shutil.rmtree(smoke)
-          "
+      - uses: ./.github/actions/build-smoke-installer
 
       - uses: actions/upload-artifact@v4
         with:
           name: installer-windows
           path: dist/DopamineBH-Setup-x64.exe
           if-no-files-found: error
-
-      - name: Build DopamineBH-Updater-windows-x64.exe
-        shell: pwsh
-        run: python -u dopamine.py updater
-
-      - name: Smoke-test Windows updater
-        shell: pwsh
-        run: |
-          python -u -c "
-          import json, pathlib, subprocess
-          exe = pathlib.Path('dist/DopamineBH-Updater-windows-x64.exe').resolve()
-          r = subprocess.run([str(exe), '--help'], capture_output=True, text=True)
-          assert r.returncode == 0 and 'DopamineBH Studio Updater' in r.stdout, r
-          r2 = subprocess.run([str(exe), '--check-deps'], capture_output=True, text=True)
-          assert r2.returncode == 0, r2
-          info = json.loads(r2.stdout)
-          assert info['os'] == 'windows', info
-          "
 
       - uses: actions/upload-artifact@v4
         with:
@@ -85,67 +109,29 @@ jobs:
 
   build-linux:
     name: Build Linux x86_64 Installer
+    needs: verify-ci
     # Pin to Ubuntu 24.04 (glibc 2.39) so release binaries run on Bazzite/Fedora Atomic (glibc 2.40-2.42),
     # Ubuntu 24.04+, Debian 13+, SteamOS 3.6+, and Arch/CachyOS without requiring glibc 2.43+.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-ci
         with:
-          python-version: "3.12"
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Linux GUI build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config libgl-dev libxcb-render0-dev libxcb-shape0-dev \
-            libxcb-xfixes0-dev libxkbcommon-dev libfontconfig1-dev libssl-dev
+          haxe: "true"
 
       - name: Run Python & Rust workspace tests
         run: |
-          python3 -m unittest discover -s pipeline/tests
+          python -m unittest discover -s pipeline/tests
           cargo test --workspace --manifest-path launcher/Cargo.toml
 
-      - name: Build DopamineBH-Setup-linux-x86_64
-        run: python3 -u dopamine.py installer
-
-      - name: Smoke-test Linux installer
-        run: |
-          ./dist/DopamineBH-Setup-linux-x86_64 --help
-          ./dist/DopamineBH-Setup-linux-x86_64 --silent --dir build/ci-smoke --skip-deps --skip-toolchain --no-shortcuts
-          test -x build/ci-smoke/dopamine-studio-linux
-          test -f build/ci-smoke/dopamine.py
-          python3 -c "
-          import re, subprocess, sys
-          for path in ('dist/DopamineBH-Setup-linux-x86_64', 'build/ci-smoke/dopamine-studio-linux'):
-              out = subprocess.check_output(['readelf', '-V', path], text=True)
-              vers = [tuple(int(x) for x in m.split('.')) for m in re.findall(r'GLIBC_(\d+\.\d+)', out)]
-              assert vers and max(vers) <= (2, 39), f'{path} requires glibc > 2.39: {max(vers)}'
-          "
-          rm -rf build/ci-smoke
+      - uses: ./.github/actions/build-smoke-installer
 
       - uses: actions/upload-artifact@v4
         with:
           name: installer-linux
           path: dist/DopamineBH-Setup-linux-x86_64
           if-no-files-found: error
-
-      - name: Build DopamineBH-Updater-linux-x86_64
-        run: python3 -u dopamine.py updater
-
-      - name: Smoke-test Linux updater
-        run: |
-          ./dist/DopamineBH-Updater-linux-x86_64 --help | grep -q "DopamineBH Studio Updater"
-          ./dist/DopamineBH-Updater-linux-x86_64 --check-deps | python3 -c "import json, sys; d = json.load(sys.stdin); assert d['os'] == 'linux', d"
-          python3 -c "
-          import re, subprocess
-          out = subprocess.check_output(['readelf', '-V', 'dist/DopamineBH-Updater-linux-x86_64'], text=True)
-          vers = [tuple(int(x) for x in m.split('.')) for m in re.findall(r'GLIBC_(\d+\.\d+)', out)]
-          assert vers and max(vers) <= (2, 39), f'updater requires glibc > 2.39: {max(vers)}'
-          "
 
       - uses: actions/upload-artifact@v4
         with:
@@ -155,54 +141,27 @@ jobs:
 
   build-macos:
     name: Build macOS Apple Silicon Installer
+    needs: verify-ci
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-ci
         with:
-          python-version: "3.12"
-
-      - uses: dtolnay/rust-toolchain@stable
+          haxe: "true"
 
       - name: Run Python & Rust workspace tests
         run: |
-          python3 -m unittest discover -s pipeline/tests
+          python -m unittest discover -s pipeline/tests
           cargo test --workspace --manifest-path launcher/Cargo.toml
 
-      - name: Build DopamineBH-Setup-macos-arm64.dmg
-        run: python3 -u dopamine.py installer
-
-      - name: Smoke-test macOS installer DMG
-        run: |
-          test -f dist/DopamineBH-Setup-macos-arm64.dmg
-          MOUNT_DIR="$(mktemp -d)"
-          hdiutil attach dist/DopamineBH-Setup-macos-arm64.dmg -nobrowse -mountpoint "$MOUNT_DIR"
-          APP="$MOUNT_DIR/Install DopamineBH Studio.app"
-          test -d "$APP"
-          codesign --verify --deep --strict "$APP"
-          "$APP/Contents/MacOS/DopamineBH-Setup-macos" --help
-          "$APP/Contents/MacOS/DopamineBH-Setup-macos" --silent --dir build/ci-smoke/DopamineBH\ Studio.app --skip-deps --skip-rosetta --skip-toolchain
-          test -x "build/ci-smoke/DopamineBH Studio.app/Contents/MacOS/dopamine-studio-macos"
-          test -f "build/ci-smoke/DopamineBH Studio.app/Contents/Resources/dopamine.py"
-          hdiutil detach "$MOUNT_DIR"
-          rm -rf build/ci-smoke "$MOUNT_DIR"
+      - uses: ./.github/actions/build-smoke-installer
 
       - uses: actions/upload-artifact@v4
         with:
           name: installer-macos
           path: dist/DopamineBH-Setup-macos-arm64.dmg
           if-no-files-found: error
-
-      - name: Build DopamineBH-Updater-macos-arm64
-        run: python3 -u dopamine.py updater
-
-      - name: Smoke-test macOS updater
-        run: |
-          test -x dist/DopamineBH-Updater-macos-arm64
-          codesign --verify --strict dist/DopamineBH-Updater-macos-arm64
-          ./dist/DopamineBH-Updater-macos-arm64 --help | grep -q "DopamineBH Studio Updater"
-          ./dist/DopamineBH-Updater-macos-arm64 --check-deps | python3 -c "import json, sys; d = json.load(sys.stdin); assert d['os'] == 'macos', d"
 
       - uses: actions/upload-artifact@v4
         with:

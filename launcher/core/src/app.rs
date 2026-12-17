@@ -8,7 +8,7 @@ use crate::runner::{stream_command, TaskEvent, TaskRunner};
 use crate::theme::{self, apply_theme};
 use crate::updater::{
     check_for_updates, cleanup_stale_old_binary, detect_installed_version, https_download_file,
-    https_get_text, is_installer_asset_name, parse_sha256sums, set_executable_0755, sha256_file,
+    https_get_text, is_installer_asset_name, set_executable_0755, verify_downloaded_checksum,
     UpdateCheckResult,
 };
 use eframe::egui;
@@ -194,8 +194,12 @@ impl<P: PlatformLauncher> StudioApp<P> {
         }
         self.progress = None;
         self.status_banner = format!("Running {label}...");
-        self.runner
-            .start_python(self.platform.python_command(), self.root.clone(), label, args);
+        self.runner.start_python(
+            self.platform.python_command(),
+            self.root.clone(),
+            label,
+            args,
+        );
     }
 
     pub(crate) fn client_built(&self) -> bool {
@@ -315,52 +319,41 @@ impl<P: PlatformLauncher> StudioApp<P> {
                     }
                 }
 
-                if let Some(ref sums_asset) = checksums_asset {
-                    match https_get_text(&sums_asset.browser_download_url, None) {
-                        Ok(body) => {
-                            let map = parse_sha256sums(&body);
-                            if let Some(expected_hash) = map.get(&asset.name) {
-                                match sha256_file(&dst) {
-                                    Ok(actual) if actual == *expected_hash => {
-                                        let _ = tx.send(TaskEvent::Line(format!(
-                                            "Verified SHA-256 ({}) [PASS]",
-                                            &actual[..16]
-                                        )));
-                                    }
-                                    Ok(actual) => {
-                                        let _ = fs::remove_file(&dst);
-                                        let msg = format!(
-                                            "SHA-256 mismatch for {}: expected {expected_hash}, got {actual}",
-                                            asset.name
-                                        );
-                                        let _ = tx.send(TaskEvent::Line(format!("[err] {msg}")));
-                                        let _ = tx.send(TaskEvent::Finished {
-                                            ok: false,
-                                            summary: msg,
-                                        });
-                                        return;
-                                    }
-                                    Err(e) => {
-                                        let _ = tx.send(TaskEvent::Line(format!("[err] {e}")));
-                                        let _ = tx.send(TaskEvent::Finished {
-                                            ok: false,
-                                            summary: format!("Failed to hash updater: {e}"),
-                                        });
-                                        return;
-                                    }
-                                }
-                            } else {
-                                let _ = tx.send(TaskEvent::Line(format!(
-                                    "Note: SHA256SUMS.txt had no entry for {}; continuing.",
-                                    asset.name
-                                )));
-                            }
-                        }
+                let sums_body = match checksums_asset {
+                    Some(ref sums_asset) => match https_get_text(&sums_asset.browser_download_url, None) {
+                        Ok(body) => Some(body),
                         Err(e) => {
-                            let _ = tx.send(TaskEvent::Line(format!(
-                                "Note: could not fetch SHA256SUMS.txt ({e}); continuing."
-                            )));
+                            let _ = fs::remove_file(&dst);
+                            let msg = format!(
+                                "Failed to fetch SHA256SUMS.txt ({e}); refusing to execute unverified {}",
+                                asset.name
+                            );
+                            let _ = tx.send(TaskEvent::Line(format!("[err] {msg}")));
+                            let _ = tx.send(TaskEvent::Finished {
+                                ok: false,
+                                summary: msg,
+                            });
+                            return;
                         }
+                    },
+                    None => None,
+                };
+
+                match verify_downloaded_checksum(sums_body.as_deref(), &asset.name, &dst) {
+                    Ok(actual) => {
+                        let _ = tx.send(TaskEvent::Line(format!(
+                            "Verified SHA-256 ({}) [PASS]",
+                            &actual[..16]
+                        )));
+                    }
+                    Err(msg) => {
+                        let _ = fs::remove_file(&dst);
+                        let _ = tx.send(TaskEvent::Line(format!("[err] {msg}")));
+                        let _ = tx.send(TaskEvent::Finished {
+                            ok: false,
+                            summary: msg,
+                        });
+                        return;
                     }
                 }
 
@@ -467,7 +460,10 @@ impl<P: PlatformLauncher> StudioApp<P> {
             return;
         }
         let (back, overlay) = ctx.input(|i| {
-            (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::F10))
+            (
+                i.key_pressed(egui::Key::Escape),
+                i.key_pressed(egui::Key::F10),
+            )
         });
         if back && self.tab != Tab::Dashboard {
             self.tab = Tab::Dashboard;
@@ -618,24 +614,48 @@ mod tests {
 
     struct DummyPlatform;
     impl PlatformLauncher for DummyPlatform {
-        fn os_id(&self) -> &'static str { "test" }
-        fn window_title(&self) -> &'static str { "Test Studio" }
-        fn edition_badge(&self) -> String { "TEST x64".to_string() }
-        fn accent_color(&self) -> Color32 { theme::CYAN }
-        fn default_renderer(&self) -> &'static str { "opengl" }
+        fn os_id(&self) -> &'static str {
+            "test"
+        }
+        fn window_title(&self) -> &'static str {
+            "Test Studio"
+        }
+        fn edition_badge(&self) -> String {
+            "TEST x64".to_string()
+        }
+        fn accent_color(&self) -> Color32 {
+            theme::CYAN
+        }
+        fn default_renderer(&self) -> &'static str {
+            "opengl"
+        }
         fn supported_renderers(&self) -> &'static [(&'static str, &'static str)] {
             &[("opengl", "OpenGL")]
         }
-        fn default_audio_mode(&self) -> &'static str { "async-helper" }
+        fn default_audio_mode(&self) -> &'static str {
+            "async-helper"
+        }
         fn supported_audio_modes(&self) -> &'static [(&'static str, &'static str)] {
             &[("async-helper", "Helper"), ("muted", "Muted")]
         }
-        fn client_binary_name(&self) -> &'static str { "DopamineBH" }
-        fn updater_asset_name(&self) -> String { "DopamineBH-Updater-linux-x86_64".to_string() }
-        fn python_command(&self) -> &'static str { "python3" }
-        fn steam_game_candidates(&self) -> Vec<PathBuf> { Vec::new() }
-        fn exclusive_section_title(&self) -> &'static str { "Test Exclusive" }
-        fn exclusive_section_subtitle(&self) -> &'static str { "Test subtitle" }
+        fn client_binary_name(&self) -> &'static str {
+            "DopamineBH"
+        }
+        fn updater_asset_name(&self) -> String {
+            "DopamineBH-Updater-linux-x86_64".to_string()
+        }
+        fn python_command(&self) -> &'static str {
+            "python3"
+        }
+        fn steam_game_candidates(&self) -> Vec<PathBuf> {
+            Vec::new()
+        }
+        fn exclusive_section_title(&self) -> &'static str {
+            "Test Exclusive"
+        }
+        fn exclusive_section_subtitle(&self) -> &'static str {
+            "Test subtitle"
+        }
         fn render_exclusive_settings(&mut self, ui: &mut egui::Ui, cfg: &mut DopamineConfig) {
             ui.checkbox(&mut cfg.offline_mode, "Dummy");
         }

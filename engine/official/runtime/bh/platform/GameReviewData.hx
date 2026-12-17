@@ -473,14 +473,15 @@ class GameReviewFold {
         isThrow:Bool,
         x:Int = 0,
         y:Int = 0,
-        offStage:Bool = false
+        offStage:Bool = false,
+        dirMask:Int = 0
     ):Void {
         events.push({
             kind: GameReviewData.EV_HIT,
             tick: tick,
             entA: attackerId,
             entB: victimId,
-            dirMask: 0,
+            dirMask: dirMask,
             airborne: false,
             wasStunned: wasStunned,
             damage: damage,

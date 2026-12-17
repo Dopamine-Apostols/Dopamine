@@ -275,8 +275,19 @@ int dopamine_platform_audio_helper_call(const char *fn_name, uint8_t sync, const
 
 int dopamine_platform_shell_open(const char *path) {
     pid_t pid = fork();
-    if (pid == 0) { execlp("xdg-open", "xdg-open", path, (char *)NULL); _exit(127); }
-    return pid > 0 ? 33 : 0;
+    if (pid == 0) {
+        pid_t gpid = fork();
+        if (gpid == 0) {
+            execlp("xdg-open", "xdg-open", path, (char *)NULL);
+            _exit(127);
+        }
+        _exit(0);
+    }
+    if (pid > 0) {
+        waitpid(pid, NULL, 0);
+        return 33;
+    }
+    return 0;
 }
 
 double dopamine_platform_thread_user_ms(void) {

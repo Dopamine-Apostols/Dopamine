@@ -89,17 +89,16 @@ where
     let mut copy_buf = vec![0u8; 64 * 1024];
 
     for idx in 0..total {
-        let path_len = read_u32_le(&mut dec)
-            .map_err(|e| format!("corrupt path len at #{idx}: {e}"))?
-            as usize;
+        let path_len =
+            read_u32_le(&mut dec).map_err(|e| format!("corrupt path len at #{idx}: {e}"))? as usize;
         if path_len == 0 || path_len > 4096 {
             return Err(format!("invalid path len {path_len} at #{idx}"));
         }
         let mut path_bytes = vec![0u8; path_len];
         dec.read_exact(&mut path_bytes)
             .map_err(|e| format!("corrupt path bytes at #{idx}: {e}"))?;
-        let rel_str = String::from_utf8(path_bytes)
-            .map_err(|e| format!("non-UTF-8 path at #{idx}: {e}"))?;
+        let rel_str =
+            String::from_utf8(path_bytes).map_err(|e| format!("non-UTF-8 path at #{idx}: {e}"))?;
         let rel = safe_rel_path(&rel_str)?;
 
         let file_len =
@@ -169,7 +168,8 @@ mod tests {
     fn pack_test_bundle(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut enc = GzEncoder::new(Vec::new(), Compression::default());
         enc.write_all(BUNDLE_MAGIC).unwrap();
-        enc.write_all(&(entries.len() as u32).to_le_bytes()).unwrap();
+        enc.write_all(&(entries.len() as u32).to_le_bytes())
+            .unwrap();
         for (path, data) in entries {
             let pb = path.as_bytes();
             enc.write_all(&(pb.len() as u32).to_le_bytes()).unwrap();
@@ -247,7 +247,10 @@ mod tests {
                 + b"x = 1\n".len()) as u64
         );
         assert_eq!(seen.len(), 3);
-        assert_eq!(fs::read(dst.join("dopamine-studio-linux")).unwrap(), b"\x7fELF_FAKE");
+        assert_eq!(
+            fs::read(dst.join("dopamine-studio-linux")).unwrap(),
+            b"\x7fELF_FAKE"
+        );
         assert_eq!(
             fs::read_to_string(dst.join("pipeline/platforms/linux.py")).unwrap(),
             "x = 1\n"

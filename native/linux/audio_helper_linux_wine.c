@@ -147,12 +147,13 @@ int main(int argc, char **argv) {
         if (name_len > DOPAMINE_AUDIO_MAX_NAME || payload_len > DOPAMINE_AUDIO_MAX_PAYLOAD) break;
 
         char *name = (char *)malloc((size_t)name_len + 1);
-        uint8_t *payload = payload_len ? (uint8_t *)malloc(payload_len) : NULL;
+        uint8_t *payload = payload_len ? (uint8_t *)malloc((size_t)payload_len + 1) : NULL;
         if (!name || (payload_len && !payload)) { free(name); free(payload); break; }
 
         if (name_len && !sock_read_exact(sock, name, name_len)) { free(name); free(payload); break; }
         name[name_len] = 0;
         if (payload_len && !sock_read_exact(sock, payload, payload_len)) { free(name); free(payload); break; }
+        if (payload) payload[payload_len] = 0;
 
         if (op == DOPAMINE_AUDIO_OP_LOAD) {
             const char *init_name = payload ? (const char *)payload : "SoundEngineExtInitializer";

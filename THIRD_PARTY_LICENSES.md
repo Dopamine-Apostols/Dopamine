@@ -4,9 +4,9 @@ DopamineBH contains original code by Pepituwu (MIT License) alongside code adapt
 
 ---
 
-## Saorax — bifrost & bh-client (MIT License)
+## Saorax — bifrost, bh-client & bifrost-app (MIT License)
 
-Portions of the ActionScript-to-Haxe conversion tools, Flash/AIR runtime layer, Heaps display/Stage3D engine, symbol maps, and FRE/ANE bridge concepts are adapted from [Saorax/bifrost](https://github.com/Saorax/bifrost) (`main` and `engine` branches) and [Saorax/bh-client](https://github.com/Saorax/bh-client).
+Portions of the ActionScript-to-Haxe conversion tools, Flash/AIR runtime layer, Heaps display/Stage3D engine, symbol maps, and FRE/ANE bridge concepts are adapted from [Saorax/bifrost](https://github.com/Saorax/bifrost) (`main` and `engine` branches), [Saorax/bh-client](https://github.com/Saorax/bh-client), and [Saorax/bifrost-app](https://github.com/Saorax/bifrost-app).
 
 ```
 MIT License
@@ -34,11 +34,12 @@ SOFTWARE.
 
 ---
 
-## HashLink & Heaps.io (MIT License)
+## HashLink, Heaps.io & OpenFL / Lime (MIT License)
 
 Downloaded locally by `pipeline/toolchain.py` at build time (not committed to this repository).
 - HashLink: Copyright (c) Haxe Foundation (MIT License)
 - Heaps: Copyright (c) Nicolas Cannasse & Heaps contributors (MIT License)
+- OpenFL & Lime: Copyright (c) OpenFL / Lime contributors (MIT License)
 
 ---
 

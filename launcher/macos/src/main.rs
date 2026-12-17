@@ -62,7 +62,10 @@ impl PlatformLauncher for MacosLauncher {
 
     fn supported_audio_modes(&self) -> &'static [(&'static str, &'static str)] {
         &[
-            ("async-helper", "Rosetta x86_64 Wwise Helper (Zero-Rosetta Game)"),
+            (
+                "async-helper",
+                "Rosetta x86_64 Wwise Helper (Zero-Rosetta Game)",
+            ),
             ("native", "Native In-Process (Intel macOS)"),
             ("muted", "Muted (Silent Stub)"),
         ]
@@ -186,8 +189,14 @@ mod tests {
         let l = MacosLauncher;
         assert_eq!(l.os_id(), "macos");
         assert!(l.supported_renderers().iter().any(|(id, _)| *id == "metal"));
-        assert!(l.supported_renderers().iter().any(|(id, _)| *id == "opengl"));
-        assert!(!l.supported_renderers().iter().any(|(id, _)| *id == "dx11" || *id == "dx12"));
+        assert!(l
+            .supported_renderers()
+            .iter()
+            .any(|(id, _)| *id == "opengl"));
+        assert!(!l
+            .supported_renderers()
+            .iter()
+            .any(|(id, _)| *id == "dx11" || *id == "dx12"));
         assert_eq!(l.client_binary_name(), "DopamineBH");
     }
 }

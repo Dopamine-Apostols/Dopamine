@@ -96,7 +96,10 @@ impl PlatformLauncher for LinuxLauncher {
 
     fn supported_audio_modes(&self) -> &'static [(&'static str, &'static str)] {
         &[
-            ("async-helper", "Wine64 Wwise Bridge (PipeWire / PulseAudio)"),
+            (
+                "async-helper",
+                "Wine64 Wwise Bridge (PipeWire / PulseAudio)",
+            ),
             ("muted", "Muted (Silent Stub)"),
         ]
     }
@@ -119,9 +122,7 @@ impl PlatformLauncher for LinuxLauncher {
             let h = PathBuf::from(home);
             roots.push(h.join(".steam/steam"));
             roots.push(h.join(".local/share/Steam"));
-            roots.push(
-                h.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
-            );
+            roots.push(h.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"));
         }
         let mut libs: Vec<PathBuf> = Vec::new();
         for root in &roots {
@@ -310,7 +311,8 @@ fn pick_mod_archive_linux() -> Result<Option<PathBuf>, String> {
             .map_err(|e| format!("Failed to launch kdialog: {e}"))?
     } else {
         return Err(
-            "No file dialog tool found (install zenity or kdialog), or use Open Mod Folder.".to_string(),
+            "No file dialog tool found (install zenity or kdialog), or use Open Mod Folder."
+                .to_string(),
         );
     };
 
@@ -340,8 +342,17 @@ mod tests {
         assert_eq!(l.default_renderer(), "opengl");
         assert_eq!(l.default_audio_mode(), "async-helper");
         assert_eq!(l.client_binary_name(), "DopamineBH");
-        assert!(!l.supported_renderers().iter().any(|(id, _)| *id == "metal" || *id == "dx11"));
-        assert!(l.supported_audio_modes().iter().any(|(id, _)| *id == "async-helper"));
-        assert!(l.supported_audio_modes().iter().any(|(id, _)| *id == "muted"));
+        assert!(!l
+            .supported_renderers()
+            .iter()
+            .any(|(id, _)| *id == "metal" || *id == "dx11"));
+        assert!(l
+            .supported_audio_modes()
+            .iter()
+            .any(|(id, _)| *id == "async-helper"));
+        assert!(l
+            .supported_audio_modes()
+            .iter()
+            .any(|(id, _)| *id == "muted"));
     }
 }

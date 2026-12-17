@@ -4,6 +4,7 @@ pub mod bundle;
 pub mod config;
 #[cfg(feature = "gui")]
 pub mod installer;
+pub mod linux_deps;
 #[cfg(feature = "gui")]
 pub mod platform;
 pub mod runner;

@@ -110,13 +110,26 @@ def _symlink_force(link: Path, target: Path) -> None:
         if target.is_dir():
             link_str = str(link).replace("/", "\\")
             target_str = str(target.resolve()).replace("/", "\\")
-            res = subprocess.run(
-                ["cmd", "/c", "mklink", "/J", link_str, target_str],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            if res.returncode != 0:
+            env = os.environ.copy()
+            env["DOPAMINE_DST"] = link_str
+            env["DOPAMINE_SRC"] = target_str
+            try:
+                res = subprocess.run(
+                    [
+                        "powershell",
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-Command",
+                        "New-Item -ItemType Junction -Path $env:DOPAMINE_DST -Target $env:DOPAMINE_SRC | Out-Null",
+                    ],
+                    env=env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+            except OSError:
+                res = None
+            if res is None or res.returncode != 0:
                 shutil.copytree(target, link)
         else:
             shutil.copy2(target, link)
@@ -480,11 +493,16 @@ def assemble_official_overlay(
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(changed, encoding="utf-8")
 
+    if game_patches:
+        missing_required = sorted(k for k in game_patches if not k.startswith("Class_"))
+        missing_optional = sorted(k for k in game_patches if k.startswith("Class_"))
+        if missing_optional:
+            print(f"  | note: skipped non-matching optional game patches: {missing_optional}", flush=True)
+        if missing_required:
+            raise BuildError(f"Required GAME_PATCHES target files missing from game_src: {missing_required}")
+
     if "dopamine_metal" in platforms.current().hxml_extra_defines():
         _apply_metal_lib_overlays(overlay)
-
-    if game_patches:
-        print(f"  | note: skipped non-matching optional game patches: {sorted(game_patches)}", flush=True)
     print(f"  | overlay ready at {overlay} ({logged} checksum log hooks)", flush=True)
     return overlay
 

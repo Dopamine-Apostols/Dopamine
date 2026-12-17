@@ -19,7 +19,11 @@ pub fn probe_python(exe: &Path) -> Option<String> {
     if !exe.is_file() {
         return None;
     }
-    if exe.to_string_lossy().to_ascii_lowercase().contains("windowsapps") {
+    if exe
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .contains("windowsapps")
+    {
         return None;
     }
     let mut cmd = Command::new(exe);
@@ -370,8 +374,15 @@ where
 #[derive(Debug, Clone)]
 pub enum TaskEvent {
     Line(String),
-    Progress { current: u32, total: u32, label: String },
-    Finished { ok: bool, summary: String },
+    Progress {
+        current: u32,
+        total: u32,
+        label: String,
+    },
+    Finished {
+        ok: bool,
+        summary: String,
+    },
 }
 
 pub struct TaskRunner {
@@ -583,8 +594,10 @@ mod tests {
             c
         };
         let mut lines = Vec::new();
-        let rc = run_streamed(&mut cmd, |line, is_err| lines.push((line.trim().to_string(), is_err)))
-            .expect("run_streamed");
+        let rc = run_streamed(&mut cmd, |line, is_err| {
+            lines.push((line.trim().to_string(), is_err))
+        })
+        .expect("run_streamed");
         assert_eq!(rc, 0);
         assert!(lines.iter().any(|(l, e)| l == "out_line" && !e));
         assert!(lines.iter().any(|(l, e)| l == "err_line" && *e));
@@ -608,7 +621,10 @@ mod tests {
 
         let dedup = build_macos_env_path("/opt/homebrew/bin:/usr/bin", "/opt/homebrew/bin/python3");
         assert_eq!(
-            dedup.split(':').filter(|p| *p == "/opt/homebrew/bin").count(),
+            dedup
+                .split(':')
+                .filter(|p| *p == "/opt/homebrew/bin")
+                .count(),
             1
         );
     }

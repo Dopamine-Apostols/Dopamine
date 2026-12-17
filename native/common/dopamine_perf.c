@@ -155,9 +155,11 @@ typedef struct {
 #ifdef _WIN32
     SOCKET fd;
     HANDLE thread;
+    CRITICAL_SECTION stats_lock;
 #else
     int fd;
     pthread_t thread;
+    pthread_mutex_t stats_lock;
 #endif
     volatile int running;
     uint32_t head;
@@ -169,6 +171,14 @@ typedef struct {
     double   max_gap_ms;
     DopamineUdpSlot slots[UDP_RING_SLOTS];
 } DopamineUdpChannel;
+
+#ifdef _WIN32
+static inline void udp_stats_lock(DopamineUdpChannel *ch) { EnterCriticalSection(&ch->stats_lock); }
+static inline void udp_stats_unlock(DopamineUdpChannel *ch) { LeaveCriticalSection(&ch->stats_lock); }
+#else
+static inline void udp_stats_lock(DopamineUdpChannel *ch) { pthread_mutex_lock(&ch->stats_lock); }
+static inline void udp_stats_unlock(DopamineUdpChannel *ch) { pthread_mutex_unlock(&ch->stats_lock); }
+#endif
 
 #define MAX_UDP_CHANNELS 8
 static DopamineUdpChannel *g_udp_channels[MAX_UDP_CHANNELS] = {0};
@@ -241,7 +251,9 @@ static DWORD WINAPI udp_io_loop(LPVOID arg) {
             if ((h - t) >= UDP_RING_SLOTS) {
                 int n = recvfrom(ch->fd, (char *)tmp, (int)sizeof(tmp), 0, (struct sockaddr *)&from, &from_len);
                 if (n < 0) break;
+                udp_stats_lock(ch);
                 ch->packets_dropped++;
+                udp_stats_unlock(ch);
                 continue;
             }
 
@@ -253,6 +265,7 @@ static DWORD WINAPI udp_io_loop(LPVOID arg) {
                 break;
             }
             uint64_t now = dopamine_now_ns();
+            udp_stats_lock(ch);
             if (ch->last_recv_ns != 0) {
                 double gap_ms = (double)(now - ch->last_recv_ns) * 1e-6;
                 if (gap_ms > ch->max_gap_ms) ch->max_gap_ms = gap_ms;
@@ -260,11 +273,12 @@ static DWORD WINAPI udp_io_loop(LPVOID arg) {
                 ch->jitter_ema_ms += (dev - ch->jitter_ema_ms) * 0.0625;
             }
             ch->last_recv_ns = now;
+            ch->packets_in++;
+            udp_stats_unlock(ch);
             slot->len = (uint16_t)n;
             slot->src_ip = ntohl(from.sin_addr.s_addr);
             slot->src_port = ntohs(from.sin_port);
             slot->recv_ns = now;
-            ch->packets_in++;
             udp_atomic_store_rel(&ch->head, h + 1);
         }
     }
@@ -293,7 +307,9 @@ static void *udp_io_loop(void *arg) {
             if ((h - t) >= UDP_RING_SLOTS) {
                 ssize_t n = recvfrom(ch->fd, tmp, sizeof(tmp), 0, (struct sockaddr *)&from, &from_len);
                 if (n < 0) break;
+                udp_stats_lock(ch);
                 ch->packets_dropped++;
+                udp_stats_unlock(ch);
                 continue;
             }
 
@@ -304,6 +320,7 @@ static void *udp_io_loop(void *arg) {
                 break;
             }
             uint64_t now = dopamine_now_ns();
+            udp_stats_lock(ch);
             if (ch->last_recv_ns != 0) {
                 double gap_ms = (double)(now - ch->last_recv_ns) * 1e-6;
                 if (gap_ms > ch->max_gap_ms) ch->max_gap_ms = gap_ms;
@@ -311,11 +328,12 @@ static void *udp_io_loop(void *arg) {
                 ch->jitter_ema_ms += (dev - ch->jitter_ema_ms) * 0.0625;
             }
             ch->last_recv_ns = now;
+            ch->packets_in++;
+            udp_stats_unlock(ch);
             slot->len = (uint16_t)n;
             slot->src_ip = ntohl(from.sin_addr.s_addr);
             slot->src_port = ntohs(from.sin_port);
             slot->recv_ns = now;
-            ch->packets_in++;
             udp_atomic_store_rel(&ch->head, h + 1);
         }
     }
@@ -363,10 +381,12 @@ int dopamine_udp_open(const char *bind_ip, int bind_port, int *out_bound_port) {
 
     DopamineUdpChannel *ch = (DopamineUdpChannel *)calloc(1, sizeof(DopamineUdpChannel));
     if (!ch) { closesocket(fd); return -4; }
+    InitializeCriticalSection(&ch->stats_lock);
     ch->fd = fd;
     ch->running = 1;
     ch->thread = CreateThread(NULL, 0, udp_io_loop, ch, 0, NULL);
     if (!ch->thread) {
+        DeleteCriticalSection(&ch->stats_lock);
         closesocket(fd);
         free(ch);
         return -5;
@@ -397,9 +417,11 @@ int dopamine_udp_open(const char *bind_ip, int bind_port, int *out_bound_port) {
 
     DopamineUdpChannel *ch = (DopamineUdpChannel *)calloc(1, sizeof(DopamineUdpChannel));
     if (!ch) { close(fd); return -4; }
+    pthread_mutex_init(&ch->stats_lock, NULL);
     ch->fd = fd;
     ch->running = 1;
     if (pthread_create(&ch->thread, NULL, udp_io_loop, ch) != 0) {
+        pthread_mutex_destroy(&ch->stats_lock);
         close(fd);
         free(ch);
         return -5;
@@ -424,6 +446,7 @@ int dopamine_udp_send(int handle, uint32_t ip_host_order, int port, const uint8_
 }
 
 int dopamine_udp_pop(int handle, uint8_t *out_buf, int max_len, uint32_t *out_ip, int *out_port, uint64_t *out_ns) {
+    if (!out_buf || max_len <= 0) return 0;
     if (handle < 0 || handle >= MAX_UDP_CHANNELS || !g_udp_channels[handle]) return 0;
     DopamineUdpChannel *ch = g_udp_channels[handle];
     uint32_t t = udp_atomic_load_rlx(&ch->tail);
@@ -442,11 +465,13 @@ int dopamine_udp_pop(int handle, uint8_t *out_buf, int max_len, uint32_t *out_ip
 void dopamine_udp_stats(int handle, double *jitter_ms, double *max_gap_ms, uint64_t *packets_in, uint64_t *dropped) {
     if (handle < 0 || handle >= MAX_UDP_CHANNELS || !g_udp_channels[handle]) return;
     DopamineUdpChannel *ch = g_udp_channels[handle];
+    udp_stats_lock(ch);
     if (jitter_ms) *jitter_ms = ch->jitter_ema_ms;
     if (max_gap_ms) *max_gap_ms = ch->max_gap_ms;
     if (packets_in) *packets_in = ch->packets_in;
     if (dropped) *dropped = ch->packets_dropped;
     ch->max_gap_ms = 0.0;
+    udp_stats_unlock(ch);
 }
 
 void dopamine_udp_close(int handle) {
@@ -455,11 +480,13 @@ void dopamine_udp_close(int handle) {
     g_udp_channels[handle] = NULL;
     ch->running = 0;
 #ifdef _WIN32
-    WaitForSingleObject(ch->thread, 2000);
+    WaitForSingleObject(ch->thread, INFINITE);
     CloseHandle(ch->thread);
+    DeleteCriticalSection(&ch->stats_lock);
     closesocket(ch->fd);
 #else
     pthread_join(ch->thread, NULL);
+    pthread_mutex_destroy(&ch->stats_lock);
     close(ch->fd);
 #endif
     free(ch);

@@ -1,278 +1,10 @@
-use super::{find_cargo, find_in_path, run_prefixed, DepStatus};
+use super::{find_cargo, run_prefixed, DepStatus};
 use dopamine_launcher_core::find_python;
-use std::fs;
-use std::path::{Path, PathBuf};
+use dopamine_launcher_core::linux_deps::{
+    detect_distro, find_brew, find_linux_bin as find_bin, probe_missing_dev_libs, LinuxDistro,
+};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LinuxDistro {
-    Arch,
-    Debian,
-    Fedora,
-    FedoraAtomic,
-    Unknown,
-}
-
-const BREW_OPT_PKGS: &[&str] = &[
-    "sdl2-compat",
-    "sdl2",
-    "libpng",
-    "jpeg-turbo",
-    "libuv",
-    "zlib",
-    "zlib-ng-compat",
-];
-
-fn linuxbrew_roots() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    if let Ok(prefix) = std::env::var("HOMEBREW_PREFIX") {
-        let trimmed = prefix.trim();
-        if !trimmed.is_empty() {
-            let p = PathBuf::from(trimmed);
-            if p.is_dir() && !roots.contains(&p) {
-                roots.push(p);
-            }
-        }
-    }
-    let std_brew = PathBuf::from("/home/linuxbrew/.linuxbrew");
-    if std_brew.is_dir() && !roots.contains(&std_brew) {
-        roots.push(std_brew);
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        let trimmed = home.trim();
-        if !trimmed.is_empty() {
-            let user_brew = PathBuf::from(trimmed).join(".linuxbrew");
-            if user_brew.is_dir() && !roots.contains(&user_brew) {
-                roots.push(user_brew);
-            }
-        }
-    }
-    roots
-}
-
-fn find_brew() -> Option<PathBuf> {
-    for root in linuxbrew_roots() {
-        let cand = root.join("bin").join("brew");
-        if cand.is_file() {
-            return Some(cand);
-        }
-    }
-    find_in_path("brew")
-}
-
-fn find_bin(name: &str) -> Option<PathBuf> {
-    find_in_path(name).or_else(|| {
-        for dir in ["/usr/bin", "/usr/local/bin", "/bin"] {
-            let p = Path::new(dir).join(name);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-        for root in linuxbrew_roots() {
-            for sub in ["bin", "sbin"] {
-                let p = root.join(sub).join(name);
-                if p.is_file() {
-                    return Some(p);
-                }
-            }
-        }
-        None
-    })
-}
-
-fn linuxbrew_pkgconfig_path() -> Option<String> {
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PKG_CONFIG_PATH")
-        .map(|v| std::env::split_paths(&v).collect())
-        .unwrap_or_default();
-    let initial_len = dirs.len();
-    for root in linuxbrew_roots() {
-        for rel in ["lib/pkgconfig", "share/pkgconfig"] {
-            let d = root.join(rel);
-            if d.is_dir() && !dirs.contains(&d) {
-                dirs.push(d);
-            }
-        }
-        for pkg in BREW_OPT_PKGS {
-            let d = root.join("opt").join(pkg).join("lib").join("pkgconfig");
-            if d.is_dir() && !dirs.contains(&d) {
-                dirs.push(d);
-            }
-        }
-    }
-    if dirs.len() == initial_len {
-        return None;
-    }
-    std::env::join_paths(&dirs)
-        .ok()
-        .map(|s| s.to_string_lossy().to_string())
-}
-
-fn pkg_config_exists(pkg_config: &Path, name: &str, extra_pc_path: Option<&str>) -> bool {
-    let mut cmd = Command::new(pkg_config);
-    cmd.args(["--exists", name])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if let Some(pc) = extra_pc_path {
-        cmd.env("PKG_CONFIG_PATH", pc);
-    }
-    cmd.status().map(|s| s.success()).unwrap_or(false)
-}
-
-fn has_host_libgl() -> bool {
-    const CANDIDATES: &[&str] = &[
-        "/usr/lib64/libGL.so.1",
-        "/usr/lib/x86_64-linux-gnu/libGL.so.1",
-        "/usr/lib/aarch64-linux-gnu/libGL.so.1",
-        "/usr/lib/libGL.so.1",
-        "/lib64/libGL.so.1",
-        "/lib/libGL.so.1",
-    ];
-    CANDIDATES.iter().any(|p| Path::new(p).exists())
-}
-
-fn header_exists_in_sys_or_brew(rel_headers: &[&str], brew_pkgs: &[&str]) -> bool {
-    for rel in rel_headers {
-        if Path::new("/usr/include").join(rel).is_file()
-            || Path::new("/usr/local/include").join(rel).is_file()
-        {
-            return true;
-        }
-        for root in linuxbrew_roots() {
-            if root.join("include").join(rel).is_file() {
-                return true;
-            }
-            for pkg in brew_pkgs {
-                if root.join("opt").join(pkg).join("include").join(rel).is_file() {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-fn unquote_val(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.len() >= 2
-        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
-            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
-    {
-        trimmed[1..trimmed.len() - 1].to_string()
-    } else {
-        trimmed.to_string()
-    }
-}
-
-fn parse_os_release_distro(content: &str) -> LinuxDistro {
-    let mut id = String::new();
-    let mut id_like = String::new();
-    let mut ostree_ver = String::new();
-    let mut variant_id = String::new();
-
-    for line in content.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((k, v)) = line.split_once('=') else {
-            continue;
-        };
-        let val = unquote_val(v).to_ascii_lowercase();
-        match k.trim() {
-            "ID" => id = val,
-            "ID_LIKE" => id_like = val,
-            "OSTREE_VERSION" => ostree_ver = val,
-            "VARIANT_ID" => variant_id = val,
-            _ => {}
-        }
-    }
-
-    let mut tokens: Vec<&str> = Vec::new();
-    if !id.is_empty() {
-        tokens.push(id.as_str());
-    }
-    tokens.extend(id_like.split_whitespace());
-
-    if matches!(
-        id.as_str(),
-        "bazzite" | "aurora" | "bluefin" | "silverblue" | "kinoite" | "sericea" | "onyx" | "ublue"
-    ) || !ostree_ver.is_empty()
-        || ["bazzite", "silverblue", "kinoite", "atomic", "bluefin", "aurora", "sericea", "onyx"]
-            .iter()
-            .any(|v| variant_id.contains(v))
-    {
-        return LinuxDistro::FedoraAtomic;
-    }
-
-    if tokens.iter().any(|t| {
-        matches!(
-            *t,
-            "arch" | "cachyos" | "endeavouros" | "manjaro" | "garuda" | "steamos" | "artix"
-        )
-    }) {
-        LinuxDistro::Arch
-    } else if tokens.iter().any(|t| {
-        matches!(
-            *t,
-            "debian"
-                | "ubuntu"
-                | "linuxmint"
-                | "pop"
-                | "elementary"
-                | "kali"
-                | "zorin"
-                | "neon"
-                | "raspbian"
-        )
-    }) {
-        LinuxDistro::Debian
-    } else if tokens.iter().any(|t| {
-        matches!(
-            *t,
-            "fedora" | "rhel" | "centos" | "rocky" | "almalinux" | "nobara"
-        )
-    }) {
-        LinuxDistro::Fedora
-    } else {
-        LinuxDistro::Unknown
-    }
-}
-
-fn in_container() -> bool {
-    Path::new("/run/.containerenv").exists() || Path::new("/.dockerenv").exists()
-}
-
-fn detect_distro() -> LinuxDistro {
-    let mut distro = fs::read_to_string("/etc/os-release")
-        .map(|s| parse_os_release_distro(&s))
-        .unwrap_or(LinuxDistro::Unknown);
-
-    if distro == LinuxDistro::Fedora
-        && !in_container()
-        && (Path::new("/run/ostree-booted").exists() || find_bin("rpm-ostree").is_some())
-    {
-        distro = LinuxDistro::FedoraAtomic;
-    }
-
-    if distro != LinuxDistro::Unknown {
-        return distro;
-    }
-
-    if find_bin("pacman").is_some() {
-        LinuxDistro::Arch
-    } else if find_bin("apt-get").is_some() {
-        LinuxDistro::Debian
-    } else if !in_container()
-        && (Path::new("/run/ostree-booted").exists() || find_bin("rpm-ostree").is_some())
-    {
-        LinuxDistro::FedoraAtomic
-    } else if find_bin("dnf").is_some() {
-        LinuxDistro::Fedora
-    } else {
-        LinuxDistro::Unknown
-    }
-}
 
 fn is_root() -> bool {
     Command::new("id")
@@ -289,7 +21,6 @@ pub fn probe() -> DepStatus {
     let compiler = find_bin("clang").or_else(|| find_bin("gcc"));
     let pkg_config = find_bin("pkg-config").or_else(|| find_bin("pkgconf"));
     let cargo = find_cargo();
-    let pc_path = linuxbrew_pkgconfig_path();
 
     let mut missing = Vec::new();
     if python.is_none() {
@@ -301,27 +32,7 @@ pub fn probe() -> DepStatus {
     if pkg_config.is_none() {
         missing.push("pkg-config".to_string());
     }
-
-    const LIB_CHECKS: &[(&str, &[&str], &[&str], &[&str])] = &[
-        ("sdl2", &["sdl2"], &["SDL2/SDL.h"], &["sdl2-compat", "sdl2"]),
-        ("gl", &["gl", "opengl"], &["GL/gl.h"], &["mesa"]),
-        ("libpng", &["libpng"], &["png.h"], &["libpng"]),
-        ("libturbojpeg", &["libturbojpeg"], &["turbojpeg.h"], &["jpeg-turbo"]),
-        ("libuv", &["libuv"], &["uv.h"], &["libuv"]),
-        ("zlib", &["zlib"], &["zlib.h"], &["zlib", "zlib-ng-compat"]),
-    ];
-
-    for (label, pc_names, rel_headers, brew_pkgs) in LIB_CHECKS {
-        let pc_ok = pkg_config
-            .as_deref()
-            .map(|pc| pc_names.iter().any(|n| pkg_config_exists(pc, n, pc_path.as_deref())))
-            .unwrap_or(false);
-        let hdr_ok = header_exists_in_sys_or_brew(rel_headers, brew_pkgs);
-        let fallback_ok = *label == "gl" && has_host_libgl();
-        if !pc_ok && !hdr_ok && !fallback_ok {
-            missing.push((*label).to_string());
-        }
-    }
+    missing.extend(probe_missing_dev_libs(pkg_config.as_deref()));
 
     DepStatus {
         python,
@@ -359,9 +70,22 @@ fn distro_command(distro: LinuxDistro) -> Option<(String, Vec<String>, String)> 
     match distro {
         LinuxDistro::Arch => {
             let pkgs = [
-                "clang", "gcc", "pkgconf", "python", "git", "sdl2", "libglvnd", "libpng",
-                "libjpeg-turbo", "libuv", "zlib", "libxkbcommon", "openssl", "fontconfig",
-                "libxcb", "ttf-dejavu",
+                "clang",
+                "gcc",
+                "pkgconf",
+                "python",
+                "git",
+                "sdl2",
+                "libglvnd",
+                "libpng",
+                "libjpeg-turbo",
+                "libuv",
+                "zlib",
+                "libxkbcommon",
+                "openssl",
+                "fontconfig",
+                "libxcb",
+                "ttf-dejavu",
             ];
             let mut args = vec!["-S".into(), "--needed".into(), "--noconfirm".into()];
             args.extend(pkgs.iter().map(|s| (*s).to_string()));
@@ -370,10 +94,25 @@ fn distro_command(distro: LinuxDistro) -> Option<(String, Vec<String>, String)> 
         }
         LinuxDistro::Debian => {
             let pkgs = [
-                "clang", "gcc", "g++", "pkg-config", "python3", "git", "libsdl2-dev", "libgl-dev",
-                "libpng-dev", "libturbojpeg0-dev", "libuv1-dev", "zlib1g-dev",
-                "libxcb-render0-dev", "libxcb-shape0-dev", "libxcb-xfixes0-dev",
-                "libxkbcommon-dev", "libssl-dev", "libfontconfig1-dev", "fonts-dejavu-core",
+                "clang",
+                "gcc",
+                "g++",
+                "pkg-config",
+                "python3",
+                "git",
+                "libsdl2-dev",
+                "libgl-dev",
+                "libpng-dev",
+                "libturbojpeg0-dev",
+                "libuv1-dev",
+                "zlib1g-dev",
+                "libxcb-render0-dev",
+                "libxcb-shape0-dev",
+                "libxcb-xfixes0-dev",
+                "libxkbcommon-dev",
+                "libssl-dev",
+                "libfontconfig1-dev",
+                "fonts-dejavu-core",
             ];
             let script = format!("apt-get update && apt-get install -y {}", pkgs.join(" "));
             let human = format!("sudo {script}");
@@ -381,9 +120,22 @@ fn distro_command(distro: LinuxDistro) -> Option<(String, Vec<String>, String)> 
         }
         LinuxDistro::Fedora => {
             let pkgs = [
-                "clang", "gcc", "gcc-c++", "pkgconf-pkg-config", "python3", "git", "SDL2-devel",
-                "mesa-libGL-devel", "libpng-devel", "turbojpeg-devel", "libuv-devel", "zlib-devel",
-                "libxcb-devel", "libxkbcommon-devel", "openssl-devel", "fontconfig-devel",
+                "clang",
+                "gcc",
+                "gcc-c++",
+                "pkgconf-pkg-config",
+                "python3",
+                "git",
+                "SDL2-devel",
+                "mesa-libGL-devel",
+                "libpng-devel",
+                "turbojpeg-devel",
+                "libuv-devel",
+                "zlib-devel",
+                "libxcb-devel",
+                "libxkbcommon-devel",
+                "openssl-devel",
+                "fontconfig-devel",
                 "dejavu-sans-fonts",
             ];
             let mut args = vec!["install".into(), "-y".into()];
@@ -406,7 +158,7 @@ pub fn ensure_system_deps() -> Result<(), String> {
         status.missing_system.join(", ")
     );
 
-    let distro = detect_distro();
+    let (distro, _) = detect_distro();
     if distro == LinuxDistro::FedoraAtomic {
         let formulae = brew_formulae_for_missing(&status.missing_system);
         if formulae.is_empty() {
@@ -450,7 +202,10 @@ pub fn ensure_system_deps() -> Result<(), String> {
     let has_display =
         std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some();
     let (exec_path, exec_args) = if is_root() {
-        (find_bin(&prog).unwrap_or_else(|| PathBuf::from(&prog)), prog_args)
+        (
+            find_bin(&prog).unwrap_or_else(|| PathBuf::from(&prog)),
+            prog_args,
+        )
     } else if has_display && find_bin("pkexec").is_some() {
         let mut full = vec![prog];
         full.extend(prog_args);
@@ -481,23 +236,24 @@ pub fn ensure_system_deps() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dopamine_launcher_core::linux_deps::parse_os_release;
 
     #[test]
     fn detects_bazzite_and_fedora_atomic_without_breaking_other_distros() {
         let bazzite = "NAME=\"Bazzite\"\nID=bazzite\nID_LIKE=\"fedora\"\nOSTREE_VERSION='43.20260420.0'\nVARIANT_ID=bazzite-deck\n";
-        assert_eq!(parse_os_release_distro(bazzite), LinuxDistro::FedoraAtomic);
+        assert_eq!(parse_os_release(bazzite).0, LinuxDistro::FedoraAtomic);
 
         let silverblue = "NAME=\"Fedora Linux\"\nID=fedora\nVARIANT_ID=silverblue\nOSTREE_VERSION='42.20250501.0'\n";
-        assert_eq!(parse_os_release_distro(silverblue), LinuxDistro::FedoraAtomic);
+        assert_eq!(parse_os_release(silverblue).0, LinuxDistro::FedoraAtomic);
 
         let fedora_ws = "NAME=\"Fedora Linux\"\nID=fedora\nVARIANT_ID=workstation\n";
-        assert_eq!(parse_os_release_distro(fedora_ws), LinuxDistro::Fedora);
+        assert_eq!(parse_os_release(fedora_ws).0, LinuxDistro::Fedora);
 
         let cachy = "NAME=\"CachyOS Linux\"\nID=cachyos\nID_LIKE=arch\n";
-        assert_eq!(parse_os_release_distro(cachy), LinuxDistro::Arch);
+        assert_eq!(parse_os_release(cachy).0, LinuxDistro::Arch);
 
         let ubuntu = "NAME=\"Ubuntu\"\nID=ubuntu\nID_LIKE=debian\n";
-        assert_eq!(parse_os_release_distro(ubuntu), LinuxDistro::Debian);
+        assert_eq!(parse_os_release(ubuntu).0, LinuxDistro::Debian);
     }
 
     #[test]

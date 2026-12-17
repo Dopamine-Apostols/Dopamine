@@ -22,10 +22,10 @@ Requires a legal Steam installation of Brawlhalla.
 
 ### Option 1: One-Click Installer (Recommended)
 
-1. Download the Setup installer for your OS from [GitHub Releases](../../releases) (or build it from source with `python3 dopamine.py installer`):
-   - **Windows**: `DopamineBH-Setup-x64.exe`
-   - **Linux**: `DopamineBH-Setup-linux-x86_64`
-   - **macOS**: `DopamineBH-Setup-macos-arm64.dmg`
+1. Download the Setup installer for your OS from [GitHub Releases](https://github.com/Dopamine-Apostols/Dopamine/releases) (or build it from source with `python3 dopamine.py installer`):
+   - **Windows (`x86_64`)**: `DopamineBH-Setup-x64.exe`
+   - **Linux (`x86_64`)**: `DopamineBH-Setup-linux-x86_64`
+   - **macOS (`arm64` Apple Silicon)**: `DopamineBH-Setup-macos-arm64.dmg` (`x86_64` Intel Macs: build from source via Option 2 — GitHub retired `macos-13` Intel runners)
 2. Run the installer. It installs **DopamineBH Studio**, required system dependencies, and the portable `.tools/` toolchain.
 3. Open **DopamineBH Studio**, click **Build Client** to compile your local Brawlhalla binary, then click **Launch**.
 
@@ -81,6 +81,7 @@ Open the **Updates** tab, click **Check for Updates**, and click **Update Now**.
 - [Architecture & Internals](docs/ARCHITECTURE.md) — AOT pipeline, optimizations, repository layout, and platform isolation rules
 - [Runtime Mod Support](docs/MODS.md) — non-destructive `.bmod`, `.swf`, loose asset, and audio mod loading
 - [Online Training Mode (2v2 P2P)](docs/ONLINE_TRAINING.md) — serverless Steam P2P 2v2 combo training, 3-way network mode (`official` / `p2p` / `offline`), and cross-OS verification notes
+- [Humanised Bot AI](docs/BOT_AI.md) — rank-scaled CPU bot humaniser, playstyle presets, and replay metrics
 - [Measured Performance](docs/BENCHMARKS.md) — Windows, Linux, and macOS benchmarks
 - [Steam Online Attestation](docs/STEAM_ONLINE.md) — automatic Steam `EncryptedAppTicket` attestation workflow
 

@@ -417,6 +417,12 @@ class GameReviewRecorder {
         try vWall = port.runtime.As3.toUInt(victim.mWallSliding) != 0 catch (_:Dynamic) {}
         var vPos = GameReviewEntityReflect.readEntityPos(victim);
         var vOff = isOffStagePos(vPos.x, vPos.y, vAir, vWall);
+        var diMask = 0;
+        try {
+            if (victim.mPlayerInput != null) {
+                diMask = port.runtime.As3.toInt(victim.mPlayerInput.FindInputStateForTime(tickTime)) & 0x0F;
+            }
+        } catch (_:Dynamic) {}
 
         fold.recordHit(
             port.runtime.As3.toInt(tickTime),
@@ -431,7 +437,8 @@ class GameReviewRecorder {
             isThrow,
             Math.round(vPos.x),
             Math.round(vPos.y),
-            vOff
+            vOff,
+            diMask
         );
     }
 
