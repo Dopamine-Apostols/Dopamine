@@ -31,10 +31,13 @@ DopamineBH/
     platforms/           # Per-OS build, link, helper, Steam discovery, and launch env backends (macos.py, linux.py, windows.py)
     build_client.py      # OS-agnostic AOT build orchestrator
     hashlink_patch.py    # Cross-platform HashLink 1.15 parallel GC patcher
-    paths.py             # Cross-platform install inspection
+    installer_flatpak.py # Linux Flatpak bundle staging, hygiene checks, and flatpak-builder wrapper
+    paths.py             # Cross-platform install inspection & Flatpak read-only/writable path split
     symbol_bridge.py     # Structural ABC symbol/alias/recovered-edit bridge
     toolchain.py         # Portable Haxe/HashLink/Heaps/JRE/FFDec bootstrapper
     tests/               # Modular unit & Haxe --interp suites (test_*.py + fixtures/*.hx)
+  packaging/
+    flatpak/             # Linux Flatpak manifest, .desktop, AppStream metainfo, icon, and wrappers
   engine/                # MIT-licensed Heaps 2.1.0 Flash layer, runtime services, optimization overlays, name-only symbol maps
   launcher/              # Dedicated per-OS Rust Studio workspace
     core/                # Shared theme, widgets, config I/O, task runner, updater client, and PlatformLauncher trait

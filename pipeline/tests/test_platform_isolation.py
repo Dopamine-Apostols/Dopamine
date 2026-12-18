@@ -76,7 +76,9 @@ class TestPlatformIsolation(unittest.TestCase):
             "DopamineBH-Updater-windows-x64.exe",
             "DopamineBH-Updater-linux-x86_64",
             "DopamineBH-Updater-macos-arm64",
-            "sha256sum DopamineBH-Setup-* DopamineBH-Updater-* > SHA256SUMS.txt",
+            "DopamineBH-linux-x86_64.flatpak",
+            "build-flatpak:",
+            "sha256sum DopamineBH-Setup-* DopamineBH-Updater-* DopamineBH-*.flatpak > SHA256SUMS.txt",
         ):
             self.assertIn(expected, rel_ci)
 
@@ -401,6 +403,11 @@ class TestReleaseAutomation(unittest.TestCase):
             with self.assertRaises(ValueError):
                 dopamine._bump_workspace_version(cargo, "not-a-version")
 
+            metainfo = Path(td) / "app.metainfo.xml"
+            metainfo.write_text('<releases><release version="0.2.0" date="2026-01-01"/></releases>\n', encoding="utf-8")
+            dopamine._bump_metainfo_version(metainfo, "v0.5.0", date="2026-12-18")
+            self.assertIn('version="0.5.0" date="2026-12-18"', metainfo.read_text(encoding="utf-8"))
+
     def test_native_test_coverage_flag_and_ci_config(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             d = Path(td)
@@ -473,7 +480,7 @@ class TestReleaseAutomation(unittest.TestCase):
         self.assertNotIn("if: false", rel_yml)
         self.assertIn("verify-ci:", rel_yml)
         self.assertIn("needs: verify-ci", rel_yml)
-        self.assertIn("needs: [build-windows, build-linux, build-macos]", rel_yml)
+        self.assertIn("needs: [build-windows, build-linux, build-flatpak, build-macos]", rel_yml)
         self.assertIn("./.github/actions/setup-ci", rel_yml)
         self.assertIn("./.github/actions/build-smoke-installer", rel_yml)
 

@@ -16,13 +16,14 @@ impl<P: PlatformLauncher> StudioApp<P> {
         let checking = self.update_check_rx.is_some();
         let expected_asset = self.platform.updater_asset_name();
 
+        let subtitle = if self.in_flatpak {
+            "Flatpak installs are read-only under /app. Check for new releases here and install updates via Flatpak."
+        } else {
+            "Pull the latest OS updater binary from GitHub Releases to update dependencies, pull modifications, and rebuild DopamineBH Studio."
+        };
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                page_header(
-                    ui,
-                    "Updates",
-                    "Pull the latest OS updater binary from GitHub Releases to update dependencies, pull modifications, and rebuild DopamineBH Studio.",
-                );
+                page_header(ui, "Updates", subtitle);
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.update_ready_to_restart {
@@ -37,6 +38,8 @@ impl<P: PlatformLauncher> StudioApp<P> {
                     } else {
                         pill(ui, "UP TO DATE", STATUS_OK);
                     }
+                } else if self.in_flatpak {
+                    pill(ui, "FLATPAK MANAGED", accent);
                 } else {
                     pill(ui, "NOT CHECKED", TEXT_MUTED);
                 }
@@ -53,16 +56,25 @@ impl<P: PlatformLauncher> StudioApp<P> {
                         theme::heavy(&format!("Installed: {}", self.installed_version), 19.0)
                             .color(TEXT_PRIMARY),
                     );
-                    ui.label(
-                        RichText::new(format!(
+                    let detail_line = if self.in_flatpak {
+                        format!(
+                            "{}  |  Repo: {}  |  Self-updater disabled (read-only /app)",
+                            self.install_mode,
+                            update_repo(),
+                        )
+                    } else {
+                        format!(
                             "{}  |  Repo: {}  |  Updater asset: {}",
                             self.install_mode,
                             update_repo(),
                             expected_asset
-                        ))
-                        .monospace()
-                        .size(11.5)
-                        .color(TEXT_SECONDARY),
+                        )
+                    };
+                    ui.label(
+                        RichText::new(detail_line)
+                            .monospace()
+                            .size(11.5)
+                            .color(TEXT_SECONDARY),
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -114,46 +126,56 @@ impl<P: PlatformLauncher> StudioApp<P> {
                 });
 
                 ui.add_space(6.0);
-                match &info.updater_asset {
-                    Some(asset) => {
-                        let mb = asset.size as f64 / (1024.0 * 1024.0);
-                        let sha_note = if info.checksums_asset.is_some() {
-                            "SHA256SUMS.txt verification enabled"
-                        } else {
-                            "no SHA256SUMS.txt in release"
-                        };
-                        ui.label(
-                            RichText::new(format!(
-                                "Matched updater: {} ({:.2} MB)  |  {}",
-                                asset.name, mb, sha_note
-                            ))
-                            .monospace()
-                            .size(11.5)
-                            .color(STATUS_OK),
-                        );
-                    }
-                    None => {
-                        ui.label(
-                            RichText::new(format!(
-                                "Release {} does not contain {}. Wait for a release built with the updater CI job.",
-                                info.latest_tag, info.expected_asset_name
-                            ))
-                            .size(12.0)
-                            .color(STATUS_WARN),
-                        );
-                    }
-                }
-
-                if !info.skipped_installers.is_empty() {
+                if self.in_flatpak {
                     ui.label(
-                        RichText::new(format!(
-                            "Ignored {} Setup installer asset(s): {}",
-                            info.skipped_installers.len(),
-                            info.skipped_installers.join(", ")
-                        ))
-                        .size(11.5)
-                        .color(TEXT_MUTED),
+                        RichText::new(
+                            "Running inside Flatpak: download the latest DopamineBH-linux-x86_64.flatpak from GitHub Releases and install it with Flatpak (your build/, .tools/, mods, and config in $XDG_DATA_HOME are preserved).",
+                        )
+                        .size(12.0)
+                        .color(TEXT_SECONDARY),
                     );
+                } else {
+                    match &info.updater_asset {
+                        Some(asset) => {
+                            let mb = asset.size as f64 / (1024.0 * 1024.0);
+                            let sha_note = if info.checksums_asset.is_some() {
+                                "SHA256SUMS.txt verification enabled"
+                            } else {
+                                "no SHA256SUMS.txt in release"
+                            };
+                            ui.label(
+                                RichText::new(format!(
+                                    "Matched updater: {} ({:.2} MB)  |  {}",
+                                    asset.name, mb, sha_note
+                                ))
+                                .monospace()
+                                .size(11.5)
+                                .color(STATUS_OK),
+                            );
+                        }
+                        None => {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Release {} does not contain {}. Wait for a release built with the updater CI job.",
+                                    info.latest_tag, info.expected_asset_name
+                                ))
+                                .size(12.0)
+                                .color(STATUS_WARN),
+                            );
+                        }
+                    }
+
+                    if !info.skipped_installers.is_empty() {
+                        ui.label(
+                            RichText::new(format!(
+                                "Ignored {} Setup/bundle asset(s): {}",
+                                info.skipped_installers.len(),
+                                info.skipped_installers.join(", ")
+                            ))
+                            .size(11.5)
+                            .color(TEXT_MUTED),
+                        );
+                    }
                 }
 
                 if !info.notes.trim().is_empty() {
@@ -179,40 +201,67 @@ impl<P: PlatformLauncher> StudioApp<P> {
 
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    let has_updater = info.updater_asset.is_some();
-                    let btn_lbl = if info.update_available {
-                        format!("Download & Update to {}", info.latest_tag)
-                    } else {
-                        format!("Re-run Updater ({})", info.latest_tag)
-                    };
-                    if primary_button(
-                        ui,
-                        &btn_lbl,
-                        accent,
-                        Vec2::new(230.0, 38.0),
-                        !busy && !checking && has_updater,
-                    )
-                    .clicked()
-                    {
-                        self.start_updater_run(info);
-                    }
-
-                    if self.update_ready_to_restart
-                        && primary_button(
+                    if self.in_flatpak {
+                        let update_cmd = "flatpak install --user DopamineBH-linux-x86_64.flatpak";
+                        if secondary_button(
                             ui,
-                            "Restart DopamineBH Studio",
-                            STATUS_OK,
-                            Vec2::new(210.0, 38.0),
-                            !busy,
+                            "Copy Flatpak Update Command",
+                            Vec2::new(240.0, 36.0),
+                            true,
                         )
                         .clicked()
-                    {
-                        match self.restart_launcher() {
-                            Ok(()) => {
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                            }
-                            Err(e) => {
-                                self.status_banner = format!("Restart failed: {e}");
+                        {
+                            ctx.copy_text(update_cmd.to_string());
+                            self.status_banner = format!("Copied: {update_cmd}");
+                        }
+                        if !info.html_url.trim().is_empty()
+                            && secondary_button(
+                                ui,
+                                "Copy Release URL",
+                                Vec2::new(150.0, 36.0),
+                                true,
+                            )
+                            .clicked()
+                        {
+                            ctx.copy_text(info.html_url.clone());
+                            self.status_banner = format!("Copied: {}", info.html_url);
+                        }
+                    } else {
+                        let has_updater = info.updater_asset.is_some();
+                        let btn_lbl = if info.update_available {
+                            format!("Download & Update to {}", info.latest_tag)
+                        } else {
+                            format!("Re-run Updater ({})", info.latest_tag)
+                        };
+                        if primary_button(
+                            ui,
+                            &btn_lbl,
+                            accent,
+                            Vec2::new(230.0, 38.0),
+                            !busy && !checking && has_updater,
+                        )
+                        .clicked()
+                        {
+                            self.start_updater_run(info);
+                        }
+
+                        if self.update_ready_to_restart
+                            && primary_button(
+                                ui,
+                                "Restart DopamineBH Studio",
+                                STATUS_OK,
+                                Vec2::new(210.0, 38.0),
+                                !busy,
+                            )
+                            .clicked()
+                        {
+                            match self.restart_launcher() {
+                                Ok(()) => {
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                }
+                                Err(e) => {
+                                    self.status_banner = format!("Restart failed: {e}");
+                                }
                             }
                         }
                     }
@@ -222,31 +271,56 @@ impl<P: PlatformLauncher> StudioApp<P> {
 
         ui.add_space(14.0);
 
-        card(ui, |ui| {
-            section_header(
-                ui,
-                "Update Process Options",
-                "Passed directly to the downloaded release updater binary.",
-                None,
-            );
-            setting_row(
-                ui,
-                "Update Dependencies If Needed",
-                "Checks system libraries, auto-installs Rust/cargo via rustup if missing, and syncs .tools/ via dopamine.py setup.",
-                |ui| {
-                    toggle(ui, &mut self.update_deps_opt);
-                },
-            );
-            ui.separator();
-            setting_row(
-                ui,
-                "Also Rebuild Native Brawlhalla Client",
-                "Runs `dopamine.py build` after rebuilding the launcher so game runtime changes take effect immediately.",
-                |ui| {
-                    toggle(ui, &mut self.update_rebuild_client_opt);
-                },
-            );
-        });
+        if self.in_flatpak {
+            card(ui, |ui| {
+                section_header(
+                    ui,
+                    "Flatpak Update Instructions",
+                    "Flatpak manages the immutable /app payload; Studio cannot overwrite itself in place.",
+                    Some(("SANDBOX", accent)),
+                );
+                ui.label(
+                    RichText::new("flatpak install --user DopamineBH-linux-x86_64.flatpak")
+                        .monospace()
+                        .size(12.0)
+                        .color(TEXT_PRIMARY),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "If installed from a Flatpak remote, run `flatpak update io.github.dopamine_apostols.DopamineBH`. Your build outputs, .tools/, mods, and config in your Flatpak data folder are preserved.",
+                    )
+                    .size(12.0)
+                    .color(TEXT_SECONDARY),
+                );
+            });
+        } else {
+            card(ui, |ui| {
+                section_header(
+                    ui,
+                    "Update Process Options",
+                    "Passed directly to the downloaded release updater binary.",
+                    None,
+                );
+                setting_row(
+                    ui,
+                    "Update Dependencies If Needed",
+                    "Checks system libraries, auto-installs Rust/cargo via rustup if missing, and syncs .tools/ via dopamine.py setup.",
+                    |ui| {
+                        toggle(ui, &mut self.update_deps_opt);
+                    },
+                );
+                ui.separator();
+                setting_row(
+                    ui,
+                    "Also Rebuild Native Brawlhalla Client",
+                    "Runs `dopamine.py build` after rebuilding the launcher so game runtime changes take effect immediately.",
+                    |ui| {
+                        toggle(ui, &mut self.update_rebuild_client_opt);
+                    },
+                );
+            });
+        }
 
         ui.add_space(14.0);
         card(ui, |ui| {

@@ -368,10 +368,70 @@ fn default_install_candidates() -> Vec<PathBuf> {
                 .join("DopamineBH"),
         );
     }
+    cands.push(PathBuf::from("/app/share/dopaminebh"));
     cands.push(PathBuf::from(
         "/Applications/DopamineBH Studio.app/Contents/Resources",
     ));
     cands
+}
+
+pub fn is_flatpak_env(flatpak_id: Option<&str>, flatpak_info: &Path) -> bool {
+    if flatpak_id.map(|s| !s.trim().is_empty()).unwrap_or(false) {
+        return true;
+    }
+    flatpak_info.is_file()
+}
+
+pub fn is_flatpak() -> bool {
+    let id = std::env::var("FLATPAK_ID").ok();
+    is_flatpak_env(id.as_deref(), Path::new("/.flatpak-info"))
+}
+
+pub fn resolve_data_root(
+    app_root: &Path,
+    env_data_dir: Option<&Path>,
+    xdg_data_home: Option<&Path>,
+    home: Option<&Path>,
+    in_flatpak: bool,
+) -> PathBuf {
+    if let Some(p) = env_data_dir {
+        if !p.as_os_str().is_empty() {
+            return p.to_path_buf();
+        }
+    }
+    if in_flatpak {
+        if let Some(xdg) = xdg_data_home {
+            if !xdg.as_os_str().is_empty() {
+                return xdg.join("DopamineBH");
+            }
+        }
+        if let Some(h) = home {
+            if !h.as_os_str().is_empty() {
+                return h.join(".local").join("share").join("DopamineBH");
+            }
+        }
+    }
+    app_root.to_path_buf()
+}
+
+pub fn find_data_root(app_root: &Path) -> PathBuf {
+    let env_dir = |k: &str| {
+        std::env::var(k)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    };
+    let explicit = env_dir("DOPAMINE_DATA_DIR");
+    let xdg = env_dir("XDG_DATA_HOME");
+    let home = env_dir("HOME");
+    resolve_data_root(
+        app_root,
+        explicit.as_deref(),
+        xdg.as_deref(),
+        home.as_deref(),
+        is_flatpak(),
+    )
 }
 
 pub fn find_workspace_root() -> PathBuf {
@@ -1553,6 +1613,60 @@ mod tests {
         assert!(validate_mod_name("mod&calc").is_err());
         assert!(validate_mod_name("mod|pipe").is_err());
         assert!(validate_mod_name("mod%PATH%").is_err());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn flatpak_detection_and_data_root_separation() {
+        let base = std::env::temp_dir().join(format!(
+            "dopamine_flatpak_paths_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).expect("create temp base");
+
+        let missing_info = base.join("no-flatpak-info");
+        let present_info = base.join(".flatpak-info");
+        fs::write(
+            &present_info,
+            b"[Application]\nname=io.github.dopamine_apostols.DopamineBH\n",
+        )
+        .expect("write flatpak-info");
+
+        assert!(!is_flatpak_env(None, &missing_info));
+        assert!(!is_flatpak_env(Some("   "), &missing_info));
+        assert!(is_flatpak_env(
+            Some("io.github.dopamine_apostols.DopamineBH"),
+            &missing_info
+        ));
+        assert!(is_flatpak_env(None, &present_info));
+
+        let app_root = PathBuf::from("/app/share/dopaminebh");
+        let xdg = PathBuf::from("/home/user/.var/app/io.github.dopamine_apostols.DopamineBH/data");
+        let home = PathBuf::from("/home/user");
+        let custom = PathBuf::from("/tmp/custom-data");
+
+        // Outside Flatpak -> data_root equals app_root.
+        assert_eq!(
+            resolve_data_root(&app_root, None, Some(&xdg), Some(&home), false),
+            app_root
+        );
+        // Inside Flatpak with XDG_DATA_HOME -> $XDG_DATA_HOME/DopamineBH.
+        assert_eq!(
+            resolve_data_root(&app_root, None, Some(&xdg), Some(&home), true),
+            xdg.join("DopamineBH")
+        );
+        // Inside Flatpak without XDG_DATA_HOME -> $HOME/.local/share/DopamineBH.
+        assert_eq!(
+            resolve_data_root(&app_root, None, None, Some(&home), true),
+            home.join(".local/share/DopamineBH")
+        );
+        // Explicit DOPAMINE_DATA_DIR always wins.
+        assert_eq!(
+            resolve_data_root(&app_root, Some(&custom), Some(&xdg), Some(&home), true),
+            custom
+        );
 
         let _ = fs::remove_dir_all(&base);
     }

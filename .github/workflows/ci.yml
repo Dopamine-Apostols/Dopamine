@@ -30,7 +30,7 @@ jobs:
       - name: Run Ruff Python lint
         uses: astral-sh/ruff-action@v3
         with:
-          args: check dopamine.py pipeline benchmarks
+          args: check dopamine.py pipeline benchmarks packaging/flatpak/install_payload.py
 
   test:
     name: Test Suite (${{ matrix.os }})

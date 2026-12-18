@@ -139,6 +139,76 @@ jobs:
           path: dist/DopamineBH-Updater-linux-x86_64
           if-no-files-found: error
 
+  build-flatpak:
+    name: Build Linux x86_64 Flatpak Bundle
+    needs: verify-ci
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-ci
+        with:
+          haxe: "false"
+
+      - name: Install Flatpak toolchain and Freedesktop SDK 25.08
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder appstream desktop-file-utils
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y flathub org.freedesktop.Sdk//25.08
+
+      - name: Validate Flatpak desktop and AppStream metadata
+        run: |
+          desktop-file-validate packaging/flatpak/io.github.dopamine_apostols.DopamineBH.desktop
+          appstreamcli validate --no-net packaging/flatpak/io.github.dopamine_apostols.DopamineBH.metainfo.xml
+
+      - name: Build single-file Flatpak bundle
+        run: python -u dopamine.py installer --format flatpak
+
+      - name: Smoke-test Flatpak bundle and hygiene boundary
+        run: |
+          test -s dist/DopamineBH-linux-x86_64.flatpak
+          flatpak install --user -y --reinstall dist/DopamineBH-linux-x86_64.flatpak
+          flatpak info --user io.github.dopamine_apostols.DopamineBH
+          flatpak run --command=dopamine io.github.dopamine_apostols.DopamineBH doctor | python3 - <<'PY'
+          import json, sys
+
+          rep = json.load(sys.stdin)
+          assert rep["flatpak"] is True, rep
+          assert rep["app_root"] == "/app/share/dopaminebh", rep
+          assert rep["data_root"] != rep["app_root"], rep
+          assert rep["toolchain"]["clang"] is not None, rep
+          PY
+          flatpak run --command=sh io.github.dopamine_apostols.DopamineBH -c '
+            set -eu
+            export PKG_CONFIG_PATH="/app/lib/pkgconfig:/app/share/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+            for lib in sdl2 libpng libturbojpeg libuv zlib; do
+              pkg-config --exists "$lib"
+            done
+            test -f /app/include/uv.h
+            test -x /app/share/dopaminebh/dopamine-studio-linux
+            ! ldd /app/share/dopaminebh/dopamine-studio-linux | grep -F "not found"
+            test -f /app/share/dopaminebh/dopamine.py
+          '
+          flatpak run --command=python3 io.github.dopamine_apostols.DopamineBH - <<'PY'
+          import pathlib, sys
+
+          sys.path.insert(0, "/app/share/dopaminebh")
+          from pipeline import installer_common
+
+          app_share = pathlib.Path("/app/share/dopaminebh")
+          for p in app_share.rglob("*"):
+              if p.is_file() and p.name != "dopamine-studio-linux":
+                  assert p.suffix.lower() not in installer_common.FORBIDDEN_EXTENSIONS, p
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flatpak-linux
+          path: dist/DopamineBH-linux-x86_64.flatpak
+          if-no-files-found: error
+
   build-macos:
     name: Build macOS Apple Silicon Installer
     needs: verify-ci
@@ -171,7 +241,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: [build-windows, build-linux, build-macos]
+    needs: [build-windows, build-linux, build-flatpak, build-macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -185,7 +255,7 @@ jobs:
         working-directory: release-assets
         run: |
           chmod +x DopamineBH-Setup-linux-x86_64 DopamineBH-Updater-linux-x86_64 DopamineBH-Updater-macos-arm64
-          sha256sum DopamineBH-Setup-* DopamineBH-Updater-* > SHA256SUMS.txt
+          sha256sum DopamineBH-Setup-* DopamineBH-Updater-* DopamineBH-*.flatpak > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Write release notes
@@ -193,14 +263,15 @@ jobs:
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
           printf '# DopamineBH Studio %s\n\n' "$TAG" > release-notes.md
           cat <<'EOF' >> release-notes.md
-          Self-contained installers and updaters for Windows (`x86_64`), Linux (`x86_64`), and macOS (`arm64`). Bundles only open-source DopamineBH files and the Studio launcher; requires a legal Steam installation of Brawlhalla.
+          Self-contained installers, Linux Flatpak bundle, and updaters for Windows (`x86_64`), Linux (`x86_64`), and macOS (`arm64`). Bundles only open-source DopamineBH files and the Studio launcher; requires a legal Steam installation of Brawlhalla.
 
           ## Downloads
 
-          | Platform | Installer | Updater |
+          | Platform | Installer / Bundle | Updater |
           | --- | --- | --- |
           | Windows (`x86_64`) | `DopamineBH-Setup-x64.exe` | `DopamineBH-Updater-windows-x64.exe` |
-          | Linux (`x86_64`) | `DopamineBH-Setup-linux-x86_64` | `DopamineBH-Updater-linux-x86_64` |
+          | Linux (`x86_64`, native) | `DopamineBH-Setup-linux-x86_64` | `DopamineBH-Updater-linux-x86_64` |
+          | Linux (`x86_64`, Flatpak) | `DopamineBH-linux-x86_64.flatpak` | Update via `flatpak install --user` |
           | macOS (`arm64`) | `DopamineBH-Setup-macos-arm64.dmg` | `DopamineBH-Updater-macos-arm64` |
 
           Checksums for all assets are in `SHA256SUMS.txt`.
@@ -208,7 +279,8 @@ jobs:
           ## Quick Install
 
           - **Windows**: Run `DopamineBH-Setup-x64.exe` (SmartScreen: **More info -> Run anyway**).
-          - **Linux**: `chmod +x DopamineBH-Setup-linux-x86_64 && ./DopamineBH-Setup-linux-x86_64`
+          - **Linux (native)**: `chmod +x DopamineBH-Setup-linux-x86_64 && ./DopamineBH-Setup-linux-x86_64`
+          - **Linux (Flatpak — SteamOS / Bazzite / Silverblue / any distro)**: `flatpak install --user DopamineBH-linux-x86_64.flatpak && flatpak run io.github.dopamine_apostols.DopamineBH`
           - **macOS**: Open `DopamineBH-Setup-macos-arm64.dmg` and run `Install DopamineBH Studio.app` (if blocked by Gatekeeper: `xattr -dr com.apple.quarantine "/Volumes/DopamineBH Studio Setup/Install DopamineBH Studio.app"`).
 
           Open **DopamineBH Studio**, click **Build**, then **Play**. Run any installer with `--help` for headless (`--silent`) flags, or see [docs/SETUP.md](https://github.com/Dopamine-Apostols/Dopamine/blob/main/docs/SETUP.md) for details.

@@ -12,12 +12,14 @@ import hashlib
 import os
 import re
 import zlib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 
 STEAM_APP_ID = "291550"
 VERSION_RE = re.compile(rb"\b1\d\.\d\d(?:\.\d+)?\b")
+FLATPAK_INFO_PATH = Path("/.flatpak-info")
 
 
 @dataclass
@@ -149,3 +151,64 @@ def find_installs(extra: Path | None = None) -> list[InstallInfo]:
 def default_data_dir() -> Path:
     from pipeline import platforms
     return platforms.current().default_data_dir()
+
+
+def is_flatpak(
+    *,
+    env: Mapping[str, str] | None = None,
+    flatpak_info: Path | None = None,
+) -> bool:
+    """Return True when running inside a Flatpak sandbox (`FLATPAK_ID` or `/.flatpak-info`)."""
+    e = os.environ if env is None else env
+    if (e.get("FLATPAK_ID") or "").strip():
+        return True
+    info_path = FLATPAK_INFO_PATH if flatpak_info is None else flatpak_info
+    return info_path.is_file()
+
+
+def app_root() -> Path:
+    """Read-only installation root holding dopamine.py, pipeline/, native/, and engine/."""
+    return Path(__file__).resolve().parents[1]
+
+
+def data_root(
+    base_root: Path | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    flatpak_info: Path | None = None,
+) -> Path:
+    """Writable root for build/, .tools/, config, mods, telemetry, and local ui-assets.
+
+    Outside Flatpak (without `DOPAMINE_DATA_DIR`), returns `base_root` (default `app_root()`)
+    for full backward compatibility with git checkouts and standalone installs.
+    Inside Flatpak, `/app` is read-only so writable state lives in `$XDG_DATA_HOME/DopamineBH`.
+    """
+    e = os.environ if env is None else env
+    explicit = (e.get("DOPAMINE_DATA_DIR") or "").strip()
+    if explicit:
+        return Path(explicit).expanduser().resolve()
+    if is_flatpak(env=e, flatpak_info=flatpak_info):
+        xdg = (e.get("XDG_DATA_HOME") or "").strip()
+        if xdg:
+            return (Path(xdg).expanduser() / "DopamineBH").resolve()
+        home = (e.get("HOME") or "").strip()
+        if home:
+            return (Path(home).expanduser() / ".local" / "share" / "DopamineBH").resolve()
+        return (Path.home() / ".local" / "share" / "DopamineBH").resolve()
+    return base_root if base_root is not None else app_root()
+
+
+def build_root(base_root: Path | None = None) -> Path:
+    return data_root(base_root) / "build"
+
+
+def tools_root(base_root: Path | None = None) -> Path:
+    return data_root(base_root) / ".tools"
+
+
+def ui_assets_dir(base_root: Path | None = None) -> Path | None:
+    app_dir = base_root if base_root is not None else app_root()
+    for cand in (data_root(app_dir) / "ui-assets", app_dir / "ui-assets"):
+        if cand.is_dir():
+            return cand
+    return None

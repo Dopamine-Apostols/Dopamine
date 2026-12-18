@@ -18,8 +18,11 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from pipeline import paths
+
 ROOT = Path(__file__).resolve().parents[1]
-TOOLS = ROOT / ".tools"
+DATA_ROOT = paths.data_root(ROOT)
+TOOLS = DATA_ROOT / ".tools"
 DOWNLOADS = TOOLS / "downloads"
 
 HAXE_VERSION = "4.3.7"
@@ -377,9 +380,11 @@ def doctor() -> dict[str, object]:
     if cc is None:
         raw_cc = plat.c_compiler()
         cc = shutil.which(raw_cc) or (raw_cc if Path(raw_cc).is_file() else None)
+    ui_dir = paths.ui_assets_dir(ROOT)
     return {
         "os": platform.system(),
         "arch": platform.machine(),
+        "tools_dir": str(TOOLS),
         "haxe": str(hb) if hb.exists() else None,
         "haxe_version": haxe_ver,
         "java": str(jb) if jb.exists() else None,
@@ -391,7 +396,7 @@ def doctor() -> dict[str, object]:
         "clang": cc,
         "cargo": shutil.which("cargo"),
         "studio_font": str(BESPOKE_DIR) if all((BESPOKE_DIR / n).is_file() for n in BESPOKE_FILES) else None,
-        "ui_assets": sorted(p.name for p in (ROOT / "ui-assets").glob("*.png")),
+        "ui_assets": sorted(p.name for p in ui_dir.glob("*.png")) if ui_dir else [],
     }
 
 

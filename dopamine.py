@@ -55,8 +55,12 @@ DEFAULT_CONFIG = {
 }
 
 
+def data_root() -> Path:
+    return paths.data_root(ROOT)
+
+
 def config_path() -> Path:
-    return ROOT / "build" / "dopamine-config.json"
+    return data_root() / "build" / "dopamine-config.json"
 
 
 def load_config() -> dict:
@@ -166,15 +170,15 @@ def build_launch_env(info: paths.InstallInfo, storage: Path, client_dir: Path, c
         env["BH_PORT_SHOTS"] = ",".join(abs_shots)
 
     # Active mods override folder (non-destructive overlay read by runtime if configured)
-    mods_dir = ROOT / "build" / "mods-active"
+    mods_dir = data_root() / "build" / "mods-active"
     if disable_mods:
         env.pop("DOPAMINE_MODS_DIR", None)
     elif mods_dir.is_dir():
         env["DOPAMINE_MODS_DIR"] = str(mods_dir)
 
     # Local UI art (ui-assets/, never committed): the Match Stats background
-    ui_dir = ROOT / "ui-assets"
-    if ui_dir.is_dir():
+    ui_dir = paths.ui_assets_dir(ROOT)
+    if ui_dir is not None:
         env["DOPAMINE_UI_DIR"] = str(ui_dir)
 
     backend.launch_env_extras(info.resources_dir, client_dir, env, offline=effective_offline, cfg=cfg)
@@ -191,8 +195,12 @@ def cmd_steam_doctor(args: argparse.Namespace) -> int:
 def cmd_doctor(args: argparse.Namespace) -> int:
     doc = toolchain.doctor()
     installs = paths.find_installs(args.game)
-    client_bin = ROOT / "build" / "client" / platforms.current().client_binary_name
+    droot = data_root()
+    client_bin = droot / "build" / "client" / platforms.current().client_binary_name
     report = {
+        "flatpak": paths.is_flatpak(),
+        "app_root": str(ROOT),
+        "data_root": str(droot),
         "toolchain": doc,
         "installs": [
             {
@@ -235,7 +243,8 @@ def cmd_build(args: argparse.Namespace) -> int:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    client_dir = (args.out or (ROOT / "build" / "client")).resolve()
+    droot = data_root()
+    client_dir = (args.out or (droot / "build" / "client")).resolve()
     bin_path = client_dir / platforms.current().client_binary_name
     if not bin_path.exists():
         print(f"Client binary not built yet ({bin_path}). Run: python3 dopamine.py build", file=sys.stderr)
@@ -256,7 +265,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         cfg["perfOverlay"] = args.overlay
     if getattr(args, "overlay_pos", None) is not None:
         cfg["perfOverlayPos"] = args.overlay_pos
-    storage = (args.storage or (ROOT / "build" / "storage")).resolve()
+    storage = (args.storage or (droot / "build" / "storage")).resolve()
     write_engine_json(storage, cfg)
     log_file = storage / "boot.txt"
     if log_file.exists():
@@ -320,7 +329,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
         presentmon=args.presentmon,
         game=args.game,
         out=args.out,
-        out_dir=args.out_dir,
+        out_dir=args.out_dir or (data_root() / "build" / "bench"),
         label=None,
     )
     try:
@@ -353,7 +362,7 @@ def _ensure_native_test_binary(coverage: bool | None = None) -> Path | None:
     if not all(s.is_file() for s in sources):
         return None
     use_cov = (os.environ.get("DOPAMINE_COVERAGE") == "1") if coverage is None else coverage
-    test_dir = ROOT / "build" / "native-test"
+    test_dir = data_root() / "build" / "native-test"
     test_dir.mkdir(parents=True, exist_ok=True)
     test_bin = test_dir / f"test_native{plat.exe_suffix}"
     mode_file = test_dir / ".cov-mode"
@@ -379,14 +388,15 @@ def cmd_replay_sim(args: argparse.Namespace) -> int:
         print(f"Replay not found: {replay}", file=sys.stderr)
         return 1
     out_file = Path(args.out).resolve()
-    client_dir = (args.client_dir or (ROOT / "build" / "client")).resolve()
-    work_dir = (args.work or (ROOT / "build" / "work")).resolve()
+    droot = data_root()
+    client_dir = (args.client_dir or (droot / "build" / "client")).resolve()
+    work_dir = (args.work or (droot / "build" / "work")).resolve()
     installs = paths.find_installs(args.game)
     if not installs:
         print("No Brawlhalla installation found. Pass --game <path>.", file=sys.stderr)
         return 1
     info = installs[0]
-    storage = (args.storage or (ROOT / "build" / "storage")).resolve()
+    storage = (args.storage or (droot / "build" / "storage")).resolve()
     cfg = load_config()
     write_engine_json(storage, cfg)
     try:
@@ -435,7 +445,7 @@ def _export_c_coverage(plat: platforms.PlatformBackend, test_bin: Path, cov_dir:
 def cmd_test(args: argparse.Namespace) -> int:
     rc = 0
     use_cov = bool(getattr(args, "coverage", False)) or os.environ.get("DOPAMINE_COVERAGE") == "1"
-    cov_dir = ROOT / "build" / "coverage"
+    cov_dir = data_root() / "build" / "coverage"
     if use_cov:
         cov_dir.mkdir(parents=True, exist_ok=True)
 
@@ -540,8 +550,17 @@ def cmd_launcher(args: argparse.Namespace) -> int:
 
 def cmd_installer(args: argparse.Namespace) -> int:
     plat = platforms.current()
+    fmt = getattr(args, "format", "native")
     try:
-        if plat.name == "linux":
+        if fmt == "flatpak":
+            from pipeline import installer_flatpak
+            installer_flatpak.build_flatpak_bundle(
+                ROOT,
+                out_bundle=args.out,
+                rebuild_launcher=not args.no_rebuild_launcher,
+                install_deps_from=getattr(args, "install_deps_from", None),
+            )
+        elif plat.name == "linux":
             from pipeline import installer_linux
             installer_linux.build_linux_installer(
                 ROOT,
@@ -621,6 +640,25 @@ def _bump_workspace_version(cargo_toml: Path, version: str) -> None:
     cargo_toml.write_text(updated, encoding="utf-8")
 
 
+def _bump_metainfo_version(metainfo_xml: Path, version: str, *, date: str | None = None) -> None:
+    clean = version.lstrip("vV")
+    if not re.fullmatch(r"\d+\.\d+\.\d+", clean):
+        raise ValueError(f"Version must be X.Y.Z (got {version!r})")
+    if not metainfo_xml.is_file():
+        return
+    release_date = date or time.strftime("%Y-%m-%d")
+    text = metainfo_xml.read_text(encoding="utf-8")
+    updated, n = re.subn(
+        r'(<release\s+version=")[^"]+("\s+date=")[^"]+(")',
+        rf"\g<1>{clean}\g<2>{release_date}\g<3>",
+        text,
+        count=1,
+    )
+    if n != 1:
+        raise ValueError(f"Could not find <release version=... date=...> in {metainfo_xml}")
+    metainfo_xml.write_text(updated, encoding="utf-8", newline="\n")
+
+
 def cmd_release(args: argparse.Namespace) -> int:
     def git(*gargs: str) -> str:
         res = subprocess.run(["git", *gargs], cwd=ROOT, capture_output=True, text=True)
@@ -647,12 +685,29 @@ def cmd_release(args: argparse.Namespace) -> int:
             raise RuntimeError(f"Tag '{tag}' already exists.")
 
         cargo_toml = ROOT / "launcher" / "Cargo.toml"
+        metainfo_xml = ROOT / "packaging" / "flatpak" / "io.github.dopamine_apostols.DopamineBH.metainfo.xml"
         _bump_workspace_version(cargo_toml, version)
+        _bump_metainfo_version(metainfo_xml, version)
         if cmd_test(args) != 0:
-            subprocess.run(["git", "checkout", "--", "launcher/Cargo.toml", "launcher/Cargo.lock"], cwd=ROOT)
+            subprocess.run(
+                [
+                    "git",
+                    "checkout",
+                    "--",
+                    "launcher/Cargo.toml",
+                    "launcher/Cargo.lock",
+                    "packaging/flatpak/io.github.dopamine_apostols.DopamineBH.metainfo.xml",
+                ],
+                cwd=ROOT,
+            )
             raise RuntimeError("Test suite failed; reverted version bump.")
 
-        git("add", "launcher/Cargo.toml", "launcher/Cargo.lock")
+        git(
+            "add",
+            "launcher/Cargo.toml",
+            "launcher/Cargo.lock",
+            "packaging/flatpak/io.github.dopamine_apostols.DopamineBH.metainfo.xml",
+        )
         if subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=ROOT).returncode != 0:
             git("commit", "-m", f"chore: release {tag}")
         git("tag", "-a", tag, "-m", f"Release {tag}")
@@ -665,9 +720,10 @@ def cmd_release(args: argparse.Namespace) -> int:
 
 
 def cmd_clean(args: argparse.Namespace) -> int:
-    targets = [ROOT / "build" / "work", ROOT / "build" / "client"]
+    droot = data_root()
+    targets = [droot / "build" / "work", droot / "build" / "client"]
     if args.all:
-        targets.append(ROOT / "build")
+        targets.append(droot / "build")
     for t in targets:
         if t.exists():
             shutil.rmtree(t)
@@ -753,7 +809,7 @@ def main(argv: list[str] | None = None) -> int:
     p_bench.add_argument("--with-mods", action="store_true", help="Keep active mods enabled during benchmark")
     p_bench.add_argument("--game", type=Path, default=None)
     p_bench.add_argument("--out", type=Path, default=None)
-    p_bench.add_argument("--out-dir", type=Path, default=ROOT / "build" / "bench")
+    p_bench.add_argument("--out-dir", type=Path, default=None)
 
     p_test = sub.add_parser("test", help="Run C, Python, and Rust test suites")
     p_test.add_argument("--coverage", action="store_true", help="Collect C, Python, and Rust coverage into build/coverage/")
@@ -773,18 +829,29 @@ def main(argv: list[str] | None = None) -> int:
 
     p_inst = sub.add_parser(
         "installer",
-        help="Build self-contained OS installer (Linux: dist/DopamineBH-Setup-linux-x86_64, macOS: dist/DopamineBH-Setup-macos-<arch>.dmg, Windows: dist/DopamineBH-Setup-x64.exe)",
+        help="Build self-contained OS installer or Linux Flatpak bundle (Linux: dist/DopamineBH-Setup-linux-x86_64 or --format flatpak -> dist/DopamineBH-linux-x86_64.flatpak, macOS: dist/DopamineBH-Setup-macos-<arch>.dmg, Windows: dist/DopamineBH-Setup-x64.exe)",
+    )
+    p_inst.add_argument(
+        "--format",
+        choices=("native", "flatpak"),
+        default="native",
+        help="Packaging format: 'native' OS installer (default) or 'flatpak' single-file Linux .flatpak bundle",
     )
     p_inst.add_argument(
         "--out",
         type=Path,
         default=None,
-        help="Output installer path (default: dist/DopamineBH-Setup-linux-x86_64 on Linux, dist/DopamineBH-Setup-macos-<arch>.dmg on macOS, dist/DopamineBH-Setup-x64.exe on Windows)",
+        help="Output installer/bundle path (default: dist/DopamineBH-Setup-linux-x86_64 or dist/DopamineBH-linux-x86_64.flatpak on Linux, dist/DopamineBH-Setup-macos-<arch>.dmg on macOS, dist/DopamineBH-Setup-x64.exe on Windows)",
     )
     p_inst.add_argument(
         "--no-rebuild-launcher",
         action="store_true",
         help="Reuse existing release Studio binary instead of rebuilding",
+    )
+    p_inst.add_argument(
+        "--install-deps-from",
+        default=None,
+        help="Optional Flatpak remote name passed to flatpak-builder --install-deps-from (e.g. flathub)",
     )
 
     p_upd = sub.add_parser(

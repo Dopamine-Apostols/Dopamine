@@ -118,6 +118,7 @@ pub fn is_installer_asset_name(name: &str) -> bool {
         || lower.contains("-setup-")
         || lower.ends_with(".dmg")
         || lower.ends_with(".msi")
+        || lower.ends_with(".flatpak")
 }
 
 /// Strictly selects only the matching OS updater binary (and optional SHA256SUMS.txt),
@@ -293,9 +294,15 @@ fn git_output(root: &Path, args: &[&str]) -> Option<String> {
     }
 }
 
-pub fn detect_installed_version(root: &Path) -> (String, String) {
-    let is_git = root.join(".git").exists();
-    let mode_detail = if is_git {
+pub fn detect_installed_version_for(
+    root: &Path,
+    data_root: &Path,
+    in_flatpak: bool,
+) -> (String, String) {
+    let is_git = !in_flatpak && root.join(".git").exists();
+    let mode_detail = if in_flatpak {
+        "Flatpak sandbox".to_string()
+    } else if is_git {
         let branch = git_output(root, &["rev-parse", "--abbrev-ref", "HEAD"])
             .unwrap_or_else(|| "detached".to_string());
         let sha = git_output(root, &["rev-parse", "--short", "HEAD"])
@@ -305,7 +312,7 @@ pub fn detect_installed_version(root: &Path) -> (String, String) {
         "Standalone installation".to_string()
     };
 
-    if let Some(stamp) = read_version_stamp(root) {
+    if let Some(stamp) = read_version_stamp(data_root).or_else(|| read_version_stamp(root)) {
         if !stamp.tag.trim().is_empty() {
             return (stamp.tag, mode_detail);
         }
@@ -316,6 +323,10 @@ pub fn detect_installed_version(root: &Path) -> (String, String) {
         }
     }
     (format!("v{CRATE_VERSION}"), mode_detail)
+}
+
+pub fn detect_installed_version(root: &Path) -> (String, String) {
+    detect_installed_version_for(root, root, false)
 }
 
 pub fn parse_sha256sums(content: &str) -> HashMap<String, String> {
@@ -758,13 +769,15 @@ pub fn fetch_latest_release(repo: &str) -> Result<GitHubRelease, String> {
         .map_err(|e| format!("Failed to parse GitHub release JSON: {e}"))
 }
 
-pub fn check_for_updates(
+pub fn check_for_updates_in(
     root: &Path,
+    data_root: &Path,
+    in_flatpak: bool,
     expected_asset_name: &str,
 ) -> Result<UpdateCheckResult, String> {
     let repo = update_repo();
     let release = fetch_latest_release(&repo)?;
-    let (installed_version, _) = detect_installed_version(root);
+    let (installed_version, _) = detect_installed_version_for(root, data_root, in_flatpak);
     let (updater_asset, checksums_asset, skipped_installers) =
         select_updater_assets(&release, expected_asset_name);
     let update_available = is_newer_version(&installed_version, &release.tag_name);
@@ -783,6 +796,13 @@ pub fn check_for_updates(
         skipped_installers,
         update_available,
     })
+}
+
+pub fn check_for_updates(
+    root: &Path,
+    expected_asset_name: &str,
+) -> Result<UpdateCheckResult, String> {
+    check_for_updates_in(root, root, false, expected_asset_name)
 }
 
 pub fn cleanup_stale_old_binary(exe_path: &Path) {
@@ -1016,6 +1036,29 @@ mod tests {
         assert_eq!(read_version_stamp(&dir), Some(stamp));
         let (ver, _) = detect_installed_version(&dir);
         assert_eq!(ver, "v0.3.0");
+
+        let (fp_ver, fp_mode) =
+            detect_installed_version_for(Path::new("/app/share/dopaminebh"), &dir, true);
+        assert_eq!(fp_ver, "v0.3.0");
+        assert_eq!(fp_mode, "Flatpak sandbox");
+
+        assert!(is_installer_asset_name("DopamineBH-linux-x86_64.flatpak"));
+        let mut rel_with_flatpak = sample_release();
+        rel_with_flatpak.assets.push(ReleaseAsset {
+            name: "DopamineBH-linux-x86_64.flatpak".to_string(),
+            browser_download_url: "https://github.com/Dopamine-Apostols/Dopamine/releases/download/v0.3.0/DopamineBH-linux-x86_64.flatpak".to_string(),
+            size: 20_000_000,
+        });
+        let (up, _, skipped) =
+            select_updater_assets(&rel_with_flatpak, "DopamineBH-Updater-linux-x86_64");
+        assert_eq!(
+            up.expect("linux updater").name,
+            "DopamineBH-Updater-linux-x86_64"
+        );
+        assert!(skipped
+            .iter()
+            .any(|s| s == "DopamineBH-linux-x86_64.flatpak"));
+
         let _ = fs::remove_dir_all(&dir);
     }
 }
