@@ -102,25 +102,25 @@ fn parse_cli(args: &[String]) -> Result<CliOpts, String> {
 }
 
 fn print_help() {
-    println!("DopamineBH Studio Updater v{CRATE_VERSION}");
-    println!("Usage: DopamineBH-Updater [OPTIONS]");
-    println!(
-        "  --root <path>         DopamineBH workspace/install directory (auto-detected if omitted)"
+    // Single write + ignore EPIPE so piping `--help | grep -q ...` under `set -o pipefail` never panics.
+    let _ = write!(
+        io::stdout(),
+        "DopamineBH Studio Updater v{CRATE_VERSION}\n\
+Usage: DopamineBH-Updater [OPTIONS]\n\
+  --root <path>         DopamineBH workspace/install directory (auto-detected if omitted)\n\
+  --launcher-bin <path> Active DopamineBH Studio binary to replace after rebuilding\n\
+  --tag <tag>           Target GitHub release tag (defaults to latest release)\n\
+  --repo <owner/repo>   GitHub repository (default: Dopamine-Apostols/Dopamine)\n\
+  --skip-deps           Skip checking/installing system, Rust, and .tools/ dependencies\n\
+  --skip-pull           Skip pulling git/release source modifications\n\
+  --skip-build          Skip rebuilding DopamineBH Studio launcher\n\
+  --rebuild-client      Also rebuild native Brawlhalla client (`dopamine.py build`)\n\
+  --game <path>         Steam Brawlhalla path (used with --rebuild-client)\n\
+  --allow-dirty         Allow updating when git tree has uncommitted local changes (skips git pull)\n\
+  --restart             Relaunch DopamineBH Studio after a successful update\n\
+  --check-deps          Inspect required dependencies and print JSON summary\n\
+  -h, --help            Show this help message\n"
     );
-    println!("  --launcher-bin <path> Active DopamineBH Studio binary to replace after rebuilding");
-    println!("  --tag <tag>           Target GitHub release tag (defaults to latest release)");
-    println!("  --repo <owner/repo>   GitHub repository (default: Dopamine-Apostols/Dopamine)");
-    println!(
-        "  --skip-deps           Skip checking/installing system, Rust, and .tools/ dependencies"
-    );
-    println!("  --skip-pull           Skip pulling git/release source modifications");
-    println!("  --skip-build          Skip rebuilding DopamineBH Studio launcher");
-    println!("  --rebuild-client      Also rebuild native Brawlhalla client (`dopamine.py build`)");
-    println!("  --game <path>         Steam Brawlhalla path (used with --rebuild-client)");
-    println!("  --allow-dirty         Allow updating when git tree has uncommitted local changes (skips git pull)");
-    println!("  --restart             Relaunch DopamineBH Studio after a successful update");
-    println!("  --check-deps          Inspect required dependencies and print JSON summary");
-    println!("  -h, --help            Show this help message");
 }
 
 fn emit_step(cur: u32, total: u32, label: &str) {
