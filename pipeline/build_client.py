@@ -144,11 +144,11 @@ def build_native_helpers(out_dir: Path, plat: platforms.PlatformBackend | None =
 def ensure_hashlink_libs() -> tuple[Path, Path, Path]:
     """Return (hl_patched_src_dir, libhl.a, libhl_libs.a)."""
     plat = platforms.current()
-    hl_src = ROOT / ".tools" / "hashlink-src"
+    hl_src = toolchain.TOOLS / "hashlink-src"
     if not (hl_src / "src" / "hl.h").is_file():
         print("  | .tools/hashlink-src missing; bootstrapping portable toolchain automatically...", flush=True)
         toolchain.ensure_toolchain()
-    out = ROOT / "build" / f"hashlink-{plat.arch_tag}"
+    out = paths.build_root(ROOT) / f"hashlink-{plat.arch_tag}"
     libhl = out / "libhl.a"
     libhl_libs = out / "libhl_libs.a"
     patched = out / "hl-src-patched"
@@ -178,7 +178,7 @@ def stage_work_tree(work: Path, info: paths.InstallInfo) -> str:
     if ver == "unknown":
         ver = "11.01.local"
 
-    _symlink_force(work / ".tools", ROOT / ".tools")
+    _symlink_force(work / ".tools", toolchain.TOOLS)
 
     # Copy only the required 10.11 baseline and REF_VERSION symbol tables into work/client/symbols
     sym_src = ROOT / "engine" / "symbols"
@@ -634,6 +634,8 @@ def compile_hlc_and_link(
     libhl: Path,
     libhl_libs: Path,
     log: Path,
+    *,
+    steam_c_override: Path | None = None,
 ) -> Path:
     """Compile Haxe -> HL/C (main.c) and AOT-compile + link native ARM64/x64 executable."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -693,14 +695,19 @@ def compile_hlc_and_link(
 
     native_objs: list[Path] = []
     for src_path in plat.native_c_sources(native_dir):
+        compile_src = (
+            steam_c_override
+            if (steam_c_override is not None and src_path.name == "dopamine_steam.c")
+            else src_path
+        )
         obj = obj_dir / (src_path.stem + ".o")
-        extra_flags = ["-fobjc-arc"] if src_path.suffix == ".m" else []
-        run_cmd([cc, *common_flags, *extra_flags, "-c", str(src_path), "-o", str(obj)], cwd=ROOT, log=log)
+        extra_flags = ["-fobjc-arc"] if compile_src.suffix == ".m" else []
+        run_cmd([cc, *common_flags, *extra_flags, "-c", str(compile_src), "-o", str(obj)], cwd=work, log=log)
         native_objs.append(obj)
 
     hlc_obj = obj_dir / "hlc_main.o"
     hlc_flags = plat.hlc_compile_flags(hlc_dir, hl_src_patched, cc)
-    run_cmd([cc, *hlc_flags, "-c", str(hlc_dir / "main.c"), "-o", str(hlc_obj)], cwd=ROOT, log=log)
+    run_cmd([cc, *hlc_flags, "-c", str(hlc_dir / "main.c"), "-o", str(hlc_obj)], cwd=work, log=log)
 
     link_cmd = [
         cc,
@@ -713,7 +720,7 @@ def compile_hlc_and_link(
         *plat.link_flags(out_dir),
     ]
 
-    run_cmd(link_cmd, cwd=ROOT, log=log)
+    run_cmd(link_cmd, cwd=work, log=log)
     print(f"  | Native binary built in {time.monotonic() - t1:.1f}s -> {bin_path} ({bin_path.stat().st_size / (1024*1024):.1f} MB)", flush=True)
     return bin_path
 
@@ -725,8 +732,9 @@ def build_all(
     force: bool = False,
 ) -> Path:
     started = time.monotonic()
-    work = (work_dir or (ROOT / "build" / "work")).resolve()
-    out = (out_dir or (ROOT / "build" / "client")).resolve()
+    build_dir = paths.build_root(ROOT)
+    work = (work_dir or (build_dir / "work")).resolve()
+    out = (out_dir or (build_dir / "client")).resolve()
     log = work / "dopamine-build.log"
 
     step(1, "Discovering and validating local Brawlhalla installation")
@@ -737,10 +745,13 @@ def build_all(
     print(f"  | Found Brawlhalla {info.game_version} ({info.platform_kind}) at {info.resources_dir}", flush=True)
     print(f"  | SWF SHA-256: {info.swf_sha256[:16]}... ({info.swf_size:,} bytes)", flush=True)
 
+    steam_c_override: Path | None = None
     if platforms.current().name in ("macos", "linux", "windows") and info.has_steam_air:
         from pipeline import steam_attest
+        steam_c = ROOT / "native" / "common" / "dopamine_steam.c"
+        writable_source = (not paths.is_flatpak()) and os.access(steam_c, os.W_OK)
         try:
-            rep = steam_attest.sync_install(info, write=True)
+            rep = steam_attest.sync_install(info, write=writable_source, c_path=steam_c)
         except Exception as e:
             raise BuildError(f"SteamAir attestation failed: {e}")
         if not rep.get("ok"):
@@ -751,7 +762,15 @@ def build_all(
                 f"{lib_name} is missing exports: " + ", ".join(rep["missing"])
             )
         if rep["changed"]:
-            print("  | SteamAir manifest changed: rewrote native/common/dopamine_steam.c", flush=True)
+            if writable_source:
+                print("  | SteamAir manifest changed: rewrote native/common/dopamine_steam.c", flush=True)
+            else:
+                gen_c = out / "generated" / "dopamine_steam.c"
+                gen_c.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(steam_c, gen_c)
+                steam_attest.rewrite_c_manifest(rep["manifest"], c_path=gen_c, kind=rep["kind"])
+                steam_c_override = gen_c
+                print(f"  | SteamAir manifest changed: wrote writable copy at {gen_c}", flush=True)
         sym_note = "symbols OK" if rep.get("lib") else "Steam client lib not installed locally (skipped symbol check)"
         print(f"  | SteamAir attestation ({rep['kind']}): {len(rep['manifest'])} files, {sym_note}", flush=True)
 
@@ -776,6 +795,7 @@ def build_all(
     bin_path = compile_hlc_and_link(
         work, out, game_src, stubs_dir, runtime_dir, heaps_patched, overlay_dir,
         hl_patched, libhl, libhl_libs, log,
+        steam_c_override=steam_c_override,
     )
 
     manifest = {
@@ -799,8 +819,9 @@ def build_replay_sim(
     force: bool = False,
 ) -> Path:
     """Build headless ReplaySimMain native binary reusing the staged client build tree."""
-    work = (work_dir or (ROOT / "build" / "work")).resolve()
-    out = (out_dir or (ROOT / "build" / "client")).resolve()
+    build_dir = paths.build_root(ROOT)
+    work = (work_dir or (build_dir / "work")).resolve()
+    out = (out_dir or (build_dir / "client")).resolve()
     base_hxml = out / "dopamine-hlc.hxml"
     if not base_hxml.exists():
         raise BuildError(f"Client build not staged yet ({base_hxml} missing). Run: python3 dopamine.py build")
@@ -859,16 +880,18 @@ def build_replay_sim(
     obj_dir.mkdir(parents=True, exist_ok=True)
     common_flags = plat.native_compile_flags(hl_patched, native_dir)
     native_objs: list[Path] = []
+    gen_steam_c = out / "generated" / "dopamine_steam.c"
     for src_path in plat.native_c_sources(native_dir):
+        compile_src = gen_steam_c if (src_path.name == "dopamine_steam.c" and gen_steam_c.is_file()) else src_path
         obj = obj_dir / (src_path.stem + ".o")
         if not obj.exists():
-            extra_flags = ["-fobjc-arc"] if src_path.suffix == ".m" else []
-            run_cmd([cc, *common_flags, *extra_flags, "-c", str(src_path), "-o", str(obj)], cwd=ROOT, log=log)
+            extra_flags = ["-fobjc-arc"] if compile_src.suffix == ".m" else []
+            run_cmd([cc, *common_flags, *extra_flags, "-c", str(compile_src), "-o", str(obj)], cwd=work, log=log)
         native_objs.append(obj)
 
     hlc_obj = obj_dir / "hlc_replay_sim.o"
     hlc_flags = plat.hlc_compile_flags(hlc_dir, hl_patched, cc)
-    run_cmd([cc, *hlc_flags, "-c", str(hlc_dir / "main.c"), "-o", str(hlc_obj)], cwd=ROOT, log=log)
+    run_cmd([cc, *hlc_flags, "-c", str(hlc_dir / "main.c"), "-o", str(hlc_obj)], cwd=work, log=log)
 
     link_cmd = [
         cc,
@@ -880,6 +903,6 @@ def build_replay_sim(
         "-o", str(bin_path),
         *plat.link_flags(out),
     ]
-    run_cmd(link_cmd, cwd=ROOT, log=log)
+    run_cmd(link_cmd, cwd=work, log=log)
     print(f"  | Built replay-sim -> {bin_path}", flush=True)
     return bin_path

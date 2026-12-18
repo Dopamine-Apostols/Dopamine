@@ -976,7 +976,7 @@ def cmd_micro(args: argparse.Namespace) -> int:
 
 
 def run_dopamine_bench(args: argparse.Namespace) -> list[dict[str, Any]]:
-    client_dir = (args.out or (ROOT / "build" / "client")).resolve()
+    client_dir = (args.out or (paths.build_root(ROOT) / "client")).resolve()
     plat = platforms.current()
     bin_path = client_dir / plat.client_binary_name
     if not bin_path.is_file():
@@ -3007,7 +3007,7 @@ class _UdpImpairmentProxy:
 
 
 def cmd_net_loopback(args: argparse.Namespace) -> int:
-    client_dir = (args.out or (ROOT / "build" / "client")).resolve()
+    client_dir = (args.out or (paths.build_root(ROOT) / "client")).resolve()
     plat = platforms.current()
     bin_path = client_dir / plat.client_binary_name
     if not bin_path.is_file():

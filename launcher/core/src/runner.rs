@@ -282,6 +282,7 @@ fn linux_augmented_path(py_exe: Option<&str>) -> Option<std::ffi::OsString> {
             extras.push(PathBuf::from(t).join("sbin"));
         }
     }
+    extras.push(PathBuf::from("/app/bin"));
     extras.push(PathBuf::from("/home/linuxbrew/.linuxbrew/bin"));
     extras.push(PathBuf::from("/home/linuxbrew/.linuxbrew/sbin"));
     extras.push(PathBuf::from("/usr/local/bin"));
@@ -415,6 +416,17 @@ impl TaskRunner {
         label: &str,
         args: Vec<String>,
     ) {
+        self.start_python_in(python_cmd, root.clone(), root, label, args);
+    }
+
+    pub fn start_python_in(
+        &mut self,
+        python_cmd: &str,
+        app_root: PathBuf,
+        data_root: PathBuf,
+        label: &str,
+        args: Vec<String>,
+    ) {
         if self.is_busy() {
             return;
         }
@@ -425,14 +437,19 @@ impl TaskRunner {
         let py = resolve_python(python_cmd);
 
         thread::spawn(move || {
+            let _ = std::fs::create_dir_all(&data_root);
             let mut cmd = Command::new(&py);
             cmd.arg("-u")
-                .arg(root.join("dopamine.py"))
+                .arg(app_root.join("dopamine.py"))
                 .args(&args)
-                .current_dir(&root)
+                .current_dir(&data_root)
                 .env("PYTHONUTF8", "1")
                 .env("PYTHONIOENCODING", "utf-8:replace")
                 .env("PYTHONDONTWRITEBYTECODE", "1");
+            if data_root != app_root {
+                cmd.env("DOPAMINE_ROOT", &app_root)
+                    .env("DOPAMINE_DATA_DIR", &data_root);
+            }
             apply_spawn_extras(&mut cmd, &py);
 
             let _ = tx.send(TaskEvent::Line(format!(

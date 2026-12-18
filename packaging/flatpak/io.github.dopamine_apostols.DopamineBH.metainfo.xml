@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.dopamine_apostols.DopamineBH</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+
+  <name>DopamineBH Studio</name>
+  <summary>Native high-performance client launcher for Brawlhalla</summary>
+
+  <developer id="io.github.dopamine_apostols">
+    <name>Dopamine Apostols</name>
+  </developer>
+
+  <description>
+    <p>
+      DopamineBH Studio is an open-source native client builder and desktop launcher
+      for Brawlhalla on Linux. It compiles your own legal Steam installation of
+      Brawlhalla ahead-of-time into a native binary with low-latency frame pacing,
+      parallel garbage collection, runtime mod management, and local telemetry.
+    </p>
+    <p>
+      This Flatpak bundles only open-source DopamineBH code and build libraries —
+      no Ubisoft or Blue Mammoth Games game assets are included. Writable build
+      artifacts, settings, mods, and portable build tools are stored inside your
+      Flatpak data directory.
+    </p>
+    <ul>
+      <li>Self-contained Linux build environment suited for immutable systems such as SteamOS, Bazzite, and Fedora Silverblue/Kinoite</li>
+      <li>Non-destructive mod manager supporting loose assets, SWF, and .bmod packages</li>
+      <li>Live frame-time telemetry, offline replay simulation, and ranked stats overlay</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">io.github.dopamine_apostols.DopamineBH.desktop</launchable>
+
+  <url type="homepage">https://github.com/Dopamine-Apostols/Dopamine</url>
+  <url type="bugtracker">https://github.com/Dopamine-Apostols/Dopamine/issues</url>
+  <url type="vcs-browser">https://github.com/Dopamine-Apostols/Dopamine</url>
+
+  <categories>
+    <category>Game</category>
+    <category>Utility</category>
+  </categories>
+
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+    <control>gamepad</control>
+  </supports>
+
+  <content_rating type="oars-1.1" />
+
+  <releases>
+    <release version="0.9.8" date="2026-12-18">
+      <description>
+        <p>Added Linux Flatpak bundle packaging with read-only app root and XDG user data separation.</p>
+      </description>
+    </release>
+  </releases>
+</component>

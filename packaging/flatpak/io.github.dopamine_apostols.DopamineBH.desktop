@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=DopamineBH Studio
+GenericName=Brawlhalla Native Client Launcher
+Comment=Native high-performance client launcher and AOT builder for Brawlhalla
+Exec=dopamine-studio
+Icon=io.github.dopamine_apostols.DopamineBH
+Terminal=false
+Categories=Game;Utility;
+Keywords=Brawlhalla;DopamineBH;Game;Launcher;
+StartupNotify=true
+StartupWMClass=dopamine-studio-linux

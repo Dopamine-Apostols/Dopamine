@@ -176,25 +176,47 @@ pub struct LocalAssets {
     pub background: bool,
 }
 
+/// Loads the optional local assets from `data_root`, falling back to `app_root`:
+/// Bespoke Sans from [`BRAND_FONT_DIR`] and the background art from [`UI_ASSETS_DIR`].
+/// Call after [`apply_theme`]; anything missing keeps the fallback.
+pub fn load_local_assets_from(
+    ctx: &egui::Context,
+    data_root: &Path,
+    app_root: &Path,
+) -> LocalAssets {
+    let mut found = LocalAssets::default();
+    let search_roots: &[&Path] = if data_root == app_root {
+        &[data_root]
+    } else {
+        &[data_root, app_root]
+    };
+    for root in search_roots {
+        let fonts = root.join(BRAND_FONT_DIR);
+        if let (Ok(bold), Ok(extrabold)) = (
+            std::fs::read(fonts.join("BespokeSans-Bold.otf")),
+            std::fs::read(fonts.join("BespokeSans-Extrabold.otf")),
+        ) {
+            install_fonts(ctx, Some((bold, extrabold)));
+            found.brand_font = true;
+            break;
+        }
+    }
+    for root in search_roots {
+        let art = root.join(UI_ASSETS_DIR).join("background.png");
+        if let Some(image) = std::fs::read(art).ok().and_then(|b| decode_png(&b)) {
+            let texture = ctx.load_texture(BG_TEXTURE_ID, image, egui::TextureOptions::LINEAR);
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new(BG_TEXTURE_ID), texture));
+            found.background = true;
+            break;
+        }
+    }
+    found
+}
+
 /// Loads the optional local assets: Bespoke Sans from [`BRAND_FONT_DIR`] and the background
 /// art from [`UI_ASSETS_DIR`]. Call after [`apply_theme`]; anything missing keeps the fallback.
 pub fn load_local_assets(ctx: &egui::Context, root: &Path) -> LocalAssets {
-    let mut found = LocalAssets::default();
-    let fonts = root.join(BRAND_FONT_DIR);
-    if let (Ok(bold), Ok(extrabold)) = (
-        std::fs::read(fonts.join("BespokeSans-Bold.otf")),
-        std::fs::read(fonts.join("BespokeSans-Extrabold.otf")),
-    ) {
-        install_fonts(ctx, Some((bold, extrabold)));
-        found.brand_font = true;
-    }
-    let art = root.join(UI_ASSETS_DIR).join("background.png");
-    if let Some(image) = std::fs::read(art).ok().and_then(|b| decode_png(&b)) {
-        let texture = ctx.load_texture(BG_TEXTURE_ID, image, egui::TextureOptions::LINEAR);
-        ctx.data_mut(|d| d.insert_temp(egui::Id::new(BG_TEXTURE_ID), texture));
-        found.background = true;
-    }
-    found
+    load_local_assets_from(ctx, root, root)
 }
 
 pub fn apply_theme(ctx: &egui::Context, accent: Color32) {
