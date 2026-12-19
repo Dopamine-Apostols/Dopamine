@@ -19,8 +19,8 @@ finish-args:
   - --share=ipc
   - --socket=fallback-x11
   - --socket=wayland
-  - --device=dri
-  # Gamepad / controller input devices (SDL2 evdev & hidraw)
+  # GPU acceleration (DRI) and gamepad/controller input devices (SDL2 evdev & hidraw).
+  # --device=all is kept for Flatpak 1.14 compatibility; narrow to --device=dri + --device=input once >= 1.15.6 is required.
   - --device=all
   # Audio output (PipeWire / PulseAudio)
   - --socket=pulseaudio

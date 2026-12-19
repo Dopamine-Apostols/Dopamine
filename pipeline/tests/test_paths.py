@@ -545,6 +545,7 @@ class TestFlatpakPathSeparation(unittest.TestCase):
                 self.assertTrue(report["flatpak"])
                 self.assertEqual(report["app_root"], str(app_dir))
                 self.assertEqual(report["data_root"], str(data_dir.resolve()))
+                self.assertEqual(report["toolchain"]["tools_dir"], str(data_dir.resolve() / ".tools"))
 
     def test_linux_flags_include_flatpak_app_prefix_when_present(self) -> None:
         lin = platforms.get_platform("Linux", "x86_64")
@@ -555,12 +556,20 @@ class TestFlatpakPathSeparation(unittest.TestCase):
                 return True
             return real_is_dir(p)
 
-        with mock.patch.object(Path, "is_dir", fake_is_dir):
+        with mock.patch.object(Path, "is_dir", fake_is_dir), mock.patch.object(paths, "is_flatpak", return_value=True):
             self.assertIn("-I/app/include", lin.hashlink_base_flags(Path("/tmp/hl"), "x86_64"))
             self.assertIn("-I/app/include", lin.native_compile_flags(Path("/tmp/hl"), Path("/tmp/native")))
             lflags = lin.link_flags(Path("/tmp/out"))
             self.assertIn("-L/app/lib", lflags)
             self.assertIn("-Wl,-rpath,/app/lib", lflags)
+
+        # Outside Flatpak (e.g. Docker /app), /app/include and /app/lib must NOT be injected.
+        with mock.patch.object(Path, "is_dir", fake_is_dir), mock.patch.object(paths, "is_flatpak", return_value=False):
+            self.assertNotIn("-I/app/include", lin.hashlink_base_flags(Path("/tmp/hl"), "x86_64"))
+            self.assertNotIn("-I/app/include", lin.native_compile_flags(Path("/tmp/hl"), Path("/tmp/native")))
+            lflags_host = lin.link_flags(Path("/tmp/out"))
+            self.assertNotIn("-L/app/lib", lflags_host)
+            self.assertNotIn("-Wl,-rpath,/app/lib", lflags_host)
 
     def test_steam_attest_sync_in_flatpak_does_not_write_readonly_source(self) -> None:
         from pipeline import build_client, steam_attest
@@ -572,55 +581,83 @@ class TestFlatpakPathSeparation(unittest.TestCase):
             steam_c.parent.mkdir(parents=True)
             orig_c = (ROOT / "native" / "common" / "dopamine_steam.c").read_text(encoding="utf-8")
             steam_c.write_text(orig_c, encoding="utf-8")
+            steam_c.chmod(0o444)
+            try:
+                info = paths.InstallInfo(
+                    root_dir=d, resources_dir=d, swf_path=d / "BrawlhallaAir.swf",
+                    swf_sha256="0" * 64, swf_size=100, game_version="11.02.96325",
+                    platform_kind="windows", has_steam_air=True, has_sound_engine=False,
+                )
+                fake_rep_changed = {
+                    "ok": True,
+                    "kind": "windows",
+                    "framework": str(d / "SteamAir.dll"),
+                    "manifest": ["Brawlhalla.exe", "BrawlhallaAir.swf"],
+                    "changed": True,
+                    "written": False,
+                    "lib": None,
+                    "missing": [],
+                }
+                fake_rep_clean = dict(fake_rep_changed, changed=False)
+                seen_override: list[Path | None] = []
 
-            info = paths.InstallInfo(
-                root_dir=d, resources_dir=d, swf_path=d / "BrawlhallaAir.swf",
-                swf_sha256="0" * 64, swf_size=100, game_version="11.02.96325",
-                platform_kind="windows", has_steam_air=True, has_sound_engine=False,
-            )
-            fake_rep = {
-                "ok": True,
-                "kind": "windows",
-                "framework": str(d / "SteamAir.dll"),
-                "manifest": ["Brawlhalla.exe", "BrawlhallaAir.swf"],
-                "changed": True,
-                "written": False,
-                "lib": None,
-                "missing": [],
-            }
-            seen_override: list[Path | None] = []
+                def fake_compile(*args, **kwargs):
+                    seen_override.append(kwargs.get("steam_c_override"))
+                    out_bin = d / "out" / platforms.current().client_binary_name
+                    out_bin.parent.mkdir(parents=True, exist_ok=True)
+                    out_bin.write_bytes(b"bin")
+                    return out_bin
 
-            def fake_compile(*args, **kwargs):
-                seen_override.append(kwargs.get("steam_c_override"))
-                out_bin = d / "out" / platforms.current().client_binary_name
-                out_bin.parent.mkdir(parents=True, exist_ok=True)
-                out_bin.write_bytes(b"bin")
-                return out_bin
+                with mock.patch.object(build_client, "ROOT", app_root), \
+                        mock.patch.object(paths, "is_flatpak", return_value=True), \
+                        mock.patch.object(steam_attest, "sync_install", return_value=fake_rep_changed) as m_sync, \
+                        mock.patch.object(toolchain, "ensure_haxelib_shim"), \
+                        mock.patch.object(build_client, "ensure_hashlink_libs", return_value=(d, d / "a", d / "b")), \
+                        mock.patch.object(build_client, "build_native_helpers", return_value={}), \
+                        mock.patch.object(build_client, "stage_work_tree", return_value="11.02.96325"), \
+                        mock.patch.object(build_client, "decompile_and_bridge", return_value={}), \
+                        mock.patch.object(build_client, "convert_to_haxe_and_heaps", return_value=(d, d, d, d)), \
+                        mock.patch.object(build_client, "assemble_official_overlay", return_value=d), \
+                        mock.patch.object(build_client, "compile_hlc_and_link", side_effect=fake_compile), \
+                        mock.patch.object(paths, "find_installs", return_value=[info]), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    # Run twice to ensure read-only mode bits on steam_c never poison gen_c or block overwrites.
+                    build_client.build_all(work_dir=d / "work", out_dir=d / "out")
+                    build_client.build_all(work_dir=d / "work", out_dir=d / "out")
 
-            with mock.patch.object(build_client, "ROOT", app_root), \
-                    mock.patch.object(paths, "is_flatpak", return_value=True), \
-                    mock.patch.object(steam_attest, "sync_install", return_value=fake_rep) as m_sync, \
-                    mock.patch.object(toolchain, "ensure_haxelib_shim"), \
-                    mock.patch.object(build_client, "ensure_hashlink_libs", return_value=(d, d / "a", d / "b")), \
-                    mock.patch.object(build_client, "build_native_helpers", return_value={}), \
-                    mock.patch.object(build_client, "stage_work_tree", return_value="11.02.96325"), \
-                    mock.patch.object(build_client, "decompile_and_bridge", return_value={}), \
-                    mock.patch.object(build_client, "convert_to_haxe_and_heaps", return_value=(d, d, d, d)), \
-                    mock.patch.object(build_client, "assemble_official_overlay", return_value=d), \
-                    mock.patch.object(build_client, "compile_hlc_and_link", side_effect=fake_compile), \
-                    mock.patch.object(paths, "find_installs", return_value=[info]), \
-                    contextlib.redirect_stdout(io.StringIO()):
-                build_client.build_all(work_dir=d / "work", out_dir=d / "out")
+                self.assertEqual(m_sync.call_count, 2)
+                self.assertFalse(m_sync.call_args.kwargs["write"])
+                self.assertEqual(steam_c.read_text(encoding="utf-8"), orig_c)
+                self.assertEqual(len(seen_override), 2)
+                gen_c = seen_override[1]
+                self.assertIsNotNone(gen_c)
+                assert gen_c is not None
+                self.assertTrue(gen_c.is_file())
+                self.assertEqual(steam_attest.parse_c_manifest(c_path=gen_c, kind="windows"), ["Brawlhalla.exe", "BrawlhallaAir.swf"])
 
-            m_sync.assert_called_once()
-            self.assertFalse(m_sync.call_args.kwargs["write"])
-            self.assertEqual(steam_c.read_text(encoding="utf-8"), orig_c)
-            self.assertEqual(len(seen_override), 1)
-            gen_c = seen_override[0]
-            self.assertIsNotNone(gen_c)
-            assert gen_c is not None
-            self.assertTrue(gen_c.is_file())
-            self.assertEqual(steam_attest.parse_c_manifest(c_path=gen_c, kind="windows"), ["Brawlhalla.exe", "BrawlhallaAir.swf"])
+                # A subsequent clean build must remove stale out/generated/dopamine_steam.c.
+                with mock.patch.object(build_client, "ROOT", app_root), \
+                        mock.patch.object(paths, "is_flatpak", return_value=True), \
+                        mock.patch.object(steam_attest, "sync_install", return_value=fake_rep_clean), \
+                        mock.patch.object(toolchain, "ensure_haxelib_shim"), \
+                        mock.patch.object(build_client, "ensure_hashlink_libs", return_value=(d, d / "a", d / "b")), \
+                        mock.patch.object(build_client, "build_native_helpers", return_value={}), \
+                        mock.patch.object(build_client, "stage_work_tree", return_value="11.02.96325"), \
+                        mock.patch.object(build_client, "decompile_and_bridge", return_value={}), \
+                        mock.patch.object(build_client, "convert_to_haxe_and_heaps", return_value=(d, d, d, d)), \
+                        mock.patch.object(build_client, "assemble_official_overlay", return_value=d), \
+                        mock.patch.object(build_client, "compile_hlc_and_link", side_effect=fake_compile), \
+                        mock.patch.object(paths, "find_installs", return_value=[info]), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    build_client.build_all(work_dir=d / "work", out_dir=d / "out")
+
+                self.assertIsNone(seen_override[2])
+                self.assertFalse(gen_c.exists())
+            finally:
+                try:
+                    steam_c.chmod(0o644)
+                except OSError:
+                    pass
 
 class TestHybridGpuOffload(unittest.TestCase):
     """Linux: on a hybrid laptop, render on the dedicated GPU (PRIME render offload)."""

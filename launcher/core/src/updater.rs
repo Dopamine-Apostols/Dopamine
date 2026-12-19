@@ -312,7 +312,12 @@ pub fn detect_installed_version_for(
         "Standalone installation".to_string()
     };
 
-    if let Some(stamp) = read_version_stamp(data_root).or_else(|| read_version_stamp(root)) {
+    let stamp = if in_flatpak {
+        read_version_stamp(root)
+    } else {
+        read_version_stamp(data_root).or_else(|| read_version_stamp(root))
+    };
+    if let Some(stamp) = stamp {
         if !stamp.tag.trim().is_empty() {
             return (stamp.tag, mode_detail);
         }
@@ -1039,8 +1044,22 @@ mod tests {
 
         let (fp_ver, fp_mode) =
             detect_installed_version_for(Path::new("/app/share/dopaminebh"), &dir, true);
-        assert_eq!(fp_ver, "v0.3.0");
+        assert_eq!(fp_ver, format!("v{CRATE_VERSION}"));
         assert_eq!(fp_mode, "Flatpak sandbox");
+
+        let fp_app = std::env::temp_dir().join(format!("dopamine_fp_app_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&fp_app);
+        let fp_stamp = InstalledVersionStamp {
+            tag: "v0.9.9".to_string(),
+            commit: "def5678".to_string(),
+            updated_at: "2026-12-18T00:00:00Z".to_string(),
+            source: "flatpak".to_string(),
+        };
+        write_version_stamp(&fp_app, &fp_stamp).expect("write fp app stamp");
+        let (fp_app_ver, fp_app_mode) = detect_installed_version_for(&fp_app, &dir, true);
+        assert_eq!(fp_app_ver, "v0.9.9");
+        assert_eq!(fp_app_mode, "Flatpak sandbox");
+        let _ = fs::remove_dir_all(&fp_app);
 
         assert!(is_installer_asset_name("DopamineBH-linux-x86_64.flatpak"));
         let mut rel_with_flatpak = sample_release();

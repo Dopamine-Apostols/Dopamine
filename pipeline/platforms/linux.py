@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from pipeline import paths
+
 from .base import LaunchBlocked, PlatformBackend, RunCmdFn
 
 WINE_HELPER_WRAPPER = """#!/bin/sh
@@ -86,7 +88,6 @@ fi
 """
 
 _SYSTEM_LIB_DIRS = (
-    Path("/app/lib"),
     Path("/usr/lib64"),
     Path("/usr/lib/x86_64-linux-gnu"),
     Path("/usr/lib/aarch64-linux-gnu"),
@@ -94,6 +95,12 @@ _SYSTEM_LIB_DIRS = (
     Path("/lib64"),
     Path("/lib"),
 )
+
+
+def _system_lib_dirs() -> tuple[Path, ...]:
+    if paths.is_flatpak():
+        return (Path("/app/lib"), *_SYSTEM_LIB_DIRS)
+    return _SYSTEM_LIB_DIRS
 
 _BREW_LINK_PKGS = ("libpng", "jpeg-turbo", "libuv", "zlib", "zlib-ng-compat", "sdl2-compat", "sdl2")
 
@@ -124,9 +131,10 @@ def _linuxbrew_opt(pkg: str) -> Path | None:
 def _linuxbrew_pkgconfig_env() -> dict[str, str]:
     env = dict(os.environ)
     extra: list[str] = []
-    for flatpak_pc in (Path("/app/lib/pkgconfig"), Path("/app/share/pkgconfig")):
-        if flatpak_pc.is_dir():
-            extra.append(str(flatpak_pc))
+    if paths.is_flatpak():
+        for flatpak_pc in (Path("/app/lib/pkgconfig"), Path("/app/share/pkgconfig")):
+            if flatpak_pc.is_dir():
+                extra.append(str(flatpak_pc))
     brew = _linuxbrew_root()
     if brew is not None:
         for d in (brew / "lib" / "pkgconfig", brew / "share" / "pkgconfig"):
@@ -144,14 +152,14 @@ def _linuxbrew_pkgconfig_env() -> dict[str, str]:
 
 
 def _system_linkable_lib(name: str) -> bool:
-    for d in _SYSTEM_LIB_DIRS:
+    for d in _system_lib_dirs():
         if (d / f"lib{name}.so").exists() or (d / f"lib{name}.a").exists():
             return True
     return False
 
 
 def _find_system_versioned_so(soname: str) -> Path | None:
-    for d in _SYSTEM_LIB_DIRS:
+    for d in _system_lib_dirs():
         cand = d / soname
         if cand.exists():
             return cand
@@ -363,8 +371,7 @@ def _flatpak_steam_message(probe: SteamClientProbe) -> str:
                 f"DopamineBH is running inside its own Flatpak sandbox ({app_id}) with an isolated PID namespace.",
                 f"Neither native Steam nor Flatpak Steam ({FLATPAK_STEAM_APP_ID}) can see PIDs from this sandbox,",
                 f"so loading {lib} causes Steam to drop the IPC pipe and abort the game about 7 s after launch.",
-                "Fix: pick offline mode inside Flatpak, or run the built native binary directly on the host",
-                "(or as a Non-Steam Game inside Steam) so it shares Steam's PID namespace.",
+                "Fix: pick offline mode inside Flatpak, or use the native Linux installer (DopamineBH-Setup-linux-x86_64) for Steam online/P2P play.",
             ]
         else:
             lines = [
@@ -619,7 +626,7 @@ class LinuxPlatform(PlatformBackend):
             "-D_GNU_SOURCE",
             f"-I{staged / 'src'}", f"-I{staged / 'include'}",
         ]
-        if Path("/app/include").is_dir():
+        if paths.is_flatpak() and Path("/app/include").is_dir():
             flags.append("-I/app/include")
         brew = _linuxbrew_root()
         if brew is not None:
@@ -649,7 +656,10 @@ class LinuxPlatform(PlatformBackend):
                 pass
         if not flags:
             brew = _linuxbrew_root()
-            candidates: list[Path] = [Path("/app/include/SDL2"), Path("/usr/include/SDL2")]
+            candidates: list[Path] = []
+            if paths.is_flatpak():
+                candidates.append(Path("/app/include/SDL2"))
+            candidates.append(Path("/usr/include/SDL2"))
             if brew is not None:
                 candidates.append(brew / "include" / "SDL2")
             for opt_name in ("sdl2-compat", "sdl2"):
@@ -685,7 +695,7 @@ class LinuxPlatform(PlatformBackend):
             f"-I{native_dir}",
             "-DDOPAMINE_HL_NATIVE",
         ]
-        if Path("/app/include").is_dir():
+        if paths.is_flatpak() and Path("/app/include").is_dir():
             flags.append("-I/app/include")
         brew = _linuxbrew_root()
         if brew is not None and (brew / "include").is_dir():
@@ -855,7 +865,7 @@ class LinuxPlatform(PlatformBackend):
             flags += [str(fre_so), "-Wl,-rpath,$ORIGIN"]
 
         # Inside Flatpak, bundled libraries (e.g. libuv) live under /app/lib.
-        if Path("/app/lib").is_dir():
+        if paths.is_flatpak() and Path("/app/lib").is_dir():
             flags += ["-L/app/lib", "-Wl,-rpath,/app/lib"]
 
         # Prefer host libGL.so.1 / libSDL2-2.0.so.0 shims (no rpath -> resolves host GPU & SDL2 at runtime).

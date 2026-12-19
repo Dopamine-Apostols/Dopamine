@@ -39,7 +39,6 @@
 
   <categories>
     <category>Game</category>
-    <category>Utility</category>
   </categories>
 
   <supports>
@@ -51,7 +50,7 @@
   <content_rating type="oars-1.1" />
 
   <releases>
-    <release version="0.9.8" date="2026-12-18">
+    <release version="0.9.3" date="2026-12-18">
       <description>
         <p>Added Linux Flatpak bundle packaging with read-only app root and XDG user data separation.</p>
       </description>

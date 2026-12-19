@@ -648,14 +648,24 @@ def _bump_metainfo_version(metainfo_xml: Path, version: str, *, date: str | None
         return
     release_date = date or time.strftime("%Y-%m-%d")
     text = metainfo_xml.read_text(encoding="utf-8")
-    updated, n = re.subn(
-        r'(<release\s+version=")[^"]+("\s+date=")[^"]+(")',
-        rf"\g<1>{clean}\g<2>{release_date}\g<3>",
-        text,
-        count=1,
-    )
-    if n != 1:
+    first_rel = re.search(r'(<release\s+version=")([^"]+)("\s+date=")[^"]+(")', text)
+    if first_rel is None:
         raise ValueError(f"Could not find <release version=... date=...> in {metainfo_xml}")
+    if first_rel.group(2) == clean:
+        updated = (
+            text[:first_rel.start()]
+            + f"{first_rel.group(1)}{clean}{first_rel.group(3)}{release_date}{first_rel.group(4)}"
+            + text[first_rel.end():]
+        )
+    else:
+        updated, n = re.subn(
+            r"(<releases>\s*\n?)",
+            rf'\g<1>    <release version="{clean}" date="{release_date}" />\n',
+            text,
+            count=1,
+        )
+        if n != 1:
+            raise ValueError(f"Could not find <releases> element in {metainfo_xml}")
     metainfo_xml.write_text(updated, encoding="utf-8", newline="\n")
 
 

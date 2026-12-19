@@ -247,7 +247,12 @@ def build_flatpak_bundle(
     runtime_repo: str = FLATHUB_REPO_URL,
     install_deps_from: str | None = None,
 ) -> Path:
-    """Compile `dopamine-studio-linux`, stage clean open-source payload, and build `.flatpak` bundle."""
+    """Compile `dopamine-studio-linux`, stage clean open-source payload, and build `.flatpak` bundle.
+
+    Note: `dopamine-studio-linux` is compiled on the host rather than inside the Flatpak sandbox,
+    so distributable bundles targeting `org.freedesktop.Sdk//25.08` should be built on an older-glibc
+    host such as Ubuntu 24.04 (glibc 2.39).
+    """
     if platform.system() != "Linux":
         raise RuntimeError("Linux Flatpak packaging (`dopamine.py installer --format flatpak`) must run on Linux.")
 
@@ -274,11 +279,28 @@ def build_flatpak_bundle(
         if res.returncode != 0:
             raise RuntimeError(f"Failed to build {STUDIO_BINARY_NAME} (exit {res.returncode}).")
 
+    readelf = shutil.which("readelf")
+    if readelf and studio_bin.is_file():
+        try:
+            ver_res = subprocess.run([readelf, "-V", str(studio_bin)], capture_output=True, text=True)
+            if ver_res.returncode == 0:
+                vers = [tuple(int(x) for x in m.split(".")) for m in re.findall(r"GLIBC_(\d+\.\d+)", ver_res.stdout)]
+                if vers and max(vers) >= (2, 43):
+                    hi = ".".join(str(x) for x in max(vers))
+                    print(
+                        f"WARNING: {studio_bin.name} requires GLIBC_{hi} (>= 2.43); "
+                        "it may fail to start inside org.freedesktop.Sdk//25.08. Build on Ubuntu 24.04 (glibc 2.39) for distributable bundles.",
+                        flush=True,
+                    )
+        except OSError:
+            pass
+
     print("=== [2/4] Staging hygiene-checked Flatpak build context ===", flush=True)
     flatpak_work = root / "build" / "flatpak"
     stage_dir = flatpak_work / "stage"
     build_dir = flatpak_work / "build-dir"
     repo_dir = flatpak_work / "repo"
+    state_dir = flatpak_work / ".flatpak-builder"
     staged = stage_flatpak_context(root, studio_bin, stage_dir)
     staged_manifest = Path(staged["manifest"])
     print(
@@ -295,6 +317,7 @@ def build_flatpak_bundle(
         "--user",
         "--disable-rofiles-fuse",
         "--force-clean",
+        f"--state-dir={state_dir}",
         f"--repo={repo_dir}",
     ]
     if install_deps_from:

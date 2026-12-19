@@ -138,13 +138,13 @@ def _symlink_force(link: Path, target: Path) -> None:
 def build_native_helpers(out_dir: Path, plat: platforms.PlatformBackend | None = None) -> dict[str, Path]:
     """Compile platform-specific FRE shim and out-of-process Wwise audio helper."""
     backend = plat or platforms.current()
-    return backend.build_native_helpers(out_dir, ROOT / "native", run_cmd, ROOT)
+    return backend.build_native_helpers(out_dir, ROOT / "native", run_cmd, out_dir)
 
 
 def ensure_hashlink_libs() -> tuple[Path, Path, Path]:
     """Return (hl_patched_src_dir, libhl.a, libhl_libs.a)."""
     plat = platforms.current()
-    hl_src = toolchain.TOOLS / "hashlink-src"
+    hl_src = toolchain.tools_dir() / "hashlink-src"
     if not (hl_src / "src" / "hl.h").is_file():
         print("  | .tools/hashlink-src missing; bootstrapping portable toolchain automatically...", flush=True)
         toolchain.ensure_toolchain()
@@ -178,7 +178,7 @@ def stage_work_tree(work: Path, info: paths.InstallInfo) -> str:
     if ver == "unknown":
         ver = "11.01.local"
 
-    _symlink_force(work / ".tools", toolchain.TOOLS)
+    _symlink_force(work / ".tools", toolchain.tools_dir())
 
     # Copy only the required 10.11 baseline and REF_VERSION symbol tables into work/client/symbols
     sym_src = ROOT / "engine" / "symbols"
@@ -746,6 +746,16 @@ def build_all(
     print(f"  | SWF SHA-256: {info.swf_sha256[:16]}... ({info.swf_size:,} bytes)", flush=True)
 
     steam_c_override: Path | None = None
+    gen_c = out / "generated" / "dopamine_steam.c"
+
+    def _clear_gen_steam_c() -> None:
+        if gen_c.exists() or gen_c.is_symlink():
+            try:
+                gen_c.chmod(0o644)
+            except OSError:
+                pass
+            gen_c.unlink(missing_ok=True)
+
     if platforms.current().name in ("macos", "linux", "windows") and info.has_steam_air:
         from pipeline import steam_attest
         steam_c = ROOT / "native" / "common" / "dopamine_steam.c"
@@ -763,16 +773,21 @@ def build_all(
             )
         if rep["changed"]:
             if writable_source:
+                _clear_gen_steam_c()
                 print("  | SteamAir manifest changed: rewrote native/common/dopamine_steam.c", flush=True)
             else:
-                gen_c = out / "generated" / "dopamine_steam.c"
                 gen_c.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(steam_c, gen_c)
+                _clear_gen_steam_c()
+                shutil.copyfile(steam_c, gen_c)
                 steam_attest.rewrite_c_manifest(rep["manifest"], c_path=gen_c, kind=rep["kind"])
                 steam_c_override = gen_c
                 print(f"  | SteamAir manifest changed: wrote writable copy at {gen_c}", flush=True)
+        else:
+            _clear_gen_steam_c()
         sym_note = "symbols OK" if rep.get("lib") else "Steam client lib not installed locally (skipped symbol check)"
         print(f"  | SteamAir attestation ({rep['kind']}): {len(rep['manifest'])} files, {sym_note}", flush=True)
+    else:
+        _clear_gen_steam_c()
 
     step(2, "Building patched native HashLink runtime and DopamineBH C helpers")
     toolchain.ensure_haxelib_shim()

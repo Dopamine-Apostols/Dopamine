@@ -322,7 +322,7 @@ class TestFlatpakPackaging(unittest.TestCase):
             "--share=ipc",
             "--socket=fallback-x11",
             "--socket=wayland",
-            "--device=dri",
+            "--device=all",
             "--socket=pulseaudio",
             "--share=network",
             "--filesystem=~/.steam:ro",
@@ -454,6 +454,56 @@ class TestFlatpakPackaging(unittest.TestCase):
             rebuild_launcher=False,
             install_deps_from=None,
         )
+
+    def test_build_flatpak_bundle_invokes_tools_with_external_state_dir(self) -> None:
+        import contextlib
+        import io
+        from unittest import mock
+        from pipeline import installer_flatpak
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            studio_bin = root / "launcher" / "target" / "release" / installer_flatpak.STUDIO_BINARY_NAME
+            out_bundle = root / "dist" / installer_flatpak.FLATPAK_BUNDLE_NAME
+            calls: list[tuple[list[str], Path | None]] = []
+
+            def fake_which(name: str) -> str | None:
+                return f"/usr/bin/{name}" if name in ("flatpak", "flatpak-builder", "cargo") else None
+
+            def fake_run(cmd: list[str], cwd: Path | None = None, **kwargs):
+                calls.append((cmd, cwd))
+                if cmd[0] == "/usr/bin/cargo":
+                    studio_bin.parent.mkdir(parents=True, exist_ok=True)
+                    studio_bin.write_bytes(b"\x7fELF")
+                elif cmd[0] == "/usr/bin/flatpak" and cmd[1] == "build-bundle":
+                    Path(cmd[4]).parent.mkdir(parents=True, exist_ok=True)
+                    Path(cmd[4]).write_bytes(b"FLATPAK_BUNDLE")
+                return mock.Mock(returncode=0, stdout="")
+
+            stage_dir = root / "build" / "flatpak" / "stage"
+            fake_staged = {
+                "stage_dir": stage_dir,
+                "manifest": stage_dir / f"{installer_flatpak.FLATPAK_APP_ID}.yml",
+                "file_count": 3,
+                "raw_bytes": 1024,
+                "metadata": {},
+            }
+
+            with mock.patch("platform.system", return_value="Linux"), \
+                    mock.patch("shutil.which", side_effect=fake_which), \
+                    mock.patch("subprocess.run", side_effect=fake_run), \
+                    mock.patch.object(installer_flatpak, "stage_flatpak_context", return_value=fake_staged), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                result = installer_flatpak.build_flatpak_bundle(root)
+
+            self.assertEqual(result, out_bundle.resolve())
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(calls[0][0], ["/usr/bin/cargo", "build", "--release", "-p", installer_flatpak.STUDIO_BINARY_NAME])
+            fb_cmd = calls[1][0]
+            self.assertEqual(fb_cmd[0], "/usr/bin/flatpak-builder")
+            expected_state = f"--state-dir={(root / 'build' / 'flatpak' / '.flatpak-builder').resolve()}"
+            self.assertIn(expected_state, fb_cmd)
+            self.assertEqual(calls[2][0][0:2], ["/usr/bin/flatpak", "build-bundle"])
 
 
 if __name__ == "__main__":

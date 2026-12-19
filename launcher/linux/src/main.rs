@@ -249,7 +249,7 @@ impl PlatformLauncher for LinuxLauncher {
             ui.add_space(8.0);
             ui.label(
                 egui::RichText::new(
-                    "Flatpak note: Wwise audio helper builds require winegcc/mingw-w64 (otherwise game audio defaults to muted). Steam online/P2P modes are also isolated by Flatpak PID namespaces; use Offline mode inside Flatpak or run the built client binary directly on the host / via Steam.",
+                    "Flatpak note: Wwise audio helper builds require winegcc/mingw-w64 (otherwise game audio defaults to muted). Steam online/P2P modes are also isolated by Flatpak PID namespaces; use Offline mode inside Flatpak or the native Linux installer for Steam online/P2P play.",
                 )
                 .size(11.5)
                 .color(TEXT_MUTED),
