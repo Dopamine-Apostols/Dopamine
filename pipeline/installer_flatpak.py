@@ -239,6 +239,25 @@ def stage_flatpak_context(
     }
 
 
+def _resolve_flatpak_builder_cmd(flatpak: str) -> list[str] | None:
+    """Return the argv prefix for `flatpak-builder`, falling back to `org.flatpak.Builder`."""
+    flatpak_builder = shutil.which("flatpak-builder")
+    if flatpak_builder:
+        return [flatpak_builder]
+    for scope in ("--user", "--system"):
+        try:
+            res = subprocess.run(
+                [flatpak, "info", scope, "org.flatpak.Builder"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            continue
+        if res.returncode == 0:
+            return [flatpak, "run", scope, "org.flatpak.Builder"]
+    return None
+
+
 def build_flatpak_bundle(
     root: Path,
     *,
@@ -257,10 +276,10 @@ def build_flatpak_bundle(
         raise RuntimeError("Linux Flatpak packaging (`dopamine.py installer --format flatpak`) must run on Linux.")
 
     flatpak = shutil.which("flatpak")
-    flatpak_builder = shutil.which("flatpak-builder")
-    if not flatpak or not flatpak_builder:
+    flatpak_builder_cmd = _resolve_flatpak_builder_cmd(flatpak) if flatpak else None
+    if not flatpak or not flatpak_builder_cmd:
         raise RuntimeError(
-            "`flatpak` and `flatpak-builder` must be installed on PATH to build a .flatpak bundle."
+            "`flatpak` and `flatpak-builder` (or the `org.flatpak.Builder` Flatpak) must be installed to build a .flatpak bundle."
         )
 
     root = root.resolve()
@@ -313,7 +332,7 @@ def build_flatpak_bundle(
     if repo_dir.exists():
         shutil.rmtree(repo_dir)
     fb_cmd = [
-        flatpak_builder,
+        *flatpak_builder_cmd,
         "--user",
         "--disable-rofiles-fuse",
         "--force-clean",

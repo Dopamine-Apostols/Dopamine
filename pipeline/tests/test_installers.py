@@ -505,6 +505,20 @@ class TestFlatpakPackaging(unittest.TestCase):
             self.assertIn(expected_state, fb_cmd)
             self.assertEqual(calls[2][0][0:2], ["/usr/bin/flatpak", "build-bundle"])
 
+    def test_resolve_flatpak_builder_falls_back_to_org_flatpak_builder(self) -> None:
+        from unittest import mock
+        from pipeline import installer_flatpak
+
+        with mock.patch("shutil.which", return_value=None), \
+                mock.patch("subprocess.run", side_effect=[mock.Mock(returncode=0)]) as m_run:
+            cmd = installer_flatpak._resolve_flatpak_builder_cmd("/usr/bin/flatpak")
+        self.assertEqual(cmd, ["/usr/bin/flatpak", "run", "--user", "org.flatpak.Builder"])
+        m_run.assert_called_once_with(
+            ["/usr/bin/flatpak", "info", "--user", "org.flatpak.Builder"],
+            stdout=mock.ANY,
+            stderr=mock.ANY,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
