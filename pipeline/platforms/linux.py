@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from pipeline import paths
+
 from .base import LaunchBlocked, PlatformBackend, RunCmdFn
 
 WINE_HELPER_WRAPPER = """#!/bin/sh
@@ -94,6 +96,12 @@ _SYSTEM_LIB_DIRS = (
     Path("/lib"),
 )
 
+
+def _system_lib_dirs() -> tuple[Path, ...]:
+    if paths.is_flatpak():
+        return (Path("/app/lib"), *_SYSTEM_LIB_DIRS)
+    return _SYSTEM_LIB_DIRS
+
 _BREW_LINK_PKGS = ("libpng", "jpeg-turbo", "libuv", "zlib", "zlib-ng-compat", "sdl2-compat", "sdl2")
 
 
@@ -122,17 +130,20 @@ def _linuxbrew_opt(pkg: str) -> Path | None:
 
 def _linuxbrew_pkgconfig_env() -> dict[str, str]:
     env = dict(os.environ)
-    brew = _linuxbrew_root()
-    if brew is None:
-        return env
     extra: list[str] = []
-    for d in (brew / "lib" / "pkgconfig", brew / "share" / "pkgconfig"):
-        if d.is_dir():
-            extra.append(str(d))
-    for pkg in _BREW_LINK_PKGS:
-        p = brew / "opt" / pkg / "lib" / "pkgconfig"
-        if p.is_dir():
-            extra.append(str(p))
+    if paths.is_flatpak():
+        for flatpak_pc in (Path("/app/lib/pkgconfig"), Path("/app/share/pkgconfig")):
+            if flatpak_pc.is_dir():
+                extra.append(str(flatpak_pc))
+    brew = _linuxbrew_root()
+    if brew is not None:
+        for d in (brew / "lib" / "pkgconfig", brew / "share" / "pkgconfig"):
+            if d.is_dir():
+                extra.append(str(d))
+        for pkg in _BREW_LINK_PKGS:
+            p = brew / "opt" / pkg / "lib" / "pkgconfig"
+            if p.is_dir():
+                extra.append(str(p))
     if extra:
         cur = env.get("PKG_CONFIG_PATH", "")
         parts = ([cur] if cur else []) + [d for d in extra if d not in cur.split(os.pathsep)]
@@ -141,14 +152,14 @@ def _linuxbrew_pkgconfig_env() -> dict[str, str]:
 
 
 def _system_linkable_lib(name: str) -> bool:
-    for d in _SYSTEM_LIB_DIRS:
+    for d in _system_lib_dirs():
         if (d / f"lib{name}.so").exists() or (d / f"lib{name}.a").exists():
             return True
     return False
 
 
 def _find_system_versioned_so(soname: str) -> Path | None:
-    for d in _SYSTEM_LIB_DIRS:
+    for d in _system_lib_dirs():
         cand = d / soname
         if cand.exists():
             return cand
@@ -181,6 +192,7 @@ def _gl_fallback_dir() -> Path:
 # ("pipes.cpp (903) : Fatal assert", exit code 1).
 
 FLATPAK_STEAM_APP_ID = "com.valvesoftware.Steam"
+FLATPAK_INFO_PATH = Path("/.flatpak-info")
 
 FlatpakSteamAction = Literal["proceed", "warn", "offline", "abort"]
 
@@ -198,6 +210,39 @@ class SteamClientProbe:
     flatpak_pid_isolated: bool
     """That sandbox has a different PID namespace than ours, which is what triggers the crash.
     False when we run inside Steam's namespace, e.g. launched from Steam itself."""
+    self_flatpak_app_id: str | None = None
+    """Flatpak app ID when DopamineBH itself runs inside a Flatpak sandbox."""
+    self_pid_isolated: bool = False
+    """True when DopamineBH itself runs inside its own Flatpak sandbox (distinct from
+    com.valvesoftware.Steam), so its PID namespace is isolated from both native and Flatpak Steam."""
+
+
+def _current_flatpak_app_id(
+    env: Mapping[str, str],
+    *,
+    flatpak_info: Path | None = None,
+) -> str | None:
+    """Return this process's Flatpak app ID when running inside a Flatpak sandbox, else None."""
+    env_id = (env.get("FLATPAK_ID") or "").strip()
+    if env_id:
+        return env_id
+    info_path = FLATPAK_INFO_PATH if flatpak_info is None else flatpak_info
+    if not info_path.is_file():
+        return None
+    try:
+        in_app_section = False
+        for raw in info_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw.strip()
+            if line.startswith("[") and line.endswith("]"):
+                in_app_section = line == "[Application]"
+                continue
+            if in_app_section and line.startswith("name="):
+                app_id = line.split("=", 1)[1].strip()
+                if app_id:
+                    return app_id
+    except OSError:
+        pass
+    return "flatpak"
 
 
 def _steam_client_candidates(home: Path) -> list[Path]:
@@ -262,14 +307,21 @@ def probe_steam_client(env: Mapping[str, str]) -> SteamClientProbe:
     if lib is not None and home is not None:
         flatpak_root = (home / ".var/app" / FLATPAK_STEAM_APP_ID).resolve()
         lib_is_flatpak = lib.resolve().is_relative_to(flatpak_root)
+    self_app_id = _current_flatpak_app_id(env)
+    in_steam_sandbox = self_app_id == FLATPAK_STEAM_APP_ID
+    self_pid_isolated = bool(self_app_id) and not in_steam_sandbox
     runtime_dir = Path(env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
     namespaces = _flatpak_steam_pid_namespaces(runtime_dir)
     own_ns = _pid_namespace_of("self")
+    flatpak_steam_running = bool(namespaces) or in_steam_sandbox
+    flatpak_pid_isolated = (not in_steam_sandbox) and any(ns != own_ns for ns in namespaces)
     return SteamClientProbe(
         lib=lib,
         lib_is_flatpak=lib_is_flatpak,
-        flatpak_steam_running=bool(namespaces),
-        flatpak_pid_isolated=any(ns != own_ns for ns in namespaces),
+        flatpak_steam_running=flatpak_steam_running,
+        flatpak_pid_isolated=flatpak_pid_isolated,
+        self_flatpak_app_id=self_app_id,
+        self_pid_isolated=self_pid_isolated,
     )
 
 
@@ -285,7 +337,10 @@ def flatpak_steam_policy(probe: SteamClientProbe, mode: str) -> FlatpakSteamActi
       "offline"  print the explanation, then launch in offline mode instead
       "abort"    print the explanation and refuse to launch (exit code 2)
 
-    The known crash needs `probe.flatpak_pid_isolated`, whichever steamclient.so is loaded.
+    The known crash happens whenever the game and Steam run in different PID namespaces:
+    either `probe.flatpak_pid_isolated` (host DopamineBH talking to Flatpak Steam) or
+    `probe.self_pid_isolated` with an accessible `steamclient.so` (Flatpak-packaged
+    DopamineBH talking to native host Steam or Flatpak Steam).
     """
     if probe.flatpak_pid_isolated:
         # Certain crash, even with a native steamclient.so: Steam's IPC goes through shared memory
@@ -294,6 +349,13 @@ def flatpak_steam_policy(probe: SteamClientProbe, mode: str) -> FlatpakSteamActi
         # Official play still works offline (and the game shows it is offline); p2p only exists to
         # reach friends through Steam, so a silent offline launch would mislead.
         return "abort" if mode == "p2p" else "offline"
+    if probe.self_pid_isolated:
+        if probe.lib is not None:
+            # DopamineBH itself is inside a separate Flatpak PID namespace from both host Steam
+            # and com.valvesoftware.Steam: loading steamclient.so triggers the ~7 s fatal assert.
+            return "abort" if mode == "p2p" else "offline"
+        # No steamclient.so is accessible in the sandbox: no crash, but explain why Steam is unreachable.
+        return "warn"
     if probe.lib_is_flatpak and not probe.flatpak_steam_running:
         # No crash: the connection just fails. Say why, since starting Flatpak Steam won't fix it.
         return "warn"
@@ -302,7 +364,23 @@ def flatpak_steam_policy(probe: SteamClientProbe, mode: str) -> FlatpakSteamActi
 
 def _flatpak_steam_message(probe: SteamClientProbe) -> str:
     lib = probe.lib or "steamclient.so"
-    if probe.flatpak_steam_running:
+    if probe.self_pid_isolated:
+        app_id = probe.self_flatpak_app_id or "Flatpak"
+        if probe.lib is not None:
+            lines = [
+                f"DopamineBH is running inside its own Flatpak sandbox ({app_id}) with an isolated PID namespace.",
+                f"Neither native Steam nor Flatpak Steam ({FLATPAK_STEAM_APP_ID}) can see PIDs from this sandbox,",
+                f"so loading {lib} causes Steam to drop the IPC pipe and abort the game about 7 s after launch.",
+                "Fix: pick offline mode inside Flatpak, or use the native Linux installer (DopamineBH-Setup-linux-x86_64) for Steam online/P2P play.",
+            ]
+        else:
+            lines = [
+                f"DopamineBH is running inside its own Flatpak sandbox ({app_id}) with no accessible steamclient.so.",
+                "Because Flatpak runs in an isolated PID namespace, Steam online and P2P modes cannot attach",
+                "to a host or Flatpak Steam client from inside this sandbox.",
+                "Fix: pick offline mode inside Flatpak, or use the native Linux build for Steam online/P2P play.",
+            ]
+    elif probe.flatpak_steam_running:
         lines = [
             f"A Flatpak Steam client ({FLATPAK_STEAM_APP_ID}) is running in its own PID namespace.",
             "The game's steamclient.so can connect to it even when native Steam runs too.",
@@ -527,6 +605,7 @@ class LinuxPlatform(PlatformBackend):
         home = Path.home()
         return [
             home / ".steam" / "steam",
+            home / ".steam" / "root",
             home / ".local" / "share" / "Steam",
             home / ".var" / "app" / "com.valvesoftware.Steam" / ".local" / "share" / "Steam",
         ]
@@ -547,6 +626,8 @@ class LinuxPlatform(PlatformBackend):
             "-D_GNU_SOURCE",
             f"-I{staged / 'src'}", f"-I{staged / 'include'}",
         ]
+        if paths.is_flatpak() and Path("/app/include").is_dir():
+            flags.append("-I/app/include")
         brew = _linuxbrew_root()
         if brew is not None:
             inc = brew / "include"
@@ -575,7 +656,10 @@ class LinuxPlatform(PlatformBackend):
                 pass
         if not flags:
             brew = _linuxbrew_root()
-            candidates: list[Path] = [Path("/usr/include/SDL2")]
+            candidates: list[Path] = []
+            if paths.is_flatpak():
+                candidates.append(Path("/app/include/SDL2"))
+            candidates.append(Path("/usr/include/SDL2"))
             if brew is not None:
                 candidates.append(brew / "include" / "SDL2")
             for opt_name in ("sdl2-compat", "sdl2"):
@@ -611,6 +695,8 @@ class LinuxPlatform(PlatformBackend):
             f"-I{native_dir}",
             "-DDOPAMINE_HL_NATIVE",
         ]
+        if paths.is_flatpak() and Path("/app/include").is_dir():
+            flags.append("-I/app/include")
         brew = _linuxbrew_root()
         if brew is not None and (brew / "include").is_dir():
             flags += ["-idirafter", str(brew / "include")]
@@ -777,6 +863,10 @@ class LinuxPlatform(PlatformBackend):
         fre_so = out_dir / "libAdobeAIR.so"
         if fre_so.exists():
             flags += [str(fre_so), "-Wl,-rpath,$ORIGIN"]
+
+        # Inside Flatpak, bundled libraries (e.g. libuv) live under /app/lib.
+        if paths.is_flatpak() and Path("/app/lib").is_dir():
+            flags += ["-L/app/lib", "-Wl,-rpath,/app/lib"]
 
         # Prefer host libGL.so.1 / libSDL2-2.0.so.0 shims (no rpath -> resolves host GPU & SDL2 at runtime).
         shim_dir = self._ensure_host_so_shims(out_dir)

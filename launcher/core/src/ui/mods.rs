@@ -40,11 +40,11 @@ impl<P: PlatformLauncher> StudioApp<P> {
                 self.start_mod_import();
             }
             if secondary_button(ui, "Open Mod Folder", Vec2::new(146.0, 34.0), true).clicked() {
-                let mods_dir = self.root.join("build/mods");
+                let mods_dir = self.data_root.join("build/mods");
                 if let Err(e) = fs::create_dir_all(&mods_dir) {
                     self.status_banner = format!("Failed to create mods folder: {e}");
                 } else {
-                    self.mods = scan_mods(&self.root);
+                    self.mods = scan_mods(&self.data_root);
                     match self.platform.open_folder(&mods_dir) {
                         Ok(()) => {
                             self.status_banner =
@@ -55,7 +55,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
                 }
             }
             if secondary_button(ui, "Refresh List", Vec2::new(118.0, 34.0), true).clicked() {
-                self.mods = scan_mods(&self.root);
+                self.mods = scan_mods(&self.data_root);
             }
         });
 
@@ -81,14 +81,14 @@ impl<P: PlatformLauncher> StudioApp<P> {
                     let flipped = toggle(ui, &mut enabled).changed();
                     ui.label(theme::heavy(&m.name, 17.0).color(TEXT_PRIMARY));
                     if flipped {
-                        match set_mod_enabled(&self.root, &m, enabled) {
+                        match set_mod_enabled(&self.data_root, &m, enabled) {
                             Ok(()) => {
                                 self.status_banner = format!(
                                     "Mod '{}' {}",
                                     m.name,
                                     if enabled { "enabled" } else { "disabled" }
                                 );
-                                self.mods = scan_mods(&self.root);
+                                self.mods = scan_mods(&self.data_root);
                             }
                             Err(e) => self.status_banner = format!("Mod toggle error: {e}"),
                         }

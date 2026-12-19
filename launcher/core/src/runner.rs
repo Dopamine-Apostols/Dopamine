@@ -282,6 +282,7 @@ fn linux_augmented_path(py_exe: Option<&str>) -> Option<std::ffi::OsString> {
             extras.push(PathBuf::from(t).join("sbin"));
         }
     }
+    extras.push(PathBuf::from("/app/bin"));
     extras.push(PathBuf::from("/home/linuxbrew/.linuxbrew/bin"));
     extras.push(PathBuf::from("/home/linuxbrew/.linuxbrew/sbin"));
     extras.push(PathBuf::from("/usr/local/bin"));
@@ -415,6 +416,17 @@ impl TaskRunner {
         label: &str,
         args: Vec<String>,
     ) {
+        self.start_python_in(python_cmd, root.clone(), root, label, args);
+    }
+
+    pub fn start_python_in(
+        &mut self,
+        python_cmd: &str,
+        app_root: PathBuf,
+        data_root: PathBuf,
+        label: &str,
+        args: Vec<String>,
+    ) {
         if self.is_busy() {
             return;
         }
@@ -425,14 +437,19 @@ impl TaskRunner {
         let py = resolve_python(python_cmd);
 
         thread::spawn(move || {
+            let _ = std::fs::create_dir_all(&data_root);
             let mut cmd = Command::new(&py);
             cmd.arg("-u")
-                .arg(root.join("dopamine.py"))
+                .arg(app_root.join("dopamine.py"))
                 .args(&args)
-                .current_dir(&root)
+                .current_dir(&data_root)
                 .env("PYTHONUTF8", "1")
                 .env("PYTHONIOENCODING", "utf-8:replace")
                 .env("PYTHONDONTWRITEBYTECODE", "1");
+            if data_root != app_root {
+                cmd.env("DOPAMINE_ROOT", &app_root)
+                    .env("DOPAMINE_DATA_DIR", &data_root);
+            }
             apply_spawn_extras(&mut cmd, &py);
 
             let _ = tx.send(TaskEvent::Line(format!(
@@ -635,5 +652,67 @@ mod tests {
         assert!(!resolved.is_empty());
         assert_eq!(resolve_python("/custom/bin/python3"), "/custom/bin/python3");
         assert!(probe_python(Path::new("/nonexistent/WindowsApps/python.exe")).is_none());
+    }
+
+    #[test]
+    fn start_python_in_sets_split_root_env_and_cwd() {
+        let base =
+            std::env::temp_dir().join(format!("dopamine_runner_split_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let app_root = base.join("app");
+        let data_root = base.join("data");
+        std::fs::create_dir_all(&app_root).expect("create app_root");
+        std::fs::write(
+            app_root.join("dopamine.py"),
+            "import json, os\nprint(json.dumps({'cwd': os.getcwd(), 'root': os.environ.get('DOPAMINE_ROOT'), 'data': os.environ.get('DOPAMINE_DATA_DIR')}))\n",
+        )
+        .expect("write dopamine.py");
+
+        let py_cmd = if cfg!(windows) { "python" } else { "python3" };
+        let mut runner = TaskRunner::new();
+        runner.start_python_in(
+            py_cmd,
+            app_root.clone(),
+            data_root.clone(),
+            "EnvCheck",
+            vec![],
+        );
+
+        let mut lines = Vec::new();
+        let mut finished_ok = None;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while finished_ok.is_none() && std::time::Instant::now() < deadline {
+            for ev in runner.poll() {
+                match ev {
+                    TaskEvent::Line(l) => lines.push(l),
+                    TaskEvent::Finished { ok, .. } => finished_ok = Some(ok),
+                    TaskEvent::Progress { .. } => {}
+                }
+            }
+            if finished_ok.is_none() {
+                thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        assert_eq!(finished_ok, Some(true), "task lines: {lines:?}");
+        let json_line = lines
+            .iter()
+            .find(|l| l.starts_with('{'))
+            .expect("expected json line");
+        let v: serde_json::Value = serde_json::from_str(json_line).expect("parse json");
+        let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        assert_eq!(
+            canon(Path::new(v["cwd"].as_str().unwrap())),
+            canon(&data_root)
+        );
+        assert_eq!(
+            v["root"].as_str(),
+            Some(app_root.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            v["data"].as_str(),
+            Some(data_root.to_string_lossy().as_ref())
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

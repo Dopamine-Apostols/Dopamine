@@ -1,0 +1,64 @@
+id: io.github.dopamine_apostols.DopamineBH
+# Use org.freedesktop.Sdk as the runtime so gcc/g++, pkg-config, python3, SDL2,
+# OpenGL/Mesa, libpng, libjpeg-turbo/libturbojpeg, and zlib headers are available
+# inside the sandbox when `dopamine.py build` AOT-compiles Brawlhalla locally.
+runtime: org.freedesktop.Sdk
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+command: dopamine-studio
+
+# Intentionally do NOT strip /include or /lib/pkgconfig so in-sandbox AOT builds
+# can compile and link HashLink against bundled libuv headers and pkg-config files.
+cleanup:
+  - /share/doc
+  - /share/man
+  - '*.la'
+
+finish-args:
+  # Windowing & OpenGL / Vulkan GPU acceleration
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  # GPU acceleration (DRI) and gamepad/controller input devices (SDL2 evdev & hidraw).
+  # --device=all is kept for Flatpak 1.14 compatibility; narrow to --device=dri + --device=input once >= 1.15.6 is required.
+  - --device=all
+  # Audio output (PipeWire / PulseAudio)
+  - --socket=pulseaudio
+  # Network access for first-run .tools/ bootstrap, ranked stats, and update checks
+  - --share=network
+  # Read-only access to legal Steam Brawlhalla installations and removable Steam libraries
+  - --filesystem=~/.steam:ro
+  - --filesystem=~/.local/share/Steam:ro
+  - --filesystem=~/.var/app/com.valvesoftware.Steam:ro
+  - --filesystem=/run/media:ro
+  # Discord Rich Presence IPC (Flatpak Discord and native host Discord)
+  - --filesystem=xdg-run/app/com.discordapp.Discord:create
+  - --filesystem=xdg-run/discord-ipc-0
+  # Optional Feral GameMode DBus integration
+  - --talk-name=com.feralinteractive.GameMode
+
+modules:
+  # libuv is not part of org.freedesktop.Sdk; build shared library + headers into /app.
+  - name: libuv
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DCMAKE_INSTALL_LIBDIR=lib
+      - -DBUILD_TESTING=OFF
+      - -DLIBUV_BUILD_TESTS=OFF
+      - -DLIBUV_BUILD_BENCH=OFF
+      - -DLIBUV_BUILD_SHARED=ON
+    sources:
+      - type: archive
+        url: https://github.com/libuv/libuv/archive/refs/tags/v1.51.0.tar.gz
+        sha256: 27e55cf7083913bfb6826ca78cde9de7647cded648d35f24163f2d31bb9f51cd
+
+  # Open-source DopamineBH payload + prebuilt dopamine-studio-linux binary.
+  # install_payload.py enforces pipeline.installer_common.collect_payload_files hygiene checks.
+  - name: dopaminebh
+    buildsystem: simple
+    build-commands:
+      - python3 packaging/flatpak/install_payload.py --root . --studio-bin launcher/target/release/dopamine-studio-linux --prefix /app
+    sources:
+      - type: dir
+        path: ../..

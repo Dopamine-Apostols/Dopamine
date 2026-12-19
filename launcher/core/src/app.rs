@@ -1,15 +1,15 @@
 use crate::config::{
-    discover_game_dir, find_workspace_root, install_mod_archive, load_config, load_manifest,
-    load_telemetry, save_config, scan_mods, BuildManifest, DopamineConfig, ModEntry,
-    TelemetrySnapshot,
+    discover_game_dir, find_data_root, find_workspace_root, install_mod_archive, is_flatpak,
+    load_config, load_manifest, load_telemetry, save_config, scan_mods, BuildManifest,
+    DopamineConfig, ModEntry, TelemetrySnapshot,
 };
 use crate::platform::PlatformLauncher;
 use crate::runner::{stream_command, TaskEvent, TaskRunner};
 use crate::theme::{self, apply_theme};
 use crate::updater::{
-    check_for_updates, cleanup_stale_old_binary, detect_installed_version, https_download_file,
-    https_get_text, is_installer_asset_name, set_executable_0755, verify_downloaded_checksum,
-    UpdateCheckResult,
+    check_for_updates_in, cleanup_stale_old_binary, detect_installed_version_for,
+    https_download_file, https_get_text, is_installer_asset_name, set_executable_0755,
+    verify_downloaded_checksum, UpdateCheckResult,
 };
 use eframe::egui;
 use std::collections::VecDeque;
@@ -33,6 +33,8 @@ pub(crate) enum Tab {
 pub struct StudioApp<P: PlatformLauncher> {
     pub(crate) platform: P,
     pub(crate) root: PathBuf,
+    pub(crate) data_root: PathBuf,
+    pub(crate) in_flatpak: bool,
     pub(crate) launcher_exe: Option<PathBuf>,
     pub(crate) game_dir: String,
     pub(crate) tab: Tab,
@@ -64,12 +66,16 @@ pub struct StudioApp<P: PlatformLauncher> {
 impl<P: PlatformLauncher> StudioApp<P> {
     pub fn new(platform: P) -> Self {
         let root = find_workspace_root();
+        let in_flatpak = is_flatpak();
+        let data_root = find_data_root(&root);
         let launcher_exe = std::env::current_exe().ok();
-        if let Some(ref exe) = launcher_exe {
-            cleanup_stale_old_binary(exe);
+        if !in_flatpak {
+            if let Some(ref exe) = launcher_exe {
+                cleanup_stale_old_binary(exe);
+            }
         }
         let mut cfg = load_config(
-            &root,
+            &data_root,
             platform.default_renderer(),
             platform.default_audio_mode(),
         );
@@ -84,14 +90,17 @@ impl<P: PlatformLauncher> StudioApp<P> {
         let game_dir = discover_game_dir(platform.steam_game_candidates())
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_default();
-        let manifest = load_manifest(&root);
-        let telemetry = load_telemetry(&root);
-        let mods = scan_mods(&root);
-        let (installed_version, install_mode) = detect_installed_version(&root);
+        let manifest = load_manifest(&data_root);
+        let telemetry = load_telemetry(&data_root);
+        let mods = scan_mods(&data_root);
+        let (installed_version, install_mode) =
+            detect_installed_version_for(&root, &data_root, in_flatpak);
 
         Self {
             platform,
             root,
+            data_root,
+            in_flatpak,
             launcher_exe,
             game_dir,
             tab: Tab::Dashboard,
@@ -129,8 +138,8 @@ impl<P: PlatformLauncher> StudioApp<P> {
     }
 
     pub(crate) fn refresh_disk_state(&mut self) {
-        self.manifest = load_manifest(&self.root);
-        if let Some(snap) = load_telemetry(&self.root) {
+        self.manifest = load_manifest(&self.data_root);
+        if let Some(snap) = load_telemetry(&self.data_root) {
             if snap.fps > 0.0 {
                 if self.fps_history.len() >= 120 {
                     self.fps_history.pop_front();
@@ -145,8 +154,9 @@ impl<P: PlatformLauncher> StudioApp<P> {
             }
             self.telemetry = Some(snap);
         }
-        self.mods = scan_mods(&self.root);
-        let (ver, mode) = detect_installed_version(&self.root);
+        self.mods = scan_mods(&self.data_root);
+        let (ver, mode) =
+            detect_installed_version_for(&self.root, &self.data_root, self.in_flatpak);
         self.installed_version = ver;
         self.install_mode = mode;
     }
@@ -172,7 +182,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
 
     pub(crate) fn persist_config(&mut self) {
         self.sync_extra_args();
-        match save_config(&self.root, &self.cfg) {
+        match save_config(&self.data_root, &self.cfg) {
             Ok(()) => {
                 self.saved_cfg = self.cfg.clone();
                 self.status_banner = "Configuration saved".to_string();
@@ -194,16 +204,17 @@ impl<P: PlatformLauncher> StudioApp<P> {
         }
         self.progress = None;
         self.status_banner = format!("Running {label}...");
-        self.runner.start_python(
+        self.runner.start_python_in(
             self.platform.python_command(),
             self.root.clone(),
+            self.data_root.clone(),
             label,
             args,
         );
     }
 
     pub(crate) fn client_built(&self) -> bool {
-        self.root
+        self.data_root
             .join("build/client")
             .join(self.platform.client_binary_name())
             .is_file()
@@ -214,14 +225,14 @@ impl<P: PlatformLauncher> StudioApp<P> {
             return;
         }
         let picker = self.platform.mod_archive_picker();
-        let root = self.root.clone();
+        let data_root = self.data_root.clone();
         let py_cmd = self.platform.python_command().to_string();
         let (tx, rx) = mpsc::channel();
         self.mod_import_rx = Some(rx);
         self.status_banner = "Select a mod archive (.zip, .rar, .bmod, or .swf)...".to_string();
         thread::spawn(move || {
             let res = match picker() {
-                Ok(Some(path)) => install_mod_archive(&root, &path, &py_cmd).map(Some),
+                Ok(Some(path)) => install_mod_archive(&data_root, &path, &py_cmd).map(Some),
                 Ok(None) => Ok(None),
                 Err(e) => Err(e),
             };
@@ -236,15 +247,26 @@ impl<P: PlatformLauncher> StudioApp<P> {
         self.update_check_error = None;
         self.status_banner = "Checking GitHub Releases for updates...".to_string();
         let root = self.root.clone();
+        let data_root = self.data_root.clone();
+        let in_flatpak = self.in_flatpak;
         let asset_name = self.platform.updater_asset_name();
         let (tx, rx) = mpsc::channel();
         self.update_check_rx = Some(rx);
         thread::spawn(move || {
-            let _ = tx.send(check_for_updates(&root, &asset_name));
+            let _ = tx.send(check_for_updates_in(
+                &root,
+                &data_root,
+                in_flatpak,
+                &asset_name,
+            ));
         });
     }
 
     pub(crate) fn start_updater_run(&mut self, check: UpdateCheckResult) {
+        if self.in_flatpak {
+            self.status_banner = "Self-update is disabled inside Flatpak. Install the latest .flatpak bundle from GitHub Releases or run `flatpak update`.".to_string();
+            return;
+        }
         if self.runner.is_busy() {
             return;
         }
@@ -537,7 +559,7 @@ impl<P: PlatformLauncher + 'static> eframe::App for StudioApp<P> {
                 self.mod_import_rx = None;
                 match res {
                     Ok(Some(mod_name)) => {
-                        self.mods = scan_mods(&self.root);
+                        self.mods = scan_mods(&self.data_root);
                         self.status_banner = format!("Added mod '{mod_name}' to build/mods/");
                     }
                     Ok(None) => {
@@ -601,7 +623,7 @@ pub fn run_launcher<P: PlatformLauncher + 'static>(platform: P) -> eframe::Resul
         Box::new(move |cc| {
             apply_theme(&cc.egui_ctx, accent);
             let app = StudioApp::new(platform);
-            theme::load_local_assets(&cc.egui_ctx, &app.root);
+            theme::load_local_assets_from(&cc.egui_ctx, &app.data_root, &app.root);
             Ok(Box::new(app))
         }),
     )
@@ -740,6 +762,58 @@ mod tests {
                 });
             });
             assert!(!out.shapes.is_empty(), "tab {tab:?} produced no shapes");
+        }
+    }
+
+    #[test]
+    fn flatpak_mode_disables_self_updater_and_renders_cleanly() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx, theme::CYAN);
+        let mut app = StudioApp::new(DummyPlatform);
+        app.in_flatpak = true;
+        app.root = PathBuf::from("/app/share/dopaminebh");
+        app.data_root = PathBuf::from("/tmp/dopamine-flatpak-data");
+        app.install_mode = "Flatpak sandbox".to_string();
+        app.update_check = Some(UpdateCheckResult {
+            repo: "Dopamine-Apostols/Dopamine".to_string(),
+            installed_version: "v0.9.8".to_string(),
+            latest_tag: "v1.0.0".to_string(),
+            release_name: "v1.0.0".to_string(),
+            published_at: "2026-12-18T00:00:00Z".to_string(),
+            notes: "Flatpak release.".to_string(),
+            html_url: "https://github.com/Dopamine-Apostols/Dopamine/releases/tag/v1.0.0"
+                .to_string(),
+            expected_asset_name: "DopamineBH-Updater-linux-x86_64".to_string(),
+            updater_asset: None,
+            checksums_asset: None,
+            skipped_installers: vec!["DopamineBH-linux-x86_64.flatpak".to_string()],
+            update_available: true,
+        });
+
+        app.start_updater_run(app.update_check.clone().unwrap());
+        assert!(!app.runner.is_busy());
+        assert!(app.status_banner.contains("Flatpak"));
+
+        for tab in [Tab::Updates, Tab::Diagnostics] {
+            app.tab = tab;
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::new(1100.0, 720.0),
+                )),
+                ..Default::default()
+            };
+            let out = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| match app.tab {
+                    Tab::Updates => app.ui_updates(ui, ctx),
+                    Tab::Diagnostics => app.ui_diagnostics(ui),
+                    _ => {}
+                });
+            });
+            assert!(
+                !out.shapes.is_empty(),
+                "flatpak tab {tab:?} produced no shapes"
+            );
         }
     }
 }

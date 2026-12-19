@@ -12,15 +12,26 @@ impl<P: PlatformLauncher> StudioApp<P> {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 page_header(ui, "Diagnostics & Toolchain", "");
-                ui.label(
-                    RichText::new(format!(
+                let info_line = if self.data_root != self.root {
+                    format!(
+                        "App: {}   |   Data: {}   |   OS Launcher: {}{}",
+                        self.root.display(),
+                        self.data_root.display(),
+                        self.platform.os_id(),
+                        if self.in_flatpak { " (Flatpak)" } else { "" }
+                    )
+                } else {
+                    format!(
                         "Workspace: {}   |   OS Launcher: {}",
                         self.root.display(),
                         self.platform.os_id()
-                    ))
-                    .monospace()
-                    .size(11.5)
-                    .color(TEXT_MUTED),
+                    )
+                };
+                ui.label(
+                    RichText::new(info_line)
+                        .monospace()
+                        .size(11.5)
+                        .color(TEXT_MUTED),
                 );
             });
         });

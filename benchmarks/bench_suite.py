@@ -976,7 +976,7 @@ def cmd_micro(args: argparse.Namespace) -> int:
 
 
 def run_dopamine_bench(args: argparse.Namespace) -> list[dict[str, Any]]:
-    client_dir = (args.out or (ROOT / "build" / "client")).resolve()
+    client_dir = (args.out or (paths.build_root(ROOT) / "client")).resolve()
     plat = platforms.current()
     bin_path = client_dir / plat.client_binary_name
     if not bin_path.is_file():
@@ -2036,8 +2036,8 @@ def _run_input_latency_windows(args: argparse.Namespace) -> int:
     cap_stop = threading.Event()
     cap_ready = threading.Event()
     cap_err: list[BaseException] = []
-    verify_shot_path = ROOT / "build" / "bench" / f"verify_{run_id}.png"
-    verify_t1_path = ROOT / "build" / "bench" / f"verify_{run_id}_t1.png"
+    verify_shot_path = paths.build_root(ROOT) / "bench" / f"verify_{run_id}.png"
+    verify_t1_path = paths.build_root(ROOT) / "bench" / f"verify_{run_id}_t1.png"
     t1_press_ref: list[float | None] = [None]
     t1_shot_buf: list[tuple[tuple[int, int], bytes]] = []
 
@@ -2479,7 +2479,7 @@ def _macos_wait_iohid_presses(trials: int) -> list[float]:
 
 def _ensure_sc_capture_bin() -> Path:
     src = ROOT / "native" / "macos" / "sc_capture.m"
-    out_bin = ROOT / "build" / "bench" / "sc_capture"
+    out_bin = paths.build_root(ROOT) / "bench" / "sc_capture"
     if not src.is_file():
         raise FileNotFoundError(f"Missing macOS capture helper source: {src}")
     if out_bin.is_file() and out_bin.stat().st_mtime >= src.stat().st_mtime:
@@ -2513,10 +2513,10 @@ def _run_input_latency_macos(args: argparse.Namespace) -> int:
     run_id = args.run_id or f"{args.client}_{scene}_r1"
 
     sc_bin = _ensure_sc_capture_bin()
-    tmp_dir = ROOT / "build" / "bench" / "capture"
+    tmp_dir = paths.build_root(ROOT) / "bench" / "capture"
     tmp_dir.mkdir(parents=True, exist_ok=True)
     diff_csv = tmp_dir / f"{run_id}_sc_diffs.csv"
-    verify_png = ROOT / "build" / "bench" / f"verify_{run_id}.png"
+    verify_png = paths.build_root(ROOT) / "bench" / f"verify_{run_id}.png"
     diff_csv.unlink(missing_ok=True)
 
     roi_arg = args.roi.strip() if args.roi else ""
@@ -2688,7 +2688,7 @@ def cmd_input_latency(args: argparse.Namespace) -> int:
     scene = "input_keyboard" if args.device_type == "keyboard" else "input_controller"
     run_id = args.run_id or f"{args.client}_{scene}_r1"
 
-    tmp_dir = ROOT / "build" / "bench" / "capture"
+    tmp_dir = paths.build_root(ROOT) / "bench" / "capture"
     tmp_dir.mkdir(parents=True, exist_ok=True)
     mkv_path = tmp_dir / f"{run_id}.mkv"
     ts_path = tmp_dir / f"{run_id}.mkv.ts"
@@ -3007,7 +3007,7 @@ class _UdpImpairmentProxy:
 
 
 def cmd_net_loopback(args: argparse.Namespace) -> int:
-    client_dir = (args.out or (ROOT / "build" / "client")).resolve()
+    client_dir = (args.out or (paths.build_root(ROOT) / "client")).resolve()
     plat = platforms.current()
     bin_path = client_dir / plat.client_binary_name
     if not bin_path.is_file():
@@ -3237,7 +3237,7 @@ def main(argv: list[str] | None = None) -> int:
     p_d.add_argument("--presentmon", action="store_true")
     p_d.add_argument("--game", type=Path, default=None)
     p_d.add_argument("--out", type=Path, default=None)
-    p_d.add_argument("--out-dir", type=Path, default=ROOT / "build" / "bench")
+    p_d.add_argument("--out-dir", type=Path, default=paths.build_root(ROOT) / "bench")
     p_d.add_argument("--label", default=None)
 
     p_o = sub.add_parser("official", help="Benchmark Official Brawlhalla via Proton/MangoHud or Windows PresentMon")
@@ -3251,7 +3251,7 @@ def main(argv: list[str] | None = None) -> int:
     p_o.add_argument("--warmup", type=float, default=5.0)
     p_o.add_argument("--autostart-s", type=int, default=15)
     p_o.add_argument("--game", type=Path, default=None)
-    p_o.add_argument("--out-dir", type=Path, default=ROOT / "build" / "bench")
+    p_o.add_argument("--out-dir", type=Path, default=paths.build_root(ROOT) / "bench")
     p_o.add_argument("--label", default=None)
 
     p_i = sub.add_parser("input-latency", help="Measure end-to-end keyboard/controller latency")
@@ -3272,7 +3272,7 @@ def main(argv: list[str] | None = None) -> int:
     p_i.add_argument("--roi", default=None)
     p_i.add_argument("--boot-log", type=Path, default=None)
     p_i.add_argument("--keep-video", action="store_true")
-    p_i.add_argument("--out-dir", type=Path, default=ROOT / "build" / "bench")
+    p_i.add_argument("--out-dir", type=Path, default=paths.build_root(ROOT) / "bench")
     p_i.add_argument("--run-id", default=None)
 
     p_n = sub.add_parser("net-loopback", help="Benchmark DopamineBH P2P rollback under tc netem / proxy impairment")
@@ -3284,7 +3284,7 @@ def main(argv: list[str] | None = None) -> int:
     p_n.add_argument("--no-pcap", action="store_true")
     p_n.add_argument("--game", type=Path, default=None)
     p_n.add_argument("--out", type=Path, default=None)
-    p_n.add_argument("--out-dir", type=Path, default=ROOT / "build" / "bench")
+    p_n.add_argument("--out-dir", type=Path, default=paths.build_root(ROOT) / "bench")
 
     p_s = sub.add_parser("summarize", help="Render Markdown comparison tables from run JSON files")
     p_s.add_argument("--dir", type=Path, required=True)

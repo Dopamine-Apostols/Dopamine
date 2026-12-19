@@ -76,7 +76,9 @@ class TestPlatformIsolation(unittest.TestCase):
             "DopamineBH-Updater-windows-x64.exe",
             "DopamineBH-Updater-linux-x86_64",
             "DopamineBH-Updater-macos-arm64",
-            "sha256sum DopamineBH-Setup-* DopamineBH-Updater-* > SHA256SUMS.txt",
+            "DopamineBH-linux-x86_64.flatpak",
+            "build-flatpak:",
+            "sha256sum DopamineBH-Setup-* DopamineBH-Updater-* DopamineBH-*.flatpak > SHA256SUMS.txt",
         ):
             self.assertIn(expected, rel_ci)
 
@@ -389,9 +391,13 @@ class TestStudioUiAssets(unittest.TestCase):
 class TestReleaseAutomation(unittest.TestCase):
     def test_single_version_source_and_bump(self) -> None:
         import dopamine  # type: ignore
-        from pipeline import installer_macos
+        from pipeline import installer_flatpak, installer_macos
 
         self.assertEqual(installer_macos.APP_VERSION, installer_macos.workspace_version(ROOT))
+        self.assertEqual(
+            installer_flatpak.validate_flatpak_metadata(ROOT)["metainfo_version"],
+            installer_macos.workspace_version(ROOT),
+        )
 
         with tempfile.TemporaryDirectory() as td:
             cargo = Path(td) / "Cargo.toml"
@@ -400,6 +406,19 @@ class TestReleaseAutomation(unittest.TestCase):
             self.assertIn('version = "0.5.0"', cargo.read_text(encoding="utf-8"))
             with self.assertRaises(ValueError):
                 dopamine._bump_workspace_version(cargo, "not-a-version")
+
+            metainfo = Path(td) / "app.metainfo.xml"
+            metainfo.write_text('<releases><release version="0.2.0" date="2026-01-01"/></releases>\n', encoding="utf-8")
+            dopamine._bump_metainfo_version(metainfo, "v0.5.0", date="2026-12-18")
+            bumped = metainfo.read_text(encoding="utf-8")
+            self.assertIn('<release version="0.5.0" date="2026-12-18" />', bumped)
+            self.assertIn('<release version="0.2.0" date="2026-01-01"/>', bumped)
+            self.assertLess(bumped.index('version="0.5.0"'), bumped.index('version="0.2.0"'))
+            # Re-running with the same version updates its date in place without duplicating.
+            dopamine._bump_metainfo_version(metainfo, "v0.5.0", date="2026-12-19")
+            bumped_again = metainfo.read_text(encoding="utf-8")
+            self.assertEqual(bumped_again.count('version="0.5.0"'), 1)
+            self.assertIn('version="0.5.0" date="2026-12-19"', bumped_again)
 
     def test_native_test_coverage_flag_and_ci_config(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -473,7 +492,7 @@ class TestReleaseAutomation(unittest.TestCase):
         self.assertNotIn("if: false", rel_yml)
         self.assertIn("verify-ci:", rel_yml)
         self.assertIn("needs: verify-ci", rel_yml)
-        self.assertIn("needs: [build-windows, build-linux, build-macos]", rel_yml)
+        self.assertIn("needs: [build-windows, build-linux, build-flatpak, build-macos]", rel_yml)
         self.assertIn("./.github/actions/setup-ci", rel_yml)
         self.assertIn("./.github/actions/build-smoke-installer", rel_yml)
 
