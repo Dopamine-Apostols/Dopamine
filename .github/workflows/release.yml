@@ -171,10 +171,11 @@ jobs:
           test -s dist/DopamineBH-linux-x86_64.flatpak
           flatpak install --user -y --reinstall dist/DopamineBH-linux-x86_64.flatpak
           flatpak info --user io.github.dopamine_apostols.DopamineBH
-          flatpak run --command=dopamine io.github.dopamine_apostols.DopamineBH doctor | python3 - <<'PY'
+          doctor_json="$(flatpak run --command=dopamine io.github.dopamine_apostols.DopamineBH doctor)"
+          python3 - "$doctor_json" <<'PY'
           import json, sys
 
-          rep = json.load(sys.stdin)
+          rep = json.loads(sys.argv[1])
           assert rep["flatpak"] is True, rep
           assert rep["app_root"] == "/app/share/dopaminebh", rep
           assert rep["data_root"] != rep["app_root"], rep
