@@ -10,6 +10,7 @@ use std::process::{Command, Stdio};
 pub struct LinuxLauncher {
     has_gamemode: bool,
     has_wine: bool,
+    in_flatpak: bool,
 }
 
 impl Default for LinuxLauncher {
@@ -23,6 +24,7 @@ impl LinuxLauncher {
         Self {
             has_gamemode: binary_in_path("gamemoderun"),
             has_wine: binary_in_path("wine") || binary_in_path("wine64") || has_proton_wine(),
+            in_flatpak: dopamine_launcher_core::config::is_flatpak(),
         }
     }
 }
@@ -75,7 +77,11 @@ impl PlatformLauncher for LinuxLauncher {
     }
 
     fn edition_badge(&self) -> String {
-        format!("LINUX {}", std::env::consts::ARCH.to_uppercase())
+        if self.in_flatpak {
+            format!("LINUX {} · FLATPAK", std::env::consts::ARCH.to_uppercase())
+        } else {
+            format!("LINUX {}", std::env::consts::ARCH.to_uppercase())
+        }
     }
 
     fn accent_color(&self) -> Color32 {
@@ -121,6 +127,7 @@ impl PlatformLauncher for LinuxLauncher {
         if let Ok(home) = std::env::var("HOME") {
             let h = PathBuf::from(home);
             roots.push(h.join(".steam/steam"));
+            roots.push(h.join(".steam/root"));
             roots.push(h.join(".local/share/Steam"));
             roots.push(h.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"));
         }
@@ -238,6 +245,16 @@ impl PlatformLauncher for LinuxLauncher {
                 },
             );
         });
+        if self.in_flatpak {
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new(
+                    "Flatpak note: Wwise audio helper builds require winegcc/mingw-w64 (otherwise game audio defaults to muted). Steam online/P2P modes are also isolated by Flatpak PID namespaces; use Offline mode inside Flatpak or the native Linux installer for Steam online/P2P play.",
+                )
+                .size(11.5)
+                .color(TEXT_MUTED),
+            );
+        }
     }
 
     fn sidebar_highlights(&self, cfg: &DopamineConfig) -> Vec<(String, String)> {

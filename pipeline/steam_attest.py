@@ -563,16 +563,16 @@ def check_symbols(lib: Path) -> tuple[list[str], list[str]]:
     return sorted(exported), missing
 
 
-def sync_install(info, write: bool = True) -> dict:
+def sync_install(info, write: bool = True, c_path: Path = C_MANIFEST) -> dict:
     """Build-time hook: make the C manifest match the installed SteamAir binary."""
     steam_bin, kind = find_steam_binary(info.resources_dir)
     if steam_bin is None:
         return {"ok": False, "error": "SteamAir binary not found"}
     manifest = extract_manifest(steam_bin)
-    current = parse_c_manifest(kind=kind)
+    current = parse_c_manifest(c_path=c_path, kind=kind)
     changed = current != manifest
     if changed and write:
-        rewrite_c_manifest(manifest, kind=kind)
+        rewrite_c_manifest(manifest, c_path=c_path, kind=kind)
     lib = find_lib(info.resources_dir, kind=kind)
     missing: list[str] = []
     if lib is not None:
@@ -591,7 +591,7 @@ def sync_install(info, write: bool = True) -> dict:
 
 def compile_tool(out: Path | None = None) -> Path:
     plat = platforms.current()
-    out = out or (ROOT / "build" / f"steam_ticket{plat.exe_suffix}")
+    out = out or (paths.build_root(ROOT) / f"steam_ticket{plat.exe_suffix}")
     out.parent.mkdir(parents=True, exist_ok=True)
     native = ROOT / "native"
     cc = plat.c_compiler()
@@ -612,6 +612,10 @@ def compile_tool(out: Path | None = None) -> Path:
 
 def run_tool(tool: Path, base_dir: Path, seconds: int = 40) -> dict:
     env = {**os.environ, "DOPAMINE_BH_OFFICIAL_DIR": str(base_dir)}
+    if paths.is_flatpak() and "DOPAMINE_STEAM_HELPER" not in env:
+        helper = paths.build_root(ROOT) / "client" / "dopamine-steam-helper"
+        if helper.is_file() and os.access(helper, os.X_OK):
+            env["DOPAMINE_STEAM_HELPER"] = str(helper)
     proc = subprocess.run([str(tool)], capture_output=True, text=True, env=env, timeout=seconds + 20)
     userdata = None
     ticket_len = None

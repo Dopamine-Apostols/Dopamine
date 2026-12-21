@@ -71,6 +71,7 @@ FORBIDDEN_EXTENSIONS = frozenset({
     ".lib",
     ".pdb",
     ".dmg",
+    ".flatpak",
     ".exe",
     ".app",
 })

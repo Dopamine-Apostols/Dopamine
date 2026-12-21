@@ -306,5 +306,222 @@ class TestLinuxInstaller(unittest.TestCase):
                 installer_common.collect_payload_files(root, studio, studio_name="studio-bin")
 
 
+class TestFlatpakPackaging(unittest.TestCase):
+    def test_flatpak_metadata_manifest_permissions_and_version_sync(self) -> None:
+        from pipeline import installer_flatpak
+
+        meta = installer_flatpak.validate_flatpak_metadata(ROOT)
+        self.assertEqual(meta["app_id"], "io.github.dopamine_apostols.DopamineBH")
+        self.assertEqual(meta["runtime"], "org.freedesktop.Sdk")
+        self.assertEqual(meta["runtime_version"], "25.08")
+        self.assertEqual(meta["desktop_name"], "DopamineBH Studio")
+        self.assertRegex(meta["metainfo_version"], r"^\d+\.\d+\.\d+$")
+
+        manifest = installer_flatpak.manifest_path(ROOT).read_text(encoding="utf-8")
+        for required_arg in (
+            "--share=ipc",
+            "--socket=fallback-x11",
+            "--socket=wayland",
+            "--device=all",
+            "--socket=pulseaudio",
+            "--share=network",
+            "--filesystem=~/.steam:ro",
+            "--filesystem=~/.local/share/Steam:ro",
+            "--filesystem=~/.var/app/com.valvesoftware.Steam:ro",
+            "--filesystem=/run/media:ro",
+            "--filesystem=xdg-run/app/com.discordapp.Discord:create",
+            "--filesystem=xdg-run/discord-ipc-0",
+        ):
+            self.assertIn(required_arg, manifest)
+        # Dev headers & pkg-config must not be stripped so in-sandbox AOT builds find libuv.
+        self.assertNotIn("- /include", manifest)
+        self.assertNotIn("- /lib/pkgconfig", manifest)
+
+    def test_stage_flatpak_context_and_install_payload_roundtrip(self) -> None:
+        import importlib.util
+        from pipeline import installer_flatpak
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            fake_studio = d / "dopamine-studio-linux"
+            fake_studio.write_bytes(b"\x7fELF_FAKE_STUDIO")
+
+            stage_dir = d / "stage"
+            staged = installer_flatpak.stage_flatpak_context(ROOT, fake_studio, stage_dir)
+            self.assertGreater(int(staged["file_count"]), 10)
+            staged_manifest = Path(staged["manifest"])
+            self.assertTrue(staged_manifest.is_file())
+            manifest_text = staged_manifest.read_text(encoding="utf-8")
+            self.assertIn("--studio-bin dopamine-studio-linux", manifest_text)
+            self.assertIn("path: .", manifest_text)
+            self.assertTrue((stage_dir / "dopamine-studio-linux").is_file())
+            self.assertTrue((stage_dir / "dopamine.py").is_file())
+            self.assertFalse((stage_dir / ".git").exists())
+            self.assertFalse((stage_dir / "build").exists())
+            self.assertFalse((stage_dir / ".tools").exists())
+
+            # Execute install_payload.py against the staged tree into a fake /app prefix.
+            spec = importlib.util.spec_from_file_location(
+                "install_payload",
+                ROOT / "packaging" / "flatpak" / "install_payload.py",
+            )
+            assert spec is not None and spec.loader is not None
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+
+            prefix = d / "app"
+            stats = mod.install_flatpak_tree(
+                stage_dir,
+                stage_dir / "dopamine-studio-linux",
+                prefix,
+            )
+            self.assertEqual(stats["file_count"], staged["file_count"])
+            self.assertTrue((prefix / "share" / "dopaminebh" / "dopamine-studio-linux").is_file())
+            self.assertTrue((prefix / "share" / "dopaminebh" / "dopamine.py").is_file())
+            self.assertTrue((prefix / "share" / "dopaminebh" / "pipeline" / "build_client.py").is_file())
+
+            studio_wrap = (prefix / "bin" / "dopamine-studio").read_bytes()
+            cli_wrap = (prefix / "bin" / "dopamine").read_bytes()
+            self.assertNotIn(b"\r\n", studio_wrap)
+            self.assertNotIn(b"\r\n", cli_wrap)
+            self.assertIn(b'DOPAMINE_ROOT="/app/share/dopaminebh"', studio_wrap)
+            self.assertIn(b"DOPAMINE_DATA_DIR", studio_wrap)
+            self.assertIn(b"dopamine.py", cli_wrap)
+
+            app_id = installer_flatpak.FLATPAK_APP_ID
+            self.assertTrue((prefix / "share" / "applications" / f"{app_id}.desktop").is_file())
+            self.assertTrue((prefix / "share" / "metainfo" / f"{app_id}.metainfo.xml").is_file())
+            self.assertTrue((prefix / "share" / "icons" / "hicolor" / "scalable" / "apps" / f"{app_id}.svg").is_file())
+
+            for p in (prefix / "share" / "dopaminebh").rglob("*"):
+                if p.is_file() and p.name != "dopamine-studio-linux":
+                    self.assertNotIn(p.suffix.lower(), installer_flatpak.FORBIDDEN_EXTENSIONS)
+
+    def test_flatpak_hygiene_rejects_proprietary_and_binary_files(self) -> None:
+        import shutil
+        from pipeline import installer_flatpak
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "dopamine.py").write_text("# cli\n", encoding="utf-8")
+            (root / "pipeline").mkdir()
+            (root / "pipeline" / "ok.py").write_text("# ok\n", encoding="utf-8")
+            shutil.copytree(
+                ROOT / "packaging" / "flatpak",
+                root / "packaging" / "flatpak",
+                ignore=shutil.ignore_patterns("__pycache__"),
+            )
+            studio = root / "dopamine-studio-linux"
+            studio.write_bytes(b"\x7fELF")
+
+            # Clean tree stages cleanly.
+            res = installer_flatpak.stage_flatpak_context(root, studio, root / "stage-ok")
+            self.assertEqual(res["file_count"], 3)
+
+            for bad_name in (
+                "BrawlhallaAir.swf",
+                "Game.swz",
+                "Init.bnk",
+                "sfx.wem",
+                "libAdobeAIR.so",
+                "SoundEngineExtension.dll",
+                "rogue.exe",
+                "nested.flatpak",
+            ):
+                bad_path = root / "engine" / bad_name
+                bad_path.parent.mkdir(parents=True, exist_ok=True)
+                bad_path.write_bytes(b"BAD")
+                with self.assertRaises(ValueError):
+                    installer_flatpak.stage_flatpak_context(root, studio, root / "stage-bad")
+                bad_path.unlink()
+
+    def test_installer_cli_flatpak_format_and_isolation(self) -> None:
+        from unittest import mock
+        import dopamine
+        from pipeline import installer_common, installer_flatpak
+
+        self.assertIs(installer_flatpak.FORBIDDEN_EXTENSIONS, installer_common.FORBIDDEN_EXTENSIONS)
+        manifest_text = installer_flatpak.manifest_path(ROOT).read_text(encoding="utf-8")
+        self.assertIn("--talk-name=org.freedesktop.Flatpak", manifest_text)
+        src = (ROOT / "pipeline" / "installer_flatpak.py").read_text(encoding="utf-8")
+        for forbidden in ("installer_windows", "installer_macos"):
+            self.assertNotIn(forbidden, src)
+
+        with mock.patch.object(installer_flatpak, "build_flatpak_bundle", return_value=Path("/tmp/out.flatpak")) as m:
+            rc = dopamine.main(["installer", "--format", "flatpak", "--no-rebuild-launcher", "--out", "/tmp/out.flatpak"])
+        self.assertEqual(rc, 0)
+        m.assert_called_once_with(
+            dopamine.ROOT,
+            out_bundle=Path("/tmp/out.flatpak"),
+            rebuild_launcher=False,
+            install_deps_from=None,
+        )
+
+    def test_build_flatpak_bundle_invokes_tools_with_external_state_dir(self) -> None:
+        import contextlib
+        import io
+        from unittest import mock
+        from pipeline import installer_flatpak
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            studio_bin = root / "launcher" / "target" / "release" / installer_flatpak.STUDIO_BINARY_NAME
+            out_bundle = root / "dist" / installer_flatpak.FLATPAK_BUNDLE_NAME
+            calls: list[tuple[list[str], Path | None]] = []
+
+            def fake_which(name: str) -> str | None:
+                return f"/usr/bin/{name}" if name in ("flatpak", "flatpak-builder", "cargo") else None
+
+            def fake_run(cmd: list[str], cwd: Path | None = None, **kwargs):
+                calls.append((cmd, cwd))
+                if cmd[0] == "/usr/bin/cargo":
+                    studio_bin.parent.mkdir(parents=True, exist_ok=True)
+                    studio_bin.write_bytes(b"\x7fELF")
+                elif cmd[0] == "/usr/bin/flatpak" and cmd[1] == "build-bundle":
+                    Path(cmd[4]).parent.mkdir(parents=True, exist_ok=True)
+                    Path(cmd[4]).write_bytes(b"FLATPAK_BUNDLE")
+                return mock.Mock(returncode=0, stdout="")
+
+            stage_dir = root / "build" / "flatpak" / "stage"
+            fake_staged = {
+                "stage_dir": stage_dir,
+                "manifest": stage_dir / f"{installer_flatpak.FLATPAK_APP_ID}.yml",
+                "file_count": 3,
+                "raw_bytes": 1024,
+                "metadata": {},
+            }
+
+            with mock.patch("platform.system", return_value="Linux"), \
+                    mock.patch("shutil.which", side_effect=fake_which), \
+                    mock.patch("subprocess.run", side_effect=fake_run), \
+                    mock.patch.object(installer_flatpak, "_has_rust_sdk_extension", return_value=False), \
+                    mock.patch.object(installer_flatpak, "stage_flatpak_context", return_value=fake_staged), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                result = installer_flatpak.build_flatpak_bundle(root)
+
+            self.assertEqual(result, out_bundle.resolve())
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(calls[0][0], ["/usr/bin/cargo", "build", "--release", "-p", installer_flatpak.STUDIO_BINARY_NAME])
+            fb_cmd = calls[1][0]
+            self.assertEqual(fb_cmd[0], "/usr/bin/flatpak-builder")
+            expected_state = f"--state-dir={(root / 'build' / 'flatpak' / '.flatpak-builder').resolve()}"
+            self.assertIn(expected_state, fb_cmd)
+            self.assertEqual(calls[2][0][0:2], ["/usr/bin/flatpak", "build-bundle"])
+
+    def test_resolve_flatpak_builder_falls_back_to_org_flatpak_builder(self) -> None:
+        from unittest import mock
+        from pipeline import installer_flatpak
+
+        with mock.patch("shutil.which", return_value=None), \
+                mock.patch("subprocess.run", side_effect=[mock.Mock(returncode=0)]) as m_run:
+            cmd = installer_flatpak._resolve_flatpak_builder_cmd("/usr/bin/flatpak")
+        self.assertEqual(cmd, ["/usr/bin/flatpak", "run", "--user", "org.flatpak.Builder"])
+        m_run.assert_called_once_with(
+            ["/usr/bin/flatpak", "info", "--user", "org.flatpak.Builder"],
+            stdout=mock.ANY,
+            stderr=mock.ANY,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

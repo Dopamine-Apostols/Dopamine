@@ -32,6 +32,11 @@
 #ifndef _WIN32
 #include <pthread.h>
 #endif
+#if defined(__linux__) && !defined(DOPAMINE_STEAM_HELPER_MAIN)
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include "dopamine_steam_ipc.h"
+#endif
 
 #define DS_PATH       4096
 #define DS_UD_LEN     234
@@ -1039,6 +1044,229 @@ typedef struct {
 
 static ds_linux_sc g_sc;
 
+#if !defined(DOPAMINE_STEAM_HELPER_MAIN)
+/*
+ * Flatpak host-side Steam helper client.
+ * Activated only when DOPAMINE_STEAM_HELPER points to dopamine-steam-helper:
+ * spawns it on the host via `flatpak-spawn --host` so steamclient.so runs in
+ * the host PID namespace alongside native Steam.
+ */
+static int             g_helper_fd = -1;
+static pid_t           g_helper_pid = -1;
+static pthread_mutex_t g_helper_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static const char *ds_helper_path(void) {
+    const char *p = getenv("DOPAMINE_STEAM_HELPER");
+    return (p && *p) ? p : NULL;
+}
+
+static int ds_helper_configured(void) {
+    return ds_helper_path() != NULL;
+}
+
+static int ds_using_helper(void) {
+    return g_helper_fd >= 0;
+}
+
+static void ds_helper_close_locked(void) {
+    if (g_helper_fd >= 0) {
+        close(g_helper_fd);
+        g_helper_fd = -1;
+    }
+    if (g_helper_pid > 0) {
+        int status = 0;
+        while (waitpid(g_helper_pid, &status, 0) < 0 && errno == EINTR) {}
+        g_helper_pid = -1;
+    }
+}
+
+static int ds_helper_send_all(int fd, const void *buf, size_t n) {
+    const uint8_t *p = (const uint8_t *)buf;
+    while (n > 0) {
+        ssize_t w = send(fd, p, n, MSG_NOSIGNAL);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return 0;
+        }
+        p += (size_t)w;
+        n -= (size_t)w;
+    }
+    return 1;
+}
+
+static int ds_helper_recv_all(int fd, void *buf, size_t n) {
+    uint8_t *p = (uint8_t *)buf;
+    while (n > 0) {
+        ssize_t r = recv(fd, p, n, 0);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            return 0;
+        }
+        if (r == 0) return 0;
+        p += (size_t)r;
+        n -= (size_t)r;
+    }
+    return 1;
+}
+
+static int ds_helper_spawn_locked(void) {
+    if (g_helper_fd >= 0) return 1;
+    const char *helper = ds_helper_path();
+    if (!helper) return 0;
+
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) {
+        fprintf(stderr, "steam: socketpair failed (%d)\n", errno);
+        return 0;
+    }
+
+    const char *direct = getenv("DOPAMINE_STEAM_HELPER_DIRECT");
+    int use_direct = (direct && strcmp(direct, "1") == 0);
+
+    static const char *const fwd_keys[] = {
+        "SteamAppId",
+        "SteamGameId",
+        "DOPAMINE_BH_OFFICIAL_DIR",
+        "BH_PORT_APP_DIR",
+        "DOPAMINE_BH_STEAM_SO",
+        "DOPAMINE_BH_STEAM_DYLIB",
+        "DOPAMINE_STEAM_APPID",
+        "DOPAMINE_STEAM_MAC",
+        "DOPAMINE_STEAM_CANONICAL_SHA",
+        "DOPAMINE_STEAM_P2P",
+        "BH_PORT_OFFLINE",
+        "DOPAMINE_OFFLINE",
+    };
+    enum { FWD_COUNT = (int)(sizeof(fwd_keys) / sizeof(fwd_keys[0])) };
+    char env_args[FWD_COUNT][DS_PATH + 64];
+    char *argv[FWD_COUNT + 8];
+    int argc = 0;
+
+    if (!use_direct) {
+        argv[argc++] = "flatpak-spawn";
+        argv[argc++] = "--host";
+        argv[argc++] = "--watch-bus";
+        const char *e_app = getenv("DOPAMINE_STEAM_APPID");
+        const char *def_app = (e_app && *e_app) ? e_app : DS_APPID_B;
+        for (int i = 0; i < FWD_COUNT; i++) {
+            const char *val = getenv(fwd_keys[i]);
+            if (!val && (strcmp(fwd_keys[i], "SteamAppId") == 0 ||
+                         strcmp(fwd_keys[i], "SteamGameId") == 0)) {
+                val = def_app;
+            }
+            if (val && *val) {
+                snprintf(env_args[i], sizeof env_args[i], "--env=%s=%s", fwd_keys[i], val);
+                argv[argc++] = env_args[i];
+            }
+        }
+        argv[argc++] = (char *)helper;
+        argv[argc] = NULL;
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(sv[0]);
+        close(sv[1]);
+        fprintf(stderr, "steam: fork failed (%d)\n", errno);
+        return 0;
+    }
+    if (pid == 0) {
+        if (dup2(sv[1], STDIN_FILENO) < 0 || dup2(sv[1], STDOUT_FILENO) < 0) _exit(127);
+        if (sv[0] > 2) close(sv[0]);
+        if (sv[1] > 2) close(sv[1]);
+        if (use_direct) {
+            unsetenv("DOPAMINE_STEAM_HELPER");
+            execl(helper, helper, (char *)NULL);
+        } else {
+            execvp("flatpak-spawn", argv);
+        }
+        _exit(127);
+    }
+
+    close(sv[1]);
+    g_helper_fd = sv[0];
+    g_helper_pid = pid;
+    fprintf(stderr, "steam: started host helper %s (%s, pid=%d)\n",
+            helper, use_direct ? "direct" : "flatpak-spawn --host", (int)pid);
+    return 1;
+}
+
+static int ds_helper_rpc(uint8_t op, uint8_t flags, int16_t arg,
+                         const void *req_data, uint32_t req_len,
+                         ds_ipc_rep *rep_out, uint8_t **rep_data_out) {
+    if (rep_data_out) *rep_data_out = NULL;
+    if (rep_out) memset(rep_out, 0, sizeof *rep_out);
+
+    pthread_mutex_lock(&g_helper_lock);
+    if (g_helper_fd < 0) {
+        pthread_mutex_unlock(&g_helper_lock);
+        return 0;
+    }
+
+    ds_ipc_req req;
+    req.op = op;
+    req.flags = flags;
+    req.arg = arg;
+    req.len = req_data ? req_len : 0u;
+
+    int ok = ds_helper_send_all(g_helper_fd, &req, sizeof req);
+    if (ok && req.len > 0) ok = ds_helper_send_all(g_helper_fd, req_data, req.len);
+
+    ds_ipc_rep rep;
+    memset(&rep, 0, sizeof rep);
+    if (ok) ok = ds_helper_recv_all(g_helper_fd, &rep, sizeof rep);
+    if (ok && rep.len > DS_IPC_MAX_PAYLOAD) ok = 0;
+
+    uint8_t *buf = NULL;
+    if (ok && rep.len > 0) {
+        buf = (uint8_t *)malloc((size_t)rep.len + 1u);
+        if (!buf) {
+            ok = 0;
+        } else {
+            ok = ds_helper_recv_all(g_helper_fd, buf, rep.len);
+            if (ok) buf[rep.len] = 0;
+        }
+    }
+
+    if (!ok) {
+        free(buf);
+        buf = NULL;
+        ds_helper_close_locked();
+        g_inited = 0;
+        if (g_state == 1) { g_state = -1; g_event = 2; }
+        if (g_p2p_state == 1) g_p2p_state = -1;
+        pthread_mutex_unlock(&g_helper_lock);
+        return 0;
+    }
+
+    if (op == DS_IPC_SHUTDOWN) {
+        ds_helper_close_locked();
+    }
+    pthread_mutex_unlock(&g_helper_lock);
+
+    if (rep_out) *rep_out = rep;
+    if (rep_data_out) {
+        *rep_data_out = buf;
+    } else {
+        free(buf);
+    }
+    return 1;
+}
+
+static int ds_helper_str(uint8_t op, const char *arg_str, const char *fallback, char *out, size_t cap) {
+    ds_ipc_rep rep;
+    uint8_t *buf = NULL;
+    uint32_t alen = arg_str ? (uint32_t)strlen(arg_str) : 0u;
+    if (!ds_helper_rpc(op, 0, 0, arg_str, alen, &rep, &buf)) {
+        return ds_copy(fallback, out, cap);
+    }
+    int ok = rep.rc;
+    ds_copy(buf ? (const char *)buf : fallback, out, cap);
+    free(buf);
+    return ok;
+}
+#endif
+
 static int ds_is_win_dir(const char *p) {
     char a[DS_PATH], b[DS_PATH];
     snprintf(a, sizeof a, "%s/Brawlhalla.exe", p);
@@ -1292,6 +1520,26 @@ static int ds_linux_init_session(int need_attestation) {
 }
 
 int dopamine_steam_init(void) {
+#if !defined(DOPAMINE_STEAM_HELPER_MAIN)
+    if (ds_helper_configured()) {
+        if (ds_offline_requested()) return 0;
+        pthread_mutex_lock(&g_helper_lock);
+        int spawned = ds_helper_spawn_locked();
+        pthread_mutex_unlock(&g_helper_lock);
+        if (!spawned) {
+            g_state = -1;
+            return 0;
+        }
+        ds_ipc_rep rep;
+        if (!ds_helper_rpc(DS_IPC_INIT, 0, 0, NULL, 0, &rep, NULL)) {
+            g_state = -1;
+            return 0;
+        }
+        g_inited = rep.rc ? 1 : 0;
+        g_state = rep.aux1;
+        return rep.rc;
+    }
+#endif
     return ds_linux_init_session(1);
 }
 
@@ -1377,6 +1625,14 @@ static int ds_p2p_bind_os(void) {
 }
 
 int dopamine_steam_request(void) {
+#if !defined(DOPAMINE_STEAM_HELPER_MAIN)
+    if (ds_using_helper()) {
+        ds_ipc_rep rep;
+        if (!ds_helper_rpc(DS_IPC_REQUEST, 0, 0, NULL, 0, &rep, NULL)) return 0;
+        g_state = rep.aux1;
+        return rep.rc;
+    }
+#endif
     if (!g_inited) return 0;
     if (g_state == 2) return 1;
     if (g_state == 1) return 1;
@@ -1393,6 +1649,14 @@ int dopamine_steam_request(void) {
 }
 
 int dopamine_steam_pump(void) {
+#if !defined(DOPAMINE_STEAM_HELPER_MAIN)
+    if (ds_using_helper()) {
+        ds_ipc_rep rep;
+        if (!ds_helper_rpc(DS_IPC_PUMP, 0, 0, NULL, 0, &rep, NULL)) return 0;
+        g_state = rep.aux1;
+        return rep.rc;
+    }
+#endif
     if (!g_inited) return 0;
     int call_ok = 0;
     ds_cb_msg cb;
@@ -1449,10 +1713,16 @@ int dopamine_steam_pump(void) {
 }
 
 int dopamine_steam_persona(char *out, size_t cap) {
+#if !defined(DOPAMINE_STEAM_HELPER_MAIN)
+    if (ds_using_helper()) return ds_helper_str(DS_IPC_PERSONA, NULL, "", out, cap);
+#endif
     return g_inited ? ds_copy(g_sc.persona(g_sc.ifriends), out, cap) : ds_copy("", out, cap);
 }
 
 int dopamine_steam_steam_id(char *out, size_t cap) {
+#if !defined(DOPAMINE_STEAM_HELPER_MAIN)
+    if (ds_using_helper()) return ds_helper_str(DS_IPC_STEAM_ID, NULL, "", out, cap);
+#endif
     if (!g_inited) return ds_copy("", out, cap);
     char s[32];
     snprintf(s, sizeof s, "%llu", (unsigned long long)g_sc.get_steam_id(g_sc.iuser));
@@ -1460,10 +1730,18 @@ int dopamine_steam_steam_id(char *out, size_t cap) {
 }
 
 int dopamine_steam_language(char *out, size_t cap) {
+#if !defined(DOPAMINE_STEAM_HELPER_MAIN)
+    if (ds_using_helper()) return ds_helper_str(DS_IPC_LANGUAGE, NULL, "english", out, cap);
+#endif
     return g_inited ? ds_copy(g_sc.language(g_sc.iapps), out, cap) : ds_copy("english", out, cap);
 }
 
 void dopamine_steam_shutdown(void) {
+#if !defined(DOPAMINE_STEAM_HELPER_MAIN)
+    if (ds_using_helper()) {
+        ds_helper_rpc(DS_IPC_SHUTDOWN, 0, 0, NULL, 0, NULL, NULL);
+    }
+#endif
     if (g_sc.pipe && g_sc.huser && g_sc.release_user) g_sc.release_user(g_sc.pipe, g_sc.huser);
     if (g_sc.pipe && g_sc.release_pipe) g_sc.release_pipe(g_sc.pipe);
     if (g_lib) dlclose(g_lib);
@@ -1787,25 +2065,60 @@ void dopamine_steam_shutdown(void) {
 
 /* ----------------------------------------------------------- Shared getters */
 
-int dopamine_steam_state(void) { return g_state; }
+int dopamine_steam_state(void) {
+#if defined(__linux__) && !defined(DOPAMINE_STEAM_HELPER_MAIN)
+    if (ds_using_helper()) {
+        ds_ipc_rep rep;
+        if (ds_helper_rpc(DS_IPC_STATE, 0, 0, NULL, 0, &rep, NULL)) g_state = rep.rc;
+    }
+#endif
+    return g_state;
+}
 
 int dopamine_steam_take_event(void) {
+#if defined(__linux__) && !defined(DOPAMINE_STEAM_HELPER_MAIN)
+    if (ds_using_helper()) {
+        ds_ipc_rep rep;
+        if (ds_helper_rpc(DS_IPC_TAKE_EVENT, 0, 0, NULL, 0, &rep, NULL)) return rep.rc;
+    }
+#endif
     int e = g_event;
     g_event = 0;
     return e;
 }
 
 int dopamine_steam_ticket(const uint8_t **bytes, int *len) {
+#if defined(__linux__) && !defined(DOPAMINE_STEAM_HELPER_MAIN)
+    if (ds_using_helper()) {
+        ds_ipc_rep rep;
+        uint8_t *buf = NULL;
+        if (ds_helper_rpc(DS_IPC_TICKET, 0, 0, NULL, 0, &rep, &buf) &&
+            rep.rc && buf && rep.len > 0 && rep.len <= DS_TICKET_MAX) {
+            memcpy(g_ticket, buf, rep.len);
+            g_ticket_len = (int)rep.len;
+        }
+        free(buf);
+    }
+#endif
     *bytes = g_ticket_len > 0 ? g_ticket : NULL;
     *len = g_ticket_len;
     return g_ticket_len > 0;
 }
 
 int dopamine_steam_persona_id(char *out, size_t cap) {
+#if defined(__linux__) && !defined(DOPAMINE_STEAM_HELPER_MAIN)
+    if (ds_using_helper()) return ds_helper_str(DS_IPC_PERSONA_ID, NULL, "", out, cap);
+#endif
     return g_inited ? ds_copy(g_persona_id, out, cap) : ds_copy("", out, cap);
 }
 
 int dopamine_steam_userdata(char *hex, size_t cap) {
+#if defined(__linux__) && !defined(DOPAMINE_STEAM_HELPER_MAIN)
+    if (ds_using_helper()) {
+        if (!hex || cap == 0) return 0;
+        return ds_helper_str(DS_IPC_USERDATA, NULL, "", hex, cap);
+    }
+#endif
     if (!hex || g_userdata_len <= 0 || cap < (size_t)g_userdata_len * 2 + 1) return 0;
     for (int i = 0; i < g_userdata_len; i++) snprintf(hex + 2 * i, 3, "%02x", g_userdata[i]);
     hex[g_userdata_len * 2] = 0;
@@ -1817,6 +2130,17 @@ int dopamine_steam_userdata(char *hex, size_t cap) {
 int dopamine_steam_p2p_open(void) {
     if (g_p2p_state != 0) return g_p2p_state;
     if (!ds_p2p_allowed()) return g_p2p_state = -4;
+#if defined(__linux__) && !defined(DOPAMINE_STEAM_HELPER_MAIN)
+    if (ds_helper_configured()) {
+        pthread_mutex_lock(&g_helper_lock);
+        int spawned = ds_helper_spawn_locked();
+        pthread_mutex_unlock(&g_helper_lock);
+        if (!spawned) return g_p2p_state = -1;
+        ds_ipc_rep rep;
+        if (!ds_helper_rpc(DS_IPC_P2P_OPEN, 0, 0, NULL, 0, &rep, NULL)) return g_p2p_state = -1;
+        return g_p2p_state = rep.rc;
+    }
+#endif
     ds_p2p_lock_init();
     g_p2p_state = ds_p2p_bind_os();
     return g_p2p_state;
@@ -1824,6 +2148,12 @@ int dopamine_steam_p2p_open(void) {
 
 void dopamine_steam_p2p_pump(void) {
     if (g_p2p_state != 1) return;
+#if defined(__linux__) && !defined(DOPAMINE_STEAM_HELPER_MAIN)
+    if (ds_using_helper()) {
+        ds_helper_rpc(DS_IPC_P2P_PUMP, 0, 0, NULL, 0, NULL, NULL);
+        return;
+    }
+#endif
     dopamine_steam_pump();
     if (g_p2p.sockets && g_p2p.run_sockets_cb) {
         g_p2p.run_sockets_cb(g_p2p.sockets);
@@ -1833,6 +2163,9 @@ void dopamine_steam_p2p_pump(void) {
 int dopamine_steam_p2p_status(char *out, size_t cap) {
     if (!out || cap == 0) return 0;
     if (g_p2p_state != 1) return ds_copy("unavailable", out, cap);
+#if defined(__linux__) && !defined(DOPAMINE_STEAM_HELPER_MAIN)
+    if (ds_using_helper()) return ds_helper_str(DS_IPC_P2P_STATUS, NULL, "unavailable", out, cap);
+#endif
     ds_p2p_relay_status network;
     ds_p2p_auth_status auth;
     memset(&network, 0, sizeof network);
@@ -1849,6 +2182,12 @@ int dopamine_steam_p2p_link(const char *steam_id_str, char *out, size_t cap) {
     ds_p2p_identity who;
     ds_p2p_session_info info;
     if (!out || cap == 0) return 0;
+#if defined(__linux__) && !defined(DOPAMINE_STEAM_HELPER_MAIN)
+    if (ds_using_helper()) {
+        if (g_p2p_state != 1 || !steam_id_str) return ds_copy("", out, cap);
+        return ds_helper_str(DS_IPC_P2P_LINK, steam_id_str, "", out, cap);
+    }
+#endif
     if (g_p2p_state != 1 || !ds_p2p_make_identity(steam_id_str, &who)) return ds_copy("", out, cap);
     memset(&info, 0, sizeof info);
     int st = g_p2p.session_info(g_p2p.messages, &who, &info, NULL);
@@ -1863,6 +2202,9 @@ int dopamine_steam_p2p_link(const char *steam_id_str, char *out, size_t cap) {
 int dopamine_steam_p2p_me(char *out, size_t cap) {
     if (!out || cap == 0) return 0;
     if (g_p2p_state != 1) return ds_copy("", out, cap);
+#if defined(__linux__) && !defined(DOPAMINE_STEAM_HELPER_MAIN)
+    if (ds_using_helper()) return ds_helper_str(DS_IPC_P2P_ME, NULL, "", out, cap);
+#endif
     const char *name = g_p2p.persona_name(g_p2p.friends);
     snprintf(out, cap, "%llu\t%s", (unsigned long long)g_p2p.user_id(g_p2p.user), name ? name : "");
     return 1;
@@ -1871,6 +2213,22 @@ int dopamine_steam_p2p_me(char *out, size_t cap) {
 char *dopamine_steam_p2p_friends(int *out_len) {
     if (out_len) *out_len = 0;
     if (g_p2p_state != 1) return NULL;
+#if defined(__linux__) && !defined(DOPAMINE_STEAM_HELPER_MAIN)
+    if (ds_using_helper()) {
+        ds_ipc_rep rep;
+        uint8_t *buf = NULL;
+        if (!ds_helper_rpc(DS_IPC_P2P_FRIENDS, 0, 0, NULL, 0, &rep, &buf) || !rep.rc) {
+            free(buf);
+            return NULL;
+        }
+        if (!buf) {
+            buf = (uint8_t *)calloc(1, 1);
+            if (!buf) return NULL;
+        }
+        if (out_len) *out_len = (int)rep.len;
+        return (char *)buf;
+    }
+#endif
     int count = g_p2p.friend_count(g_p2p.friends, DS_P2P_FRIENDS_IMMEDIATE);
     if (count < 0) count = 0;
     int used = 0, cap = 4096;
@@ -1901,7 +2259,25 @@ char *dopamine_steam_p2p_friends(int *out_len) {
 
 int dopamine_steam_p2p_send(const char *steam_id_str, const void *data, int length, int channel, int reliable) {
     ds_p2p_identity who;
-    if (g_p2p_state != 1 || !data || length < 0 || !ds_p2p_make_identity(steam_id_str, &who)) return -1;
+    if (g_p2p_state != 1 || !data || length < 0 || !steam_id_str) return -1;
+#if defined(__linux__) && !defined(DOPAMINE_STEAM_HELPER_MAIN)
+    if (ds_using_helper()) {
+        size_t id_len = strlen(steam_id_str);
+        if (id_len == 0 || id_len > 65535u || (size_t)length > DS_IPC_MAX_PAYLOAD - 2u - id_len) return -1;
+        uint32_t total = (uint32_t)(2u + id_len + (size_t)length);
+        uint8_t *buf = (uint8_t *)malloc(total);
+        if (!buf) return -1;
+        uint16_t id16 = (uint16_t)id_len;
+        memcpy(buf, &id16, 2);
+        memcpy(buf + 2, steam_id_str, id_len);
+        if (length > 0) memcpy(buf + 2 + id_len, data, (size_t)length);
+        ds_ipc_rep rep;
+        int ok = ds_helper_rpc(DS_IPC_P2P_SEND, reliable ? 1u : 0u, (int16_t)channel, buf, total, &rep, NULL);
+        free(buf);
+        return ok ? rep.rc : -1;
+    }
+#endif
+    if (!ds_p2p_make_identity(steam_id_str, &who)) return -1;
     int flags = (reliable ? DS_P2P_SEND_RELIABLE : DS_P2P_SEND_UNRELIABLE_NO_DELAY) | DS_P2P_SEND_AUTO_RESTART;
     return g_p2p.send_to(g_p2p.messages, &who, data, (uint32_t)length, flags, channel);
 }
@@ -1909,6 +2285,18 @@ int dopamine_steam_p2p_send(const char *steam_id_str, const void *data, int leng
 uint8_t *dopamine_steam_p2p_receive(int channel, int *out_len) {
     if (out_len) *out_len = 0;
     if (g_p2p_state != 1) return NULL;
+#if defined(__linux__) && !defined(DOPAMINE_STEAM_HELPER_MAIN)
+    if (ds_using_helper()) {
+        ds_ipc_rep rep;
+        uint8_t *buf = NULL;
+        if (!ds_helper_rpc(DS_IPC_P2P_RECEIVE, 0, (int16_t)channel, NULL, 0, &rep, &buf) || !rep.rc || !buf) {
+            free(buf);
+            return NULL;
+        }
+        if (out_len) *out_len = (int)rep.len;
+        return buf;
+    }
+#endif
     ds_p2p_msg *msg = NULL;
     if (g_p2p.receive_on(g_p2p.messages, channel, &msg, 1) < 1 || !msg) return NULL;
     int sz = msg->size > 0 ? msg->size : 0;
@@ -1931,6 +2319,9 @@ int dopamine_steam_p2p_request(char *out, size_t cap) {
     if (!out || cap == 0) return 0;
     out[0] = 0;
     if (g_p2p_state != 1) return 0;
+#if defined(__linux__) && !defined(DOPAMINE_STEAM_HELPER_MAIN)
+    if (ds_using_helper()) return ds_helper_str(DS_IPC_P2P_REQUEST, NULL, "", out, cap);
+#endif
     uint64_t sid = 0;
     ds_p2p_lock();
     if (g_p2p_request_count > 0) {
@@ -1947,26 +2338,62 @@ int dopamine_steam_p2p_request(char *out, size_t cap) {
 
 int dopamine_steam_p2p_accept(const char *steam_id_str) {
     ds_p2p_identity who;
-    if (g_p2p_state != 1 || !ds_p2p_make_identity(steam_id_str, &who)) return 0;
+    if (g_p2p_state != 1 || !steam_id_str) return 0;
+#if defined(__linux__) && !defined(DOPAMINE_STEAM_HELPER_MAIN)
+    if (ds_using_helper()) {
+        ds_ipc_rep rep;
+        return ds_helper_rpc(DS_IPC_P2P_ACCEPT, 0, 0, steam_id_str, (uint32_t)strlen(steam_id_str), &rep, NULL) ? rep.rc : 0;
+    }
+#endif
+    if (!ds_p2p_make_identity(steam_id_str, &who)) return 0;
     return g_p2p.accept_session(g_p2p.messages, &who) ? 1 : 0;
 }
 
 int dopamine_steam_p2p_close(const char *steam_id_str) {
     ds_p2p_identity who;
-    if (g_p2p_state != 1 || !ds_p2p_make_identity(steam_id_str, &who)) return 0;
+    if (g_p2p_state != 1 || !steam_id_str) return 0;
+#if defined(__linux__) && !defined(DOPAMINE_STEAM_HELPER_MAIN)
+    if (ds_using_helper()) {
+        ds_ipc_rep rep;
+        return ds_helper_rpc(DS_IPC_P2P_CLOSE, 0, 0, steam_id_str, (uint32_t)strlen(steam_id_str), &rep, NULL) ? rep.rc : 0;
+    }
+#endif
+    if (!ds_p2p_make_identity(steam_id_str, &who)) return 0;
     return g_p2p.close_session(g_p2p.messages, &who) ? 1 : 0;
 }
 
 int dopamine_steam_p2p_state(const char *steam_id_str) {
     ds_p2p_identity who;
-    if (g_p2p_state != 1 || !ds_p2p_make_identity(steam_id_str, &who)) return -1;
+    if (g_p2p_state != 1 || !steam_id_str) return -1;
+#if defined(__linux__) && !defined(DOPAMINE_STEAM_HELPER_MAIN)
+    if (ds_using_helper()) {
+        ds_ipc_rep rep;
+        return ds_helper_rpc(DS_IPC_P2P_STATE, 0, 0, steam_id_str, (uint32_t)strlen(steam_id_str), &rep, NULL) ? rep.rc : -1;
+    }
+#endif
+    if (!ds_p2p_make_identity(steam_id_str, &who)) return -1;
     return g_p2p.session_info(g_p2p.messages, &who, NULL, NULL);
 }
 
 uint8_t *dopamine_steam_p2p_avatar(const char *steam_id_str, int *out_w, int *out_h) {
     if (out_w) *out_w = 0;
     if (out_h) *out_h = 0;
-    if (g_p2p_state != 1 || !g_p2p.steam_utils || !g_p2p.medium_avatar ||
+    if (g_p2p_state != 1 || !steam_id_str) return NULL;
+#if defined(__linux__) && !defined(DOPAMINE_STEAM_HELPER_MAIN)
+    if (ds_using_helper()) {
+        ds_ipc_rep rep;
+        uint8_t *buf = NULL;
+        if (!ds_helper_rpc(DS_IPC_P2P_AVATAR, 0, 0, steam_id_str, (uint32_t)strlen(steam_id_str), &rep, &buf) ||
+            !rep.rc || !buf || rep.aux1 <= 0 || rep.aux2 <= 0) {
+            free(buf);
+            return NULL;
+        }
+        if (out_w) *out_w = rep.aux1;
+        if (out_h) *out_h = rep.aux2;
+        return buf;
+    }
+#endif
+    if (!g_p2p.steam_utils || !g_p2p.medium_avatar ||
         !g_p2p.image_size || !g_p2p.image_rgba) return NULL;
     uint64_t who = ds_p2p_parse_id(steam_id_str);
     if (who == 0) return NULL;

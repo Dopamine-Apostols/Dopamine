@@ -148,6 +148,12 @@ fn run_update(opts: CliOpts) -> Result<(), String> {
         return Ok(());
     }
 
+    if dopamine_launcher_core::config::is_flatpak() {
+        return Err(
+            "Cannot self-update inside a Flatpak sandbox (/app is read-only). Install the latest DopamineBH-linux-x86_64.flatpak bundle from GitHub Releases or run `flatpak update`.".to_string(),
+        );
+    }
+
     let explicit_root = opts.root.is_some();
     let root = opts.root.unwrap_or_else(find_workspace_root);
     if !root.join("dopamine.py").is_file() {

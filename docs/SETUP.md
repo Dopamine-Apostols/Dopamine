@@ -24,7 +24,23 @@
 
 ### Linux (`x86_64`)
 
-- **One-Click Installer**: Build or run `dist/DopamineBH-Setup-linux-x86_64` (`python3 dopamine.py installer`). The self-contained Setup wizard installs **DopamineBH Studio** into `$XDG_DATA_HOME/DopamineBH` (default `~/.local/share/DopamineBH`), detects your distro (`pacman` / `apt-get` / `dnf`, or user-local `brew` on **Bazzite / Fedora Atomic** with zero admin privileges or reboot) and installs missing C/C++/SDL2/HashLink packages (plus optional Wine or MinGW-w64 + Steam Proton for Wwise game audio), bootstraps the portable `.tools/` toolchain (`dopamine.py setup`), installs `~/.local/bin/dopamine-studio`, Application Menu & Desktop `.desktop` entries, and writes `<install_dir>/uninstall-dopaminebh.sh`. Supports headless CLI flags (`./dist/DopamineBH-Setup-linux-x86_64 --silent --dir <path>`).
+- **Flatpak Bundle (Recommended for SteamOS / Steam Deck, Bazzite, Fedora Silverblue/Kinoite, and immutable desktops)**:
+  - Download `DopamineBH-linux-x86_64.flatpak` from GitHub Releases (or build it from source on Linux via `python3 dopamine.py installer --format flatpak`) and install per-user with zero host `-dev`/`-devel` packages:
+    ```bash
+    flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+    flatpak install --user DopamineBH-linux-x86_64.flatpak
+    flatpak run io.github.dopamine_apostols.DopamineBH
+    ```
+  - **CLI access inside Flatpak**: `flatpak run --command=dopamine io.github.dopamine_apostols.DopamineBH doctor` (or `setup`, `build`, `run --offline`).
+  - **Immutable `/app` vs writable data**: App code lives read-only in `/app/share/dopaminebh`, while `.tools/` (downloaded on first Setup), `build/` (`build/client/`, `build/storage/`, `build/mods/`, `build/dopamine-config.json`), and optional `ui-assets/` are stored in `$XDG_DATA_HOME/DopamineBH` (`~/.var/app/io.github.dopamine_apostols.DopamineBH/data/DopamineBH`) and preserved across Flatpak updates.
+  - **Custom Steam library paths**: Standard Steam roots (`~/.steam`, `~/.local/share/Steam`, `~/.var/app/com.valvesoftware.Steam`) and `/run/media` (Steam Deck / Bazzite SD cards) are granted read-only by default. If your Brawlhalla library is on another mount (e.g. `/mnt/games`), grant read-only access with:
+    ```bash
+    flatpak override --user --filesystem=/mnt/games:ro io.github.dopamine_apostols.DopamineBH
+    ```
+  - **Steam Online & P2P inside Flatpak**: Flatpak runs each app in its own PID namespace, which normally causes `steamclient.so` to abort after ~7 s when talking to host Steam. DopamineBH solves this by compiling a small host-side `dopamine-steam-helper` binary and spawning it in the host PID namespace via `flatpak-spawn --host` (`--talk-name=org.freedesktop.Flatpak`), so **Official** online play and **Steam P2P** work out of the box with a **native** Steam client (including SteamOS / Steam Deck and Bazzite). Flatpak Steam (`com.valvesoftware.Steam`) still runs in its own separate PID namespace and is not reachable from outside its sandbox.
+  - **Audio inside Flatpak**: `dopamine-audio-helper` automatically bridges to the host via `flatpak-spawn --host` when host `wine` (`winegcc`/`winebuild`) or `x86_64-w64-mingw32-gcc` (+ Wine/Steam Proton) is installed. Without host Wine/MinGW tools, Flatpak builds default cleanly to silent audio. PipeWire / PulseAudio sockets and Discord Rich Presence IPC (`xdg-run/app/com.discordapp.Discord` and `xdg-run/discord-ipc-0`) are enabled by default.
+  - **Updating Flatpak**: Studio's built-in self-updater is automatically disabled inside Flatpak (since `/app` is read-only). Download the newer `.flatpak` bundle and run `flatpak install --user DopamineBH-linux-x86_64.flatpak` (or `flatpak update io.github.dopamine_apostols.DopamineBH` when installed from a remote).
+- **One-Click Native Installer**: Build or run `dist/DopamineBH-Setup-linux-x86_64` (`python3 dopamine.py installer`). The self-contained Setup wizard installs **DopamineBH Studio** into `$XDG_DATA_HOME/DopamineBH` (default `~/.local/share/DopamineBH`), detects your distro (`pacman` / `apt-get` / `dnf`, or user-local `brew` on **Bazzite / Fedora Atomic** with zero admin privileges or reboot) and installs missing C/C++/SDL2/HashLink packages (plus optional Wine or MinGW-w64 + Steam Proton for Wwise game audio), bootstraps the portable `.tools/` toolchain (`dopamine.py setup`), installs `~/.local/bin/dopamine-studio`, Application Menu & Desktop `.desktop` entries, and writes `<install_dir>/uninstall-dopaminebh.sh`. Supports headless CLI flags (`./dist/DopamineBH-Setup-linux-x86_64 --silent --dir <path>`).
 - **Manual System Packages**:
   - **Arch / CachyOS**: `clang gcc pkgconf python git rust sdl2 libglvnd libpng libjpeg-turbo libuv zlib libxkbcommon openssl fontconfig libxcb ttf-dejavu` (+ optional `wine` for Wwise game audio)
   - **Debian / Ubuntu**: `clang gcc g++ pkg-config python3 git cargo libsdl2-dev libgl-dev libpng-dev libturbojpeg0-dev libuv1-dev zlib1g-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libfontconfig1-dev fonts-dejavu-core` (+ optional `wine wine64-tools` for Wwise game audio)
@@ -67,11 +83,13 @@ python3 dopamine.py launcher
 # 6. Verify/test Steam Online attestation ticket generation
 python3 dopamine.py online --ticket
 
-# 7. Package the self-contained OS installer or standalone updater into dist/
+# 7. Package the self-contained OS installer, Linux Flatpak bundle, or standalone updater into dist/
 #    Linux   -> dist/DopamineBH-Setup-linux-x86_64       / dist/DopamineBH-Updater-linux-x86_64
+#               (--format flatpak -> dist/DopamineBH-linux-x86_64.flatpak)
 #    macOS   -> dist/DopamineBH-Setup-macos-<arch>.dmg   / dist/DopamineBH-Updater-macos-<arch>  (Releases ship arm64 only; x86_64 is source-build only)
 #    Windows -> dist/DopamineBH-Setup-x64.exe            / dist/DopamineBH-Updater-windows-x64.exe
 python3 dopamine.py installer
+python3 dopamine.py installer --format flatpak
 python3 dopamine.py updater
 
 # 8. Run C, Python, and Rust test suites (use --coverage or DOPAMINE_COVERAGE=1 to write C/Python/Rust reports to build/coverage/;

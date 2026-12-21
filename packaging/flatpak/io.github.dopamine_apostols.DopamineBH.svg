@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="arenaBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0A4FA8"/>
+      <stop offset="55%" stop-color="#1468C2"/>
+      <stop offset="100%" stop-color="#1CC4C6"/>
+    </linearGradient>
+    <linearGradient id="panelBg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#104088"/>
+      <stop offset="100%" stop-color="#09285E"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="22" fill="url(#arenaBg)"/>
+  <polygon points="16,18 98,18 112,32 112,110 30,110 16,96" fill="#04122B" opacity="0.55" transform="translate(3,4)"/>
+  <polygon points="16,18 98,18 112,32 112,110 30,110 16,96" fill="url(#panelBg)" stroke="#3EF0CF" stroke-width="2.5"/>
+  <polygon points="32,36 102,36 92,88 22,88" fill="#04122B" opacity="0.6" transform="translate(4,5)"/>
+  <polygon points="32,36 102,36 92,88 22,88" fill="#FFD21F"/>
+  <polygon points="28,94 94,94 90,101 24,101" fill="#3EF0CF"/>
+  <text x="61" y="74" text-anchor="middle" font-family="DejaVu Sans, sans-serif" font-weight="900" font-size="38" letter-spacing="-1" fill="#0B2552">BH</text>
+</svg>
