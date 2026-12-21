@@ -11,6 +11,7 @@ import json
 import os
 import platform
 import shutil
+import ssl
 import subprocess
 import tarfile
 import urllib.error
@@ -62,8 +63,11 @@ PINNED_SHA256: dict[str, str] = {
     "openfl-9,5,2.zip": "873fa3739d80cc9ac0f48d3e27cc5684bfd60331f68caf647979de6ff437d273",
     "lime-8,3,2.zip": "ab44323146dff6512458fcb03b1c32cb9c492c64f2c0e574de9d5d929b929dff",
     f"ffdec_{FFDEC_VERSION}.zip": "0333b56998a55bd83f4e0deb678a811fcdc45607582b4f5dd438309c8c3ad5ce",
-    "bespoke-sans.zip": "eefae53b91b6af3062a57dc79f5f0de73a39fb8f4be141546830ccaf229cf15a",
+    "bespoke-sans.zip": "f6640d321b424f960401227702a9875e98278820e8129ca9b9cedaa58f87cdf5",
 }
+
+
+_USER_AGENT = "DopamineBH-Toolchain/1.0"
 
 
 def _sha256_file(path: Path) -> str:
@@ -72,6 +76,48 @@ def _sha256_file(path: Path) -> str:
         while chunk := f.read(1 << 20):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _find_curl() -> str | None:
+    if platform.system() == "Windows":
+        # Prefer System32 curl.exe (Windows SChannel) over Git/MSYS2 OpenSSL curl.
+        sys_curl = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "curl.exe"
+        if sys_curl.is_file():
+            return str(sys_curl)
+        return shutil.which("curl.exe") or shutil.which("curl")
+    return shutil.which("curl")
+
+
+def _urlopen_certifi(req: urllib.request.Request, timeout: int):
+    try:
+        import certifi  # type: ignore
+    except ImportError:
+        return None
+    ctx = ssl.create_default_context(cafile=certifi.where())
+    return urllib.request.urlopen(req, timeout=timeout, context=ctx)
+
+
+def _fetch_bytes(url: str, timeout: int = 60) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read()
+    except urllib.error.URLError as exc:
+        if not isinstance(exc.reason, ssl.SSLCertVerificationError):
+            raise
+        try:
+            resp = _urlopen_certifi(req, timeout)
+            if resp is not None:
+                with resp:
+                    return resp.read()
+        except urllib.error.URLError:
+            pass
+        curl = _find_curl()
+        if not curl:
+            raise
+        return subprocess.check_output(
+            [curl, "-fsSL", "--max-time", str(timeout), "-A", _USER_AGENT, url]
+        )
 
 
 def _download(url: str, dst: Path, sha256: str | None = None) -> Path:
@@ -85,17 +131,36 @@ def _download(url: str, dst: Path, sha256: str | None = None) -> Path:
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst.with_suffix(dst.suffix + ".part")
     print(f"Downloading {url} -> {dst.name}", flush=True)
-    req = urllib.request.Request(url, headers={"User-Agent": "DopamineBH-Toolchain/1.0"})
-    h = hashlib.sha256()
+    req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
     try:
-        with urllib.request.urlopen(req, timeout=180) as resp, tmp.open("wb") as out:
-            while chunk := resp.read(1 << 20):
-                out.write(chunk)
-                h.update(chunk)
-        if expected is not None and h.hexdigest() != expected:
+        try:
+            with urllib.request.urlopen(req, timeout=180) as resp, tmp.open("wb") as out:
+                shutil.copyfileobj(resp, out, 1 << 20)
+        except urllib.error.URLError as exc:
+            if not isinstance(exc.reason, ssl.SSLCertVerificationError):
+                raise
+            fetched = False
+            try:
+                resp = _urlopen_certifi(req, 180)
+                if resp is not None:
+                    with resp, tmp.open("wb") as out:
+                        shutil.copyfileobj(resp, out, 1 << 20)
+                    fetched = True
+            except urllib.error.URLError:
+                pass
+            if not fetched:
+                curl = _find_curl()
+                if not curl:
+                    raise
+                subprocess.run(
+                    [curl, "-fsSL", "--max-time", "180", "-A", _USER_AGENT, "-o", str(tmp), url],
+                    check=True,
+                )
+        actual = _sha256_file(tmp)
+        if expected is not None and actual != expected:
             tmp.unlink(missing_ok=True)
             raise ValueError(
-                f"SHA-256 mismatch for {dst.name}: expected {expected}, got {h.hexdigest()}"
+                f"SHA-256 mismatch for {dst.name}: expected {expected}, got {actual}"
             )
         tmp.replace(dst)
     except Exception:
@@ -264,7 +329,7 @@ def ensure_ui_fonts() -> Path | None:
                     continue
                 bdir.mkdir(parents=True, exist_ok=True)
                 (bdir / name).write_bytes(zf.read(info))
-    except (OSError, zipfile.BadZipFile) as e:
+    except (OSError, ValueError, zipfile.BadZipFile) as e:
         arc.unlink(missing_ok=True)
         print(f"Bespoke Sans not downloaded ({e}); Studio keeps its fallback font.", flush=True)
         return None
@@ -351,9 +416,7 @@ def ensure_toolchain() -> dict[str, Path]:
             f"https://api.adoptium.net/v3/assets/latest/21/hotspot"
             f"?image_type=jre&os={adopt_os}&architecture={adopt_arch}&vendor=eclipse"
         )
-        req = urllib.request.Request(meta_url, headers={"User-Agent": "DopamineBH-Toolchain/1.0"})
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            assets = json.loads(resp.read().decode("utf-8"))
+        assets = json.loads(_fetch_bytes(meta_url, timeout=60).decode("utf-8"))
         pkg = assets[0]["binary"]["package"]
         url = pkg["link"]
         jre_sha256 = pkg["checksum"]

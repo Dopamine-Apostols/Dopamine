@@ -416,6 +416,13 @@ class TestStudioUiAssets(unittest.TestCase):
             self.assertIn("fallback font", out.getvalue())
             self.assertFalse((d / "fonts").exists())
 
+            with mock.patch.object(toolchain, "BESPOKE_DIR", d / "fonts"), \
+                    mock.patch.object(toolchain, "DOWNLOADS", d / "downloads"), \
+                    mock.patch.object(toolchain, "_download", side_effect=ValueError("SHA-256 mismatch")), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertIsNone(toolchain.ensure_ui_fonts())
+            self.assertIn("fallback font", out.getvalue())
+
     def test_launch_env_exports_ui_dir_only_when_present(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             d = Path(td)
