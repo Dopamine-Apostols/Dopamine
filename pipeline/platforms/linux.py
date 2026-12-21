@@ -19,6 +19,15 @@ from .base import LaunchBlocked, PlatformBackend, RunCmdFn
 
 WINE_HELPER_WRAPPER = """#!/bin/sh
 set -eu
+if [ -f /.flatpak-info ] && command -v flatpak-spawn >/dev/null 2>&1; then
+    exec flatpak-spawn --host --watch-bus \\
+        ${DOPAMINE_WINE:+"--env=DOPAMINE_WINE=$DOPAMINE_WINE"} \\
+        ${DOPAMINE_WINEPREFIX:+"--env=DOPAMINE_WINEPREFIX=$DOPAMINE_WINEPREFIX"} \\
+        ${WINEARCH:+"--env=WINEARCH=$WINEARCH"} \\
+        ${WINEDEBUG:+"--env=WINEDEBUG=$WINEDEBUG"} \\
+        ${WINEDLLOVERRIDES:+"--env=WINEDLLOVERRIDES=$WINEDLLOVERRIDES"} \\
+        "$0" "$@"
+fi
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 WINE_DIR="$SCRIPT_DIR/wine-audio"
 
@@ -215,6 +224,8 @@ class SteamClientProbe:
     self_pid_isolated: bool = False
     """True when DopamineBH itself runs inside its own Flatpak sandbox (distinct from
     com.valvesoftware.Steam), so its PID namespace is isolated from both native and Flatpak Steam."""
+    host_steam_helper: Path | None = None
+    """Executable dopamine-steam-helper path when flatpak-spawn can bridge Steam IPC on the host."""
 
 
 def _current_flatpak_app_id(
@@ -299,7 +310,19 @@ def _flatpak_steam_pid_namespaces(runtime_dir: Path) -> list[int]:
     return found
 
 
-def probe_steam_client(env: Mapping[str, str]) -> SteamClientProbe:
+def _resolve_host_steam_helper(env: Mapping[str, str], client_dir: Path | None) -> Path | None:
+    override = (env.get("DOPAMINE_STEAM_HELPER") or "").strip()
+    cand: Path | None = Path(override) if override else (
+        (client_dir / "dopamine-steam-helper") if client_dir is not None else None
+    )
+    if cand is None or not (cand.is_file() and os.access(cand, os.X_OK)):
+        return None
+    if env.get("DOPAMINE_STEAM_HELPER_DIRECT") == "1" or shutil.which("flatpak-spawn"):
+        return cand
+    return None
+
+
+def probe_steam_client(env: Mapping[str, str], *, client_dir: Path | None = None) -> SteamClientProbe:
     home_s = env.get("HOME")
     home = Path(home_s) if home_s else None
     lib = _resolve_steam_client_lib(env, home)
@@ -310,6 +333,7 @@ def probe_steam_client(env: Mapping[str, str]) -> SteamClientProbe:
     self_app_id = _current_flatpak_app_id(env)
     in_steam_sandbox = self_app_id == FLATPAK_STEAM_APP_ID
     self_pid_isolated = bool(self_app_id) and not in_steam_sandbox
+    host_steam_helper = _resolve_host_steam_helper(env, client_dir) if self_pid_isolated else None
     runtime_dir = Path(env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
     namespaces = _flatpak_steam_pid_namespaces(runtime_dir)
     own_ns = _pid_namespace_of("self")
@@ -322,6 +346,7 @@ def probe_steam_client(env: Mapping[str, str]) -> SteamClientProbe:
         flatpak_pid_isolated=flatpak_pid_isolated,
         self_flatpak_app_id=self_app_id,
         self_pid_isolated=self_pid_isolated,
+        host_steam_helper=host_steam_helper,
     )
 
 
@@ -339,8 +364,8 @@ def flatpak_steam_policy(probe: SteamClientProbe, mode: str) -> FlatpakSteamActi
 
     The known crash happens whenever the game and Steam run in different PID namespaces:
     either `probe.flatpak_pid_isolated` (host DopamineBH talking to Flatpak Steam) or
-    `probe.self_pid_isolated` with an accessible `steamclient.so` (Flatpak-packaged
-    DopamineBH talking to native host Steam or Flatpak Steam).
+    `probe.self_pid_isolated` without a host Steam helper (`dopamine-steam-helper` +
+    `flatpak-spawn`) talking directly to `steamclient.so`.
     """
     if probe.flatpak_pid_isolated:
         # Certain crash, even with a native steamclient.so: Steam's IPC goes through shared memory
@@ -350,9 +375,14 @@ def flatpak_steam_policy(probe: SteamClientProbe, mode: str) -> FlatpakSteamActi
         # reach friends through Steam, so a silent offline launch would mislead.
         return "abort" if mode == "p2p" else "offline"
     if probe.self_pid_isolated:
+        if probe.host_steam_helper is not None:
+            if probe.lib_is_flatpak and not probe.flatpak_steam_running:
+                return "warn"
+            # Host-side dopamine-steam-helper runs in the host PID namespace via flatpak-spawn --host.
+            return "proceed"
         if probe.lib is not None:
-            # DopamineBH itself is inside a separate Flatpak PID namespace from both host Steam
-            # and com.valvesoftware.Steam: loading steamclient.so triggers the ~7 s fatal assert.
+            # DopamineBH itself is inside a separate Flatpak PID namespace without the host helper:
+            # loading steamclient.so in-process triggers the ~7 s fatal assert.
             return "abort" if mode == "p2p" else "offline"
         # No steamclient.so is accessible in the sandbox: no crash, but explain why Steam is unreachable.
         return "warn"
@@ -368,10 +398,10 @@ def _flatpak_steam_message(probe: SteamClientProbe) -> str:
         app_id = probe.self_flatpak_app_id or "Flatpak"
         if probe.lib is not None:
             lines = [
-                f"DopamineBH is running inside its own Flatpak sandbox ({app_id}) with an isolated PID namespace.",
-                f"Neither native Steam nor Flatpak Steam ({FLATPAK_STEAM_APP_ID}) can see PIDs from this sandbox,",
-                f"so loading {lib} causes Steam to drop the IPC pipe and abort the game about 7 s after launch.",
-                "Fix: pick offline mode inside Flatpak, or use the native Linux installer (DopamineBH-Setup-linux-x86_64) for Steam online/P2P play.",
+                f"DopamineBH is running inside its own Flatpak sandbox ({app_id}) with an isolated PID namespace,",
+                "and the host Steam helper (dopamine-steam-helper + flatpak-spawn) is not available.",
+                f"Loading {lib} directly inside the sandbox causes Steam to drop the IPC pipe and abort the game after ~7 s.",
+                "Fix: rebuild the client (Build Client) to compile dopamine-steam-helper, ensure --talk-name=org.freedesktop.Flatpak is granted, or pick offline mode.",
             ]
         else:
             lines = [
@@ -722,86 +752,133 @@ class LinuxPlatform(PlatformBackend):
         common_dir = native_dir / "common"
         linux_dir = native_dir / "linux"
         wine_dir = out_dir / "wine-audio"
+        cmd_prefix: list[str] = []
+        staged_src: Path | None = None
 
-        if winegcc and winebuild:
-            unix_dir = wine_dir / "x86_64-unix"
-            wine_dir.mkdir(parents=True, exist_ok=True)
-            unix_dir.mkdir(parents=True, exist_ok=True)
+        # Inside Flatpak, org.freedesktop.Sdk has no winegcc/mingw-w64; bridge to the host's
+        # compiler via flatpak-spawn --host using a host-visible copy of the tiny C/spec sources.
+        if not (winegcc and winebuild) and not mingw_gcc and paths.is_flatpak():
+            flatpak_spawn = shutil.which("flatpak-spawn")
+            if flatpak_spawn:
+                probe = subprocess.run(
+                    [
+                        flatpak_spawn, "--host", "sh", "-c",
+                        'printf "%s\\n%s\\n%s\\n" "$(command -v winegcc 2>/dev/null || true)" '
+                        '"$(command -v winebuild 2>/dev/null || true)" '
+                        '"$(command -v x86_64-w64-mingw32-gcc 2>/dev/null || true)"',
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                if probe.returncode == 0:
+                    lines = probe.stdout.splitlines()
+                    h_winegcc = lines[0].strip() if len(lines) > 0 and lines[0].strip() else None
+                    h_winebuild = lines[1].strip() if len(lines) > 1 and lines[1].strip() else None
+                    h_mingw = lines[2].strip() if len(lines) > 2 and lines[2].strip() else None
+                    if (h_winegcc and h_winebuild) or h_mingw:
+                        winegcc, winebuild, mingw_gcc = h_winegcc, h_winebuild, h_mingw
+                        cmd_prefix = [flatpak_spawn, "--host"]
+                        staged_src = wine_dir / "_src"
+                        if staged_src.exists():
+                            shutil.rmtree(staged_src)
+                        (staged_src / "common").mkdir(parents=True, exist_ok=True)
+                        (staged_src / "linux").mkdir(parents=True, exist_ok=True)
+                        for rel in ("bhfre.h", "dopamine_ipc.h", "dopamine_fre.c"):
+                            shutil.copy2(common_dir / rel, staged_src / "common" / rel)
+                        for rel in ("audio_helper_linux_wine.c", "dopamine_air.spec"):
+                            shutil.copy2(linux_dir / rel, staged_src / "linux" / rel)
+                        common_dir = staged_src / "common"
+                        linux_dir = staged_src / "linux"
+                        cwd = wine_dir
 
-            spec_file = linux_dir / "dopamine_air.spec"
-            air_dll_target = wine_dir / "dopamine_air.dll"
-            air_so = wine_dir / "dopamine_air.dll.so"
-            air_fake_pe = wine_dir / "Adobe AIR.dll"
-            helper_exe_target = wine_dir / "DopamineBH-Audio.exe"
+        try:
+            if winegcc and winebuild:
+                unix_dir = wine_dir / "x86_64-unix"
+                wine_dir.mkdir(parents=True, exist_ok=True)
+                unix_dir.mkdir(parents=True, exist_ok=True)
 
-            # 1. MS-ABI Winelib FRE shim (no spaces in output name to avoid winegcc nm quoting bug)
-            run_cmd(
-                [
-                    winegcc, "-m64", "-O2", "-shared",
-                    str(spec_file),
-                    f"-I{common_dir}",
-                    str(common_dir / "dopamine_fre.c"),
-                    "-o", str(air_dll_target),
-                ],
-                cwd=cwd,
-            )
-            shutil.copy2(air_so, unix_dir / "dopamine_air.dll.so")
+                spec_file = linux_dir / "dopamine_air.spec"
+                air_dll_target = wine_dir / "dopamine_air.dll"
+                air_so = wine_dir / "dopamine_air.dll.so"
+                air_fake_pe = wine_dir / "Adobe AIR.dll"
+                helper_exe_target = wine_dir / "DopamineBH-Audio.exe"
 
-            # 2. Fake PE module named "Adobe AIR.dll" pointing to builtin dopamine_air.dll.so
-            run_cmd(
-                [
-                    winebuild, "--dll", "--fake-module", "-m64",
-                    "-E", str(spec_file),
-                    "-o", str(air_fake_pe),
-                ],
-                cwd=cwd,
-            )
+                # 1. MS-ABI Winelib FRE shim (no spaces in output name to avoid winegcc nm quoting bug)
+                run_cmd(
+                    [
+                        *cmd_prefix,
+                        winegcc, "-m64", "-O2", "-shared",
+                        str(spec_file),
+                        f"-I{common_dir}",
+                        str(common_dir / "dopamine_fre.c"),
+                        "-o", str(air_dll_target),
+                    ],
+                    cwd=cwd,
+                )
+                shutil.copy2(air_so, unix_dir / "dopamine_air.dll.so")
 
-            # 3. Winelib audio helper (loopback TCP IPC + COM/WASAPI + POSIX->Wine path translation)
-            run_cmd(
-                [
-                    winegcc, "-m64", "-O2",
-                    f"-I{common_dir}",
-                    str(linux_dir / "audio_helper_linux_wine.c"),
-                    "-lole32", "-lws2_32",
-                    "-o", str(helper_exe_target),
-                ],
-                cwd=cwd,
-            )
-        elif mingw_gcc:
-            # Cross-compile standalone Windows x86_64 PE helper + Adobe AIR.dll for Proton/Wine
-            # on immutable distros (e.g. Bazzite) where wine-devel/winegcc is not layered.
-            wine_dir.mkdir(parents=True, exist_ok=True)
-            for stale in (wine_dir / "DopamineBH-Audio.exe.so", wine_dir / "dopamine_air.dll.so"):
-                stale.unlink(missing_ok=True)
-            air_pe = wine_dir / "Adobe AIR.dll"
-            helper_exe = wine_dir / "DopamineBH-Audio.exe"
-            run_cmd(
-                [
-                    mingw_gcc, "-O2", "-shared", "-static-libgcc",
-                    f"-I{common_dir}",
-                    str(common_dir / "dopamine_fre.c"),
-                    "-o", str(air_pe),
-                ],
-                cwd=cwd,
-            )
-            run_cmd(
-                [
-                    mingw_gcc, "-O2", "-static-libgcc",
-                    f"-I{common_dir}",
-                    str(linux_dir / "audio_helper_linux_wine.c"),
-                    "-lole32", "-lws2_32",
-                    "-o", str(helper_exe),
-                ],
-                cwd=cwd,
-            )
-        else:
-            print(
-                "  | note: winegcc/winebuild and x86_64-w64-mingw32-gcc not found; skipping Linux Wwise audio helper "
-                "(install wine or `brew install mingw-w64` for game audio)",
-                flush=True,
-            )
-            return None
+                # 2. Fake PE module named "Adobe AIR.dll" pointing to builtin dopamine_air.dll.so
+                run_cmd(
+                    [
+                        *cmd_prefix,
+                        winebuild, "--dll", "--fake-module", "-m64",
+                        "-E", str(spec_file),
+                        "-o", str(air_fake_pe),
+                    ],
+                    cwd=cwd,
+                )
+
+                # 3. Winelib audio helper (loopback TCP IPC + COM/WASAPI + POSIX->Wine path translation)
+                run_cmd(
+                    [
+                        *cmd_prefix,
+                        winegcc, "-m64", "-O2",
+                        f"-I{common_dir}",
+                        str(linux_dir / "audio_helper_linux_wine.c"),
+                        "-lole32", "-lws2_32",
+                        "-o", str(helper_exe_target),
+                    ],
+                    cwd=cwd,
+                )
+            elif mingw_gcc:
+                # Cross-compile standalone Windows x86_64 PE helper + Adobe AIR.dll for Proton/Wine
+                # on immutable distros (e.g. Bazzite) where wine-devel/winegcc is not layered.
+                wine_dir.mkdir(parents=True, exist_ok=True)
+                for stale in (wine_dir / "DopamineBH-Audio.exe.so", wine_dir / "dopamine_air.dll.so"):
+                    stale.unlink(missing_ok=True)
+                air_pe = wine_dir / "Adobe AIR.dll"
+                helper_exe = wine_dir / "DopamineBH-Audio.exe"
+                run_cmd(
+                    [
+                        *cmd_prefix,
+                        mingw_gcc, "-O2", "-shared", "-static-libgcc",
+                        f"-I{common_dir}",
+                        str(common_dir / "dopamine_fre.c"),
+                        "-o", str(air_pe),
+                    ],
+                    cwd=cwd,
+                )
+                run_cmd(
+                    [
+                        *cmd_prefix,
+                        mingw_gcc, "-O2", "-static-libgcc",
+                        f"-I{common_dir}",
+                        str(linux_dir / "audio_helper_linux_wine.c"),
+                        "-lole32", "-lws2_32",
+                        "-o", str(helper_exe),
+                    ],
+                    cwd=cwd,
+                )
+            else:
+                print(
+                    "  | note: winegcc/winebuild and x86_64-w64-mingw32-gcc not found; skipping Linux Wwise audio helper "
+                    "(install wine or `brew install mingw-w64` for game audio)",
+                    flush=True,
+                )
+                return None
+        finally:
+            if staged_src is not None and staged_src.exists():
+                shutil.rmtree(staged_src, ignore_errors=True)
 
         # Headless launcher wrapper invoked by native/linux/ane_linux.c
         helper_wrapper = out_dir / "dopamine-audio-helper"
@@ -827,6 +904,26 @@ class LinuxPlatform(PlatformBackend):
             cwd=cwd,
         )
         results["fre_shim"] = fre_so
+
+        # Host-side Steam IPC helper (used inside Flatpak via `flatpak-spawn --host` so
+        # steamclient.so runs in the host PID namespace alongside native Steam).
+        # Compiled with -std=c11 -D_POSIX_C_SOURCE=200809L (no _GNU_SOURCE) so glibc 2.38+
+        # in the Flatpak SDK does not emit __isoc23_* symbols that fail on older host glibc.
+        gen_steam_c = out_dir / "generated" / "dopamine_steam.c"
+        steam_c = gen_steam_c if gen_steam_c.is_file() else (common_dir / "dopamine_steam.c")
+        steam_helper = out_dir / "dopamine-steam-helper"
+        run_cmd(
+            [
+                cc, "-O2", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-DDOPAMINE_STEAM_HELPER_MAIN",
+                f"-I{common_dir}",
+                str(steam_c),
+                str(native_dir / "linux" / "steam_helper_linux.c"),
+                "-o", str(steam_helper),
+                "-ldl", "-lpthread",
+            ],
+            cwd=cwd,
+        )
+        results["steam_helper"] = steam_helper
 
         audio_helper = self._build_wine_audio_helper(out_dir, native_dir, run_cmd, cwd)
         if audio_helper is not None:
@@ -919,12 +1016,14 @@ class LinuxPlatform(PlatformBackend):
         offline: bool,
         cfg: dict | None = None,
     ) -> None:
-        del resources_dir, client_dir
+        del resources_dir
         if not offline:
-            probe = probe_steam_client(env)
+            probe = probe_steam_client(env, client_dir=client_dir)
             mode = env.get("DOPAMINE_ONLINE_MODE", "official")
             _apply_flatpak_steam_action(flatpak_steam_policy(probe, mode), probe, env)
             offline = env.get("DOPAMINE_ONLINE_MODE") == "offline"
+            if not offline and probe.self_pid_isolated and probe.host_steam_helper is not None:
+                env.setdefault("DOPAMINE_STEAM_HELPER", str(probe.host_steam_helper))
         if not offline:
             env.setdefault("SteamAppId", "291550")
             env.setdefault("SteamGameId", "291550")

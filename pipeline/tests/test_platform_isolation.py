@@ -35,6 +35,8 @@ class TestPlatformIsolation(unittest.TestCase):
 
         self.assertTrue((native_dir / "macos" / "audio_helper_macos.c").is_file())
         self.assertTrue((native_dir / "linux" / "audio_helper_linux_wine.c").is_file())
+        self.assertTrue((native_dir / "linux" / "steam_helper_linux.c").is_file())
+        self.assertTrue((native_dir / "common" / "dopamine_steam_ipc.h").is_file())
         self.assertTrue((native_dir / "linux" / "dopamine_air.spec").is_file())
 
         # Dedicated per-OS Rust launcher crates live under launcher/
@@ -280,6 +282,57 @@ class TestLinuxWineAudioHelper(unittest.TestCase):
             helpers = build_client.build_native_helpers(out)
             self.assertIn("fre_shim", helpers)
             self.assertTrue((out / "libAdobeAIR.so").is_file())
+            self.assertIn("steam_helper", helpers)
+            steam_helper = out / "dopamine-steam-helper"
+            self.assertTrue(steam_helper.is_file())
+            self.assertTrue(os.access(steam_helper, os.X_OK))
+
+            # Exercise the client<->helper framed IPC roundtrip directly (without needing Flatpak or Steam).
+            import subprocess
+            probe_c = out / "probe_steam_ipc.c"
+            probe_bin = out / "probe_steam_ipc"
+            probe_c.write_text(
+                '#include <stdio.h>\n'
+                '#include <string.h>\n'
+                '#include "dopamine_steam.h"\n'
+                'int main(void) {\n'
+                '    char buf[256];\n'
+                '    int init_rc = dopamine_steam_init();\n'
+                '    int st = dopamine_steam_state();\n'
+                '    dopamine_steam_language(buf, sizeof buf);\n'
+                '    int p2p = dopamine_steam_p2p_open();\n'
+                '    dopamine_steam_shutdown();\n'
+                '    printf("init=%d state=%d lang=%s p2p=%d\\n", init_rc, st, buf, p2p);\n'
+                '    return (init_rc == 0 && st == -1 && strcmp(buf, "english") == 0 && p2p < 0) ? 0 : 1;\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            plat = platforms.current()
+            subprocess.run(
+                [
+                    plat.c_compiler(), "-O2", "-std=gnu11", "-D_GNU_SOURCE",
+                    f"-I{ROOT / 'native' / 'common'}",
+                    str(ROOT / "native" / "common" / "dopamine_steam.c"),
+                    str(probe_c),
+                    "-o", str(probe_bin),
+                    "-ldl", "-lpthread",
+                ],
+                check=True,
+            )
+            env = {
+                **os.environ,
+                "DOPAMINE_STEAM_HELPER": str(steam_helper),
+                "DOPAMINE_STEAM_HELPER_DIRECT": "1",
+                "DOPAMINE_BH_OFFICIAL_DIR": str(out / "nonexistent-game"),
+                "DOPAMINE_BH_STEAM_SO": str(out / "nonexistent-steamclient.so"),
+            }
+            env.pop("BH_PORT_OFFLINE", None)
+            env.pop("DOPAMINE_OFFLINE", None)
+            env.pop("DOPAMINE_STEAM_P2P", None)
+            res = subprocess.run([str(probe_bin)], env=env, capture_output=True, text=True, timeout=15)
+            self.assertEqual(res.returncode, 0, f"IPC probe failed: stdout={res.stdout!r} stderr={res.stderr!r}")
+            self.assertIn("started host helper", res.stderr)
+            self.assertIn("lang=english", res.stdout)
             if shutil.which("winegcc") and shutil.which("winebuild"):
                 self.assertIn("audio_helper", helpers)
                 wrapper = out / "dopamine-audio-helper"
@@ -305,6 +358,7 @@ class TestLinuxWineAudioHelper(unittest.TestCase):
         self.assertIn("DopamineBH-Audio.exe.so", linux_plat.WINE_HELPER_WRAPPER)
         self.assertIn("DopamineBH-Audio.exe", linux_plat.WINE_HELPER_WRAPPER)
         self.assertIn("com.valvesoftware.Steam", linux_plat.WINE_HELPER_WRAPPER)
+        self.assertIn("flatpak-spawn --host --watch-bus", linux_plat.WINE_HELPER_WRAPPER)
 
         lin = platforms.get_platform("Linux", "x86_64")
         sdl_flags = lin.sdl2_cflags()

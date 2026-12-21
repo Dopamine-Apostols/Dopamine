@@ -36,6 +36,9 @@ finish-args:
   - --filesystem=xdg-run/discord-ipc-0
   # Optional Feral GameMode DBus integration
   - --talk-name=com.feralinteractive.GameMode
+  # Host PID-namespace Steam helper (flatpak-spawn --host dopamine-steam-helper)
+  # so native Steam's IPC pipe sees a valid host PID for online & Steam P2P play
+  - --talk-name=org.freedesktop.Flatpak
 
 modules:
   # libuv is not part of org.freedesktop.Sdk; build shared library + headers into /app.

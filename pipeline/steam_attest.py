@@ -612,6 +612,10 @@ def compile_tool(out: Path | None = None) -> Path:
 
 def run_tool(tool: Path, base_dir: Path, seconds: int = 40) -> dict:
     env = {**os.environ, "DOPAMINE_BH_OFFICIAL_DIR": str(base_dir)}
+    if paths.is_flatpak() and "DOPAMINE_STEAM_HELPER" not in env:
+        helper = paths.build_root(ROOT) / "client" / "dopamine-steam-helper"
+        if helper.is_file() and os.access(helper, os.X_OK):
+            env["DOPAMINE_STEAM_HELPER"] = str(helper)
     proc = subprocess.run([str(tool)], capture_output=True, text=True, env=env, timeout=seconds + 20)
     userdata = None
     ticket_len = None

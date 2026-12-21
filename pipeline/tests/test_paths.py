@@ -466,6 +466,54 @@ class TestFlatpakSteamGuard(unittest.TestCase):
         self.assertIn("no accessible steamclient.so", err_warn)
         self.assertEqual(env_warn.get("DOPAMINE_ONLINE_MODE"), "official")
 
+        # When dopamine-steam-helper + flatpak-spawn are available inside Flatpak, online and P2P
+        # proceed and export DOPAMINE_STEAM_HELPER to bridge Steam IPC in the host PID namespace.
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            home = self._home(d, self.NATIVE_LIB)
+            empty_run = d / "empty-run"
+            empty_run.mkdir()
+            client_dir = d / "client"
+            client_dir.mkdir()
+            helper_bin = client_dir / "dopamine-steam-helper"
+            helper_bin.write_bytes(b"#!/bin/sh\nexit 0\n")
+            helper_bin.chmod(0o755)
+
+            env_self = {
+                "HOME": str(home),
+                "XDG_RUNTIME_DIR": str(empty_run),
+                "FLATPAK_ID": "io.github.dopamine_apostols.DopamineBH",
+            }
+            with self._namespaces(), mock.patch.object(linux_platform.shutil, "which", return_value="/usr/bin/flatpak-spawn"):
+                probe_helper = linux_platform.probe_steam_client(env_self, client_dir=client_dir)
+            self.assertEqual(probe_helper.host_steam_helper, helper_bin)
+            self.assertEqual(linux_platform.flatpak_steam_policy(probe_helper, "official"), "proceed")
+            self.assertEqual(linux_platform.flatpak_steam_policy(probe_helper, "p2p"), "proceed")
+
+            env_ok, err_ok = self._run_extras("official", probe_helper)
+            self.assertEqual(err_ok, "")
+            self.assertEqual(env_ok.get("DOPAMINE_ONLINE_MODE"), "official")
+            self.assertEqual(env_ok.get("DOPAMINE_STEAM_HELPER"), str(helper_bin))
+            self.assertEqual(env_ok.get("SteamAppId"), "291550")
+
+            env_p2p, err_p2p = self._run_extras("p2p", probe_helper)
+            self.assertEqual(err_p2p, "")
+            self.assertEqual(env_p2p.get("DOPAMINE_ONLINE_MODE"), "p2p")
+            self.assertEqual(env_p2p.get("DOPAMINE_STEAM_HELPER"), str(helper_bin))
+
+            # Flatpak Steam running still blocks/falls back even when the host helper exists.
+            probe_fp_steam = linux_platform.SteamClientProbe(
+                lib=probe_helper.lib,
+                lib_is_flatpak=False,
+                flatpak_steam_running=True,
+                flatpak_pid_isolated=True,
+                self_flatpak_app_id="io.github.dopamine_apostols.DopamineBH",
+                self_pid_isolated=True,
+                host_steam_helper=helper_bin,
+            )
+            self.assertEqual(linux_platform.flatpak_steam_policy(probe_fp_steam, "official"), "offline")
+            self.assertEqual(linux_platform.flatpak_steam_policy(probe_fp_steam, "p2p"), "abort")
+
 
 class TestFlatpakPathSeparation(unittest.TestCase):
     """Read-only /app vs writable $XDG_DATA_HOME separation for Flatpak runs."""

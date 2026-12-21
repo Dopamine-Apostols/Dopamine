@@ -258,6 +258,23 @@ def _resolve_flatpak_builder_cmd(flatpak: str) -> list[str] | None:
     return None
 
 
+def _has_rust_sdk_extension(flatpak: str) -> bool:
+    """Return True when org.freedesktop.Sdk.Extension.rust-stable//<version> is installed."""
+    ref = f"{FLATPAK_RUNTIME}.Extension.rust-stable//{FLATPAK_RUNTIME_VERSION}"
+    for scope in ("--user", "--system"):
+        try:
+            res = subprocess.run(
+                [flatpak, "info", scope, ref],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            continue
+        if res.returncode == 0:
+            return True
+    return False
+
+
 def build_flatpak_bundle(
     root: Path,
     *,
@@ -284,17 +301,49 @@ def build_flatpak_bundle(
 
     root = root.resolve()
     launcher_dir = root / "launcher"
-    studio_bin = launcher_dir / "target" / "release" / STUDIO_BINARY_NAME
+    flatpak_work = root / "build" / "flatpak"
+    use_sdk_rust = _has_rust_sdk_extension(flatpak)
+    if use_sdk_rust:
+        sdk_target_dir = flatpak_work / "cargo-target"
+        studio_bin = sdk_target_dir / "release" / STUDIO_BINARY_NAME
+    else:
+        sdk_target_dir = None
+        studio_bin = launcher_dir / "target" / "release" / STUDIO_BINARY_NAME
 
     if rebuild_launcher or not studio_bin.is_file():
-        cargo = shutil.which("cargo")
-        if not cargo:
-            raise RuntimeError("`cargo` not found on PATH; install Rust to build dopamine-studio-linux.")
-        print("=== [1/4] Building dopamine-studio-linux (release) ===", flush=True)
-        res = subprocess.run(
-            [cargo, "build", "--release", "-p", STUDIO_BINARY_NAME],
-            cwd=launcher_dir,
-        )
+        if use_sdk_rust and sdk_target_dir is not None:
+            cargo_home = Path(os.environ.get("CARGO_HOME") or (Path.home() / ".cargo")).resolve()
+            cargo_home.mkdir(parents=True, exist_ok=True)
+            sdk_target_dir.mkdir(parents=True, exist_ok=True)
+            print(
+                f"=== [1/4] Building dopamine-studio-linux (release, inside {FLATPAK_RUNTIME}//{FLATPAK_RUNTIME_VERSION}) ===",
+                flush=True,
+            )
+            res = subprocess.run(
+                [
+                    flatpak, "run", "--devel",
+                    "--share=network",
+                    f"--filesystem={root}",
+                    f"--filesystem={cargo_home}",
+                    f"--env=CARGO_HOME={cargo_home}",
+                    f"--env=CARGO_TARGET_DIR={sdk_target_dir}",
+                    "--env=PATH=/usr/lib/sdk/rust-stable/bin:/usr/bin:/bin",
+                    "--command=/usr/lib/sdk/rust-stable/bin/cargo",
+                    f"{FLATPAK_RUNTIME}//{FLATPAK_RUNTIME_VERSION}",
+                    "build", "--release", "-p", STUDIO_BINARY_NAME,
+                    "--manifest-path", str(launcher_dir / "Cargo.toml"),
+                ],
+                cwd=launcher_dir,
+            )
+        else:
+            cargo = shutil.which("cargo")
+            if not cargo:
+                raise RuntimeError("`cargo` not found on PATH; install Rust to build dopamine-studio-linux.")
+            print("=== [1/4] Building dopamine-studio-linux (release) ===", flush=True)
+            res = subprocess.run(
+                [cargo, "build", "--release", "-p", STUDIO_BINARY_NAME],
+                cwd=launcher_dir,
+            )
         if res.returncode != 0:
             raise RuntimeError(f"Failed to build {STUDIO_BINARY_NAME} (exit {res.returncode}).")
 
@@ -308,14 +357,14 @@ def build_flatpak_bundle(
                     hi = ".".join(str(x) for x in max(vers))
                     print(
                         f"WARNING: {studio_bin.name} requires GLIBC_{hi} (>= 2.43); "
-                        "it may fail to start inside org.freedesktop.Sdk//25.08. Build on Ubuntu 24.04 (glibc 2.39) for distributable bundles.",
+                        f"it will fail to start inside {FLATPAK_RUNTIME}//{FLATPAK_RUNTIME_VERSION}. "
+                        f"Install `org.freedesktop.Sdk.Extension.rust-stable//{FLATPAK_RUNTIME_VERSION}` or build on Ubuntu 24.04 (glibc 2.39).",
                         flush=True,
                     )
         except OSError:
             pass
 
     print("=== [2/4] Staging hygiene-checked Flatpak build context ===", flush=True)
-    flatpak_work = root / "build" / "flatpak"
     stage_dir = flatpak_work / "stage"
     build_dir = flatpak_work / "build-dir"
     repo_dir = flatpak_work / "repo"

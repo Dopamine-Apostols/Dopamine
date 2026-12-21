@@ -441,6 +441,8 @@ class TestFlatpakPackaging(unittest.TestCase):
         from pipeline import installer_common, installer_flatpak
 
         self.assertIs(installer_flatpak.FORBIDDEN_EXTENSIONS, installer_common.FORBIDDEN_EXTENSIONS)
+        manifest_text = installer_flatpak.manifest_path(ROOT).read_text(encoding="utf-8")
+        self.assertIn("--talk-name=org.freedesktop.Flatpak", manifest_text)
         src = (ROOT / "pipeline" / "installer_flatpak.py").read_text(encoding="utf-8")
         for forbidden in ("installer_windows", "installer_macos"):
             self.assertNotIn(forbidden, src)
@@ -492,6 +494,7 @@ class TestFlatpakPackaging(unittest.TestCase):
             with mock.patch("platform.system", return_value="Linux"), \
                     mock.patch("shutil.which", side_effect=fake_which), \
                     mock.patch("subprocess.run", side_effect=fake_run), \
+                    mock.patch.object(installer_flatpak, "_has_rust_sdk_extension", return_value=False), \
                     mock.patch.object(installer_flatpak, "stage_flatpak_context", return_value=fake_staged), \
                     contextlib.redirect_stdout(io.StringIO()):
                 result = installer_flatpak.build_flatpak_bundle(root)
