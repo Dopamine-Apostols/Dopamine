@@ -1,29 +1,17 @@
-# Portainer / Docker Swarm stack for DopamineBH anonymous telemetry collector.
-#
-# Target endpoint: https://dopamine-telemetry.oscar-labbe.fr/v1/telemetry
-# Multi-arch image (linux/amd64 + linux/arm64) built by .github/workflows/telemetry-image.yml.
-#
-# Notes for this Swarm cluster:
-#   - Pinned to a single node so the SQLite volume stays co-located across restarts.
-#   - Route dopamine-telemetry.oscar-labbe.fr -> http://<node-ip>:8095 via Traefik
-#     file provider (/etc/traefik/dynamic) or Cloudflare Tunnel (cloudflared).
-#   - Disable or anonymize reverse-proxy IP access logs on this vhost to preserve
-#     zero-IP guarantees end-to-end.
-
 version: "3.8"
 
 services:
   collector:
-    image: ghcr.io/dopamine-apostols/dopamine-telemetry:${IMAGE_TAG:-latest}
-    ports:
-      - target: 8080
-        published: ${PUBLISH_PORT:-8095}
-        protocol: tcp
+    image: ghcr.io/dopamine-apostols/dopamine-telemetry:latest
     environment:
       TELEMETRY_DB: /data/telemetry.db
-      TELEMETRY_RATE_LIMIT: ${TELEMETRY_RATE_LIMIT:-20}
-      TELEMETRY_RATE_WINDOW: ${TELEMETRY_RATE_WINDOW:-3600}
+      TELEMETRY_RATE_LIMIT: "20"
+      TELEMETRY_RATE_WINDOW: "3600"
       TRUST_PROXY_HEADERS: "1"
+    networks:
+      internal:
+        aliases:
+          - dopamine-telemetry_collector
     volumes:
       - telemetry_data:/data
     read_only: true
@@ -33,16 +21,28 @@ services:
       replicas: 1
       placement:
         constraints:
-          - node.hostname == ${SWARM_NODE:-instance-20260808-1700}
+          - node.hostname == instance-20260808-1700
       restart_policy:
         condition: on-failure
       update_config:
         order: stop-first
         failure_action: rollback
-      resources:
-        limits:
-          cpus: "0.50"
-          memory: 128M
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN}
+    networks:
+      - internal
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: on-failure
+
+networks:
+  internal:
+    driver: overlay
 
 volumes:
   telemetry_data:
