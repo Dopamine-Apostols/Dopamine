@@ -1,20 +1,20 @@
+"""Tests for Ranked 1v1 overall legend winrate, weapon aggregation, and v1 API pacing."""
+from __future__ import annotations
+
 import re
-import shutil
-import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+_ROOT = Path(__file__).resolve().parents[2]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from pipeline.tests import _helpers
+
+ROOT = _helpers.ROOT
 RUNTIME = ROOT / "engine" / "official" / "runtime"
-
-
-def find_haxe() -> str | None:
-    bundled = ROOT / ".tools" / "haxe" / "haxe"
-    if bundled.exists():
-        return str(bundled)
-    return shutil.which("haxe")
-
 
 STUBS: dict[str, str] = {
     "port/runtime/As3.hx": """package port.runtime;
@@ -25,6 +25,7 @@ class As3 {
         var n = Std.parseFloat(Std.string(v));
         return Math.isNaN(n) ? 0 : Std.int(n);
     }
+    public static function toUInt(v:Dynamic):UInt return cast toInt(v);
     public static function index(arr:Dynamic, idx:Int):Dynamic {
         if (arr == null) return null;
         return arr[idx];
@@ -112,12 +113,12 @@ class URLLoader {
 }
 """,
     "UIManager.hx": """class UIManager {
-    public static function LoadImage2D(file:String):Null<flash.display.BitmapData> return null;
+    public static function LoadImage2D(file:String):Dynamic return null;
     public static function CreateUIObject(name:String, swf:String):Dynamic return null;
 }
 """,
     "GameUtil.hx": """class GameUtil {
-    public static function method_797(path:String, cached:Bool):Null<flash.display.Bitmap> return null;
+    public static function method_797(path:String, cached:Bool):Dynamic return null;
 }
 """,
 }
@@ -248,30 +249,13 @@ class TestRankedWeapons {
 
 class TestRankedWeapons(unittest.TestCase):
     def test_profile_overall_winrate_and_weapon_aggregation(self) -> None:
-        haxe = find_haxe()
-        if not haxe:
-            self.skipTest("haxe binary not found")
+        haxe_bin = _helpers.find_haxe_bin()
+        if haxe_bin is None:
+            self.skipTest("portable haxe not installed")
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            for rel, content in STUBS.items():
-                dest = tmp_path / rel
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_text(content, encoding="utf-8")
-            (tmp_path / "TestRankedWeapons.hx").write_text(TEST_MAIN, encoding="utf-8")
-
-            res = subprocess.run(
-                [
-                    haxe,
-                    "-cp", str(tmp_path),
-                    "-cp", str(RUNTIME),
-                    "--macro", "allowPackage('flash')",
-                    "-main", "TestRankedWeapons",
-                    "--interp",
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+            _helpers.write_files(tmp_path, {**STUBS, "TestRankedWeapons.hx": TEST_MAIN})
+            res = _helpers.run_haxe_interp(haxe_bin, "TestRankedWeapons", [RUNTIME, tmp_path])
             self.assertEqual(res.returncode, 0, f"Haxe --interp failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
 
     def test_no_ffdec_ids_in_ranked_panel_or_line(self) -> None:
