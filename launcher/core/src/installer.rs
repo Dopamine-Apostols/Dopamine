@@ -53,7 +53,7 @@ impl CommonInstallOptions {
             install_dir,
             install_deps: true,
             bootstrap_toolchain: true,
-            telemetry_opt_in: false,
+            telemetry_opt_in: true,
         }
     }
 }
@@ -459,7 +459,7 @@ impl<P: PlatformInstaller> InstallerApp<P> {
                                 ui.add_space(4.0);
                                 ui.checkbox(
                                     &mut self.common.telemetry_opt_in,
-                                    "Share anonymous performance telemetry (opt-in)",
+                                    "Share anonymous performance telemetry",
                                 );
                                 ui.label(
                                     RichText::new(
@@ -784,39 +784,35 @@ mod tests {
         assert!(!parsed.common.install_deps);
         assert!(!parsed.common.bootstrap_toolchain);
         assert!(
-            !parsed.common.telemetry_opt_in,
-            "telemetry must default off"
+            parsed.common.telemetry_opt_in,
+            "installer telemetry option defaults to enabled"
         );
         assert!(mock.extra_flag_seen);
+
+        let opt_out = parse_cli_args(
+            &mut mock,
+            &["setup".into(), "--silent".into(), "--no-telemetry".into()],
+        )
+        .expect("parse opt-out");
+        assert!(!opt_out.common.telemetry_opt_in);
 
         let opt_in = parse_cli_args(
             &mut mock,
             &[
                 "setup".into(),
-                "--silent".into(),
+                "--no-telemetry".into(),
                 "--telemetry-opt-in".into(),
             ],
         )
         .expect("parse opt-in");
         assert!(opt_in.common.telemetry_opt_in);
 
-        let opt_out = parse_cli_args(
-            &mut mock,
-            &[
-                "setup".into(),
-                "--telemetry-opt-in".into(),
-                "--no-telemetry".into(),
-            ],
-        )
-        .expect("parse opt-out");
-        assert!(!opt_out.common.telemetry_opt_in);
-
         assert!(parse_cli_args(&mut mock, &["setup".into(), "--dir".into()]).is_err());
         assert!(parse_cli_args(&mut mock, &["setup".into(), "--unknown".into()]).is_err());
     }
 
     #[test]
-    fn installer_wizard_defaults_telemetry_off_and_renders_headlessly() {
+    fn installer_wizard_defaults_telemetry_on_and_renders_headlessly() {
         let ctx = egui::Context::default();
         apply_theme(&ctx, Color32::from_rgb(56, 189, 248));
         let mock = MockInstaller {
@@ -824,13 +820,13 @@ mod tests {
             succeed: true,
         };
         let common = CommonInstallOptions::with_default_dir(mock.default_install_dir());
-        assert!(!common.telemetry_opt_in);
+        assert!(common.telemetry_opt_in);
         let mut app = InstallerApp::new(mock, common);
         let out = ctx.run(egui::RawInput::default(), |ctx| {
             app.render_ui(ctx);
         });
         assert!(!out.shapes.is_empty());
-        assert!(!app.common.telemetry_opt_in);
+        assert!(app.common.telemetry_opt_in);
     }
 
     #[test]

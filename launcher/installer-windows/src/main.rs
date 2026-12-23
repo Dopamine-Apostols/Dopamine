@@ -128,8 +128,8 @@ impl PlatformInstaller for WindowsInstaller {
                --no-desktop          Skip creating Desktop shortcut\n\
                --no-start-menu       Skip creating Start Menu shortcut\n\
                --no-uninstall-entry  Skip Windows Installed Apps registry entry\n\
-               --telemetry-opt-in    Opt in to anonymous post-session performance telemetry (default: off)\n\
-               --no-telemetry        Explicitly disable anonymous performance telemetry (default)"
+               --telemetry-opt-in    Enable anonymous post-session performance telemetry (default: on)\n\
+               --no-telemetry        Disable anonymous performance telemetry"
         )
     }
 
@@ -274,17 +274,17 @@ mod tests {
         );
         assert!(!cli.common.install_deps);
         assert!(!cli.common.bootstrap_toolchain);
-        assert!(!cli.common.telemetry_opt_in);
+        assert!(cli.common.telemetry_opt_in);
         assert!(!inst.create_start_menu);
         assert!(!inst.create_desktop_shortcut);
         assert!(!inst.register_uninstaller);
 
-        let opt_in = parse_cli_args(
+        let opt_out = parse_cli_args(
             &mut inst,
-            &["bin".into(), "--silent".into(), "--telemetry-opt-in".into()],
+            &["bin".into(), "--silent".into(), "--no-telemetry".into()],
         )
-        .expect("opt-in");
-        assert!(opt_in.common.telemetry_opt_in);
-        assert!(inst.help_text().contains("--telemetry-opt-in"));
+        .expect("opt-out");
+        assert!(!opt_out.common.telemetry_opt_in);
+        assert!(inst.help_text().contains("--no-telemetry"));
     }
 }

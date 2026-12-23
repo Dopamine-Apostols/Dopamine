@@ -4,7 +4,7 @@ DopamineBH includes an **opt-in, zero-PII** post-session performance telemetry p
 
 ## Privacy Guarantees
 
-- **Off by default:** `telemetryOptIn` defaults to `false` in `build/dopamine-config.json`. Nothing is ever transmitted unless you explicitly enable it.
+- **User-controlled:** In raw configs (`build/dopamine-config.json` / git checkouts), `telemetryOptIn` defaults to `false`. The guided OS setup installers pre-check the anonymous telemetry option by default; you can uncheck it during setup, pass `--no-telemetry` for `--silent` installs, or turn it off anytime in Studio (**Settings** or **Telemetry** tab).
 - **Zero PII & zero tracking IDs:** There is no user ID, device ID, session UUID, or cookie. Two sessions from the same machine cannot be linked to a person or account.
 - **Explicitly excluded data:**
   - Steam IDs, Steam usernames, friend lists, or tickets
