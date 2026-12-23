@@ -192,13 +192,20 @@ class RankedPreview {
 
     /** Asks the API for what the game did not send about `line`, then redraws both panels (stale answers are dropped). */
     static function ask(line:RankedLine, other:RankedLine, ticket:Int):Void {
-        if (line.complete() || (line.userId <= 0 && (!line.isTeam || line.teammateId <= 0))) return;
-        RankedStats.fetch(line, function():Void {
-            if (ticket != generation) return;
-            line.opponentElo = other.elo;
-            other.opponentElo = line.elo;
-            for (panel in panels) panel.refresh();
-        });
+        if (!line.complete() && (line.userId > 0 || (line.isTeam && line.teammateId > 0))) {
+            RankedStats.fetch(line, function():Void {
+                if (ticket != generation) return;
+                line.opponentElo = other.elo;
+                other.opponentElo = line.elo;
+                for (panel in panels) panel.refresh();
+            });
+        }
+        if (!line.isTeam && !line.profileComplete() && line.userId > 0 && line.legendId > 0) {
+            RankedStats.fetchProfile(line, function():Void {
+                if (ticket != generation) return;
+                for (panel in panels) panel.refresh();
+            });
+        }
     }
 
     static function describe(line:RankedLine):String {
@@ -326,7 +333,8 @@ class RankedPreview {
         var topLeft = holder.globalToLocal(new Point(0, 0));
         var bottomRight = holder.globalToLocal(new Point(stage.stageWidth, stage.stageHeight));
         var room = Math.min(first.x - topLeft.x, bottomRight.x - (second.x + cardW)) - EDGE_MARGIN;
-        var scale = Math.min(1.0, room / (RankedPanel.WIDTH + GAP));
+        var availH = bottomRight.y - first.y - EDGE_MARGIN;
+        var scale = Math.min(1.0, Math.min(room / (RankedPanel.WIDTH + GAP), availH / RankedPanel.HEIGHT));
         var fits = scale >= MIN_SCALE;
         var leftX = first.x - (GAP + RankedPanel.WIDTH) * scale;
         var rightX = second.x + cardW + GAP * scale;

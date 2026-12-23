@@ -1,5 +1,6 @@
 package bh.platform;
 
+import bh.platform.ProfileStats;
 import flash.display.Bitmap;
 import flash.display.BitmapData;
 import flash.display.DisplayObject;
@@ -28,6 +29,8 @@ class RankedStats {
     static var cacheSize:Int = 0;
     static var teamCache:Map<Int, {at:Int, data:Dynamic}> = new Map();
     static var teamCacheSize:Int = 0;
+    static var allCache:Map<Int, {at:Int, data:Dynamic}> = new Map();
+    static var allCacheSize:Int = 0;
 
     public static function placementGames(isTeam:Bool = false):Int {
         var playlist:Dynamic = isTeam ? PlaylistType.PLAYLIST_RANKED2V2 : PlaylistType.PLAYLIST_RANKED1V1;
@@ -190,6 +193,8 @@ class RankedStats {
                     if (hero.mDisplayName != null) line.legendName = Std.string(hero.mDisplayName);
                     if (hero.mPortrait != null) line.legendPortrait = Std.string(hero.mPortrait);
                     line.legendPortraitFile = portraitSwfOf(hero);
+                    if (hero.mBaseWeapon1 != null) line.weapon1Key = Std.string(hero.mBaseWeapon1);
+                    if (hero.mBaseWeapon2 != null) line.weapon2Key = Std.string(hero.mBaseWeapon2);
                 }
             }
         } catch (_:Dynamic) {}
@@ -380,6 +385,161 @@ class RankedStats {
             teamCacheSize++;
         }
         teamCache.set(userId, {at: now, data: data});
+    }
+
+    public static function allCacheGet(userId:Int, now:Int):Null<Dynamic> {
+        var hit = allCache.get(userId);
+        if (hit == null) return null;
+        var age = now - hit.at;
+        if (age < 0 || age >= CACHE_MS) {
+            allCache.remove(userId);
+            if (allCacheSize > 0) allCacheSize--;
+            return null;
+        }
+        return hit.data;
+    }
+
+    public static function allCachePut(userId:Int, data:Dynamic, now:Int):Void {
+        if (!allCache.exists(userId)) {
+            if (allCacheSize >= CACHE_MAX) {
+                allCache.clear();
+                allCacheSize = 0;
+            }
+            allCacheSize++;
+        }
+        allCache.set(userId, {at: now, data: data});
+    }
+
+    /** Fetches lifetime profile stats (`mode=all`) to fill picked legend overall winrate & weapon details. */
+    public static function fetchProfile(line:RankedLine, done:Void->Void, retriesLeft:Int = 2):Void {
+        if (line == null || line.isTeam || line.userId <= 0 || line.legendId <= 0) return;
+        var queryId = line.userId;
+        var now = port.runtime.As3.getTimer();
+        var cachedProfile = ProfileStats.cacheGet(queryId, now);
+        if (cachedProfile != null && cachedProfile.allDone && !cachedProfile.allFailed) {
+            applyProfileData(line, cachedProfile);
+            line.profileStatus = "";
+            notify(done);
+            return;
+        }
+        var cached = allCacheGet(queryId, now);
+        if (cached != null) {
+            applyAll(line, cached);
+            line.profileStatus = "";
+            notify(done);
+            return;
+        }
+        var url = API + "/v1/player/stats?brawlhalla_id=" + queryId + "&mode=all";
+        var request = new URLRequest(url);
+        request.requestHeaders = [new URLRequestHeader("Accept", "application/json"), new URLRequestHeader("User-Agent", "DopamineBH")];
+        var loader = new URLLoader();
+        var status = 0;
+        line.profileStatus = "loading";
+        loader.addEventListener("httpStatus", function(e:Dynamic):Void {
+            try {
+                status = port.runtime.As3.toInt(e.status);
+            } catch (_:Dynamic) {}
+        });
+        loader.addEventListener("complete", function(_:Dynamic):Void {
+            try {
+                var parsed:Dynamic = haxe.Json.parse(Std.string(loader.data));
+                allCachePut(queryId, parsed, port.runtime.As3.getTimer());
+                applyAll(line, parsed);
+                line.profileStatus = "";
+            } catch (e:Dynamic) {
+                line.profileStatus = "failed";
+                Platform.log("ranked stats: unreadable profile reply for player " + queryId);
+            }
+            notify(done);
+        });
+        loader.addEventListener("ioError", function(e:Dynamic):Void {
+            try {
+                if (retriesLeft > 0 && (status == 404 || status == 502 || status == 503 || status == 429 || status == 0)) {
+                    #if eval
+                    fetchProfile(line, done, retriesLeft - 1);
+                    #else
+                    haxe.Timer.delay(function():Void {
+                        try fetchProfile(line, done, retriesLeft - 1) catch (_:Dynamic) {}
+                    }, RETRY_MS);
+                    #end
+                    return;
+                }
+                line.profileStatus = "failed";
+                var errText = errorDetail(e);
+                Platform.log("ranked stats: profile API answered HTTP " + status + " for player " + queryId
+                    + (errText != "" ? " [" + errText + "]" : ""));
+            } catch (_:Dynamic) {}
+            notify(done);
+        });
+        try {
+            loader.load(request);
+        } catch (e:Dynamic) {
+            line.profileStatus = "failed";
+            Platform.log("ranked stats: profile request not sent: " + Std.string(e));
+        }
+    }
+
+    /** Parses a `/v1/player/stats?mode=all` payload via ProfileStatsParser to populate legend overall WR and weapon stats. */
+    public static function applyAll(line:RankedLine, data:Dynamic):Void {
+        if (line == null || data == null || !Reflect.isObject(data)) return;
+        var profile = new ProfileData(line.userId, line.name);
+        ProfileStatsParser.applyAllStats(profile, data);
+        applyProfileData(line, profile);
+    }
+
+    public static function applyProfileData(line:RankedLine, profile:ProfileData):Void {
+        if (line == null || profile == null) return;
+        if (line.legendId > 0) {
+            var foundLegend = false;
+            for (leg in profile.legends) {
+                if (leg.legendId != line.legendId) continue;
+                line.legendAllGames = leg.games >= 0 ? leg.games : 0;
+                line.legendAllWins = leg.wins >= 0 ? leg.wins : 0;
+                if (line.weapon1Key == "" && leg.weapon1 != "") line.weapon1Key = leg.weapon1;
+                if (line.weapon2Key == "" && leg.weapon2 != "") line.weapon2Key = leg.weapon2;
+                foundLegend = true;
+                break;
+            }
+            if (!foundLegend) {
+                line.legendAllGames = 0;
+                line.legendAllWins = 0;
+            }
+        }
+        applyWeaponFromProfile(line, profile, 1, line.weapon1Key);
+        applyWeaponFromProfile(line, profile, 2, line.weapon2Key);
+    }
+
+    static function applyWeaponFromProfile(line:RankedLine, profile:ProfileData, slot:Int, key:String):Void {
+        if (key == null || key == "") return;
+        var needle = key.toLowerCase();
+        var games = 0;
+        var wins = 0;
+        var dps = 0.0;
+        var kos = 0;
+        var time = 0.0;
+        for (w in profile.weapons) {
+            if (w.weaponKey != null && w.weaponKey.toLowerCase() == needle) {
+                games = w.games >= 0 ? w.games : 0;
+                wins = w.wins >= 0 ? w.wins : 0;
+                dps = w.dps();
+                kos = w.kos >= 0 ? w.kos : 0;
+                time = w.timeHeld >= 0 ? w.timeHeld : 0.0;
+                break;
+            }
+        }
+        if (slot == 1) {
+            line.weapon1Games = games;
+            line.weapon1Wins = wins;
+            line.weapon1Dps = dps;
+            line.weapon1Kos = kos;
+            line.weapon1Time = time;
+        } else {
+            line.weapon2Games = games;
+            line.weapon2Wins = wins;
+            line.weapon2Dps = dps;
+            line.weapon2Kos = kos;
+            line.weapon2Time = time;
+        }
     }
 
     /** Fills what `line` is missing from the keyless Brawlhalla v1 API, then calls `done` (on the main thread). */
