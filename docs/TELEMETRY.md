@@ -81,7 +81,7 @@ Every submitted JSON document contains **exactly** these 32 scalar fields and no
 
 ### Session-Wide Measurement
 
-`DopaminePerf.hx` maintains a static, zero-allocation 315-bucket piecewise-linear frame-time histogram (0.1 ms resolution up to 20 ms, 0.5 ms up to 50 ms, 10 ms up to 500 ms, 500 ms up to 5,000 ms) alongside running peak RSS and mean CPU/GPU accumulators. This ensures post-session summaries reflect the full session rather than only the last 600 frames before exit. Older client binaries without the `session` sub-object fall back gracefully to the top-level rolling fields.
+`DopaminePerf.hx` maintains a static, zero-allocation 315-bucket piecewise-linear frame-time histogram (0.1 ms resolution up to 20 ms, 0.5 ms up to 50 ms, 10 ms up to 500 ms, 500 ms up to 5,000 ms) alongside running peak RSS and mean CPU/GPU accumulators. Session recording stays paused during startup until 2 seconds after the Main Menu first becomes active (15-second fallback) and pauses during match loading screens so launch/load stalls never distort 1% lows or hitch counts. Older client binaries without the `session` sub-object fall back gracefully to the top-level rolling fields.
 
 ## Self-Hosted Collector (`infra/telemetry-collector/`)
 

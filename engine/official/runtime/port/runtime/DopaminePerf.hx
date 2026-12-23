@@ -20,6 +20,8 @@ class DopaminePerf {
     static inline var HIST_B2_END = 305; // [50, 500) ms @ 10 ms
     static inline var HIST_B3_END = 314; // [500, 5000) ms @ 500 ms
     static inline var HIST_SIZE = 315;
+    static inline var SESSION_POST_MENU_SETTLE_SEC = 2.0;
+    static inline var SESSION_FALLBACK_WARMUP_SEC = 15.0;
 
     static var samples:haxe.ds.Vector<Float> = new haxe.ds.Vector<Float>(RING_SIZE);
     static var scratch:Array<Float> = [for (_ in 0...RING_SIZE) 0.0];
@@ -40,6 +42,8 @@ class DopaminePerf {
     static var sessionCpuSamples:Int = 0;
     static var sessionGpuSum:Float = 0.0;
     static var sessionGpuSamples:Int = 0;
+    static var sessionReadyAt:Float = -1.0;
+    public static var sessionPaused:Bool = false;
 
     public static var fps(default, null):Float = 0.0;
     public static var lastFrameMs(default, null):Float = 0.0;
@@ -78,6 +82,8 @@ class DopaminePerf {
         startedAt = nowSeconds();
         lastFlushAt = startedAt;
         lastSysSampleAt = startedAt - 1.0;
+        sessionReadyAt = -1.0;
+        sessionPaused = false;
         var rt = Sys.getEnv("DOPAMINE_REALTIME_QOS") != "0" ? 1 : 0;
         var ok = boostThread(rt);
         // Prime CPU delta baseline on startup
@@ -168,7 +174,9 @@ class DopaminePerf {
         var st = hl.Gc.stats();
         gcMb = st.currentMemory / 1048576.0;
         #end
-        recordSessionSystemSample(cpuPercent, gpuPercent, rssMb);
+        if (isSessionRecording(now)) {
+            recordSessionSystemSample(cpuPercent, gpuPercent, rssMb);
+        }
     }
 
     public static function resetSessionStats():Void {
@@ -182,6 +190,23 @@ class DopaminePerf {
         sessionCpuSamples = 0;
         sessionGpuSum = 0.0;
         sessionGpuSamples = 0;
+        sessionReadyAt = -1.0;
+        sessionPaused = false;
+    }
+
+    /** Signal that the Main Menu is active; session recording begins after a short settle delay. */
+    public static function markMainMenuReady(?now:Float):Void {
+        if (sessionReadyAt < 0.0) {
+            var t = now != null ? now : nowSeconds();
+            sessionReadyAt = t + SESSION_POST_MENU_SETTLE_SEC;
+        }
+    }
+
+    /** True once boot/menu warmup has finished and the client is not on a loading screen. */
+    public static function isSessionRecording(now:Float):Bool {
+        if (sessionPaused) return false;
+        if (sessionReadyAt >= 0.0) return now >= sessionReadyAt;
+        return startedAt > 0.0 && (now - startedAt) >= SESSION_FALLBACK_WARMUP_SEC;
     }
 
     public static function histBucketForMs(dtMs:Float):Int {
@@ -317,7 +342,9 @@ class DopaminePerf {
                 sampleIndex = (sampleIndex + 1) % RING_SIZE;
                 if (sampleCount < RING_SIZE) sampleCount++;
                 if (dtMs > 25.0) hitches++;
-                recordSessionFrameMs(dtMs);
+                if (isSessionRecording(now)) {
+                    recordSessionFrameMs(dtMs);
+                }
                 if (benchCsvPath != null && benchRecording) {
                     benchFrames.push((now - benchWindowStart) * 1000.0);
                     benchFrames.push(dtMs);

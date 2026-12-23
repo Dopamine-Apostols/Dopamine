@@ -390,9 +390,9 @@ mod tests {
             "--no-desktop",
             "--telemetry-opt-in",
         ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         let mut inst2 = LinuxInstaller::new();
         let parsed2 = parse_cli_args(&mut inst2, &wine_on).expect("parse ok");
         assert!(inst2.with_wine);

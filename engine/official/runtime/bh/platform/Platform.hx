@@ -8,6 +8,7 @@ class Platform {
     public static var matchRunning:Bool = false;
 
     static var started = false;
+    static var mainMenuSeen = false;
 
     public static function init():Void {
         if (started) return;
@@ -30,6 +31,7 @@ class Platform {
             if (bh.platform.net.P2PSession.isActive()) bh.platform.net.P2PSession.stop();
         };
         safeInit("DiscordPresenceMod", bh.mods.discordpresence.DiscordPresenceMod.register);
+        Hooks.frameStarting.add(onFrameStarting);
         Hooks.frameStarting.add(port.runtime.NcTrainLink.tick);
         Hooks.beforeSimulation.add(bh.platform.net.P2PSession.beforeSimulation);
         Hooks.inputsFlushed.add(bh.platform.net.P2PSession.onInputsFlushed);
@@ -49,6 +51,24 @@ class Platform {
         var state:UInt = port.runtime.As3.toUInt(core.gameState);
         var flags:UInt = port.runtime.As3.toUInt(core.mGameState);
         return runningIn(state, flags) && !(state == MATCH_RUNNING && (flags & ONLINE_LOADING) != 0);
+    }
+
+    static function onFrameStarting():Void {
+        if (!mainMenuSeen) {
+            var menu:Dynamic = ScreenManager.screenMainMenu;
+            if (menu != null && port.runtime.As3.toBool(menu.isActive)) {
+                mainMenuSeen = true;
+                port.runtime.DopaminePerf.markMainMenuReady();
+            }
+        }
+        var core:Dynamic = ScreenManager.owner;
+        var loading = false;
+        if (core != null) {
+            var state:UInt = port.runtime.As3.toUInt(core.gameState);
+            var flags:UInt = port.runtime.As3.toUInt(core.mGameState);
+            loading = state == MATCH_RUNNING && (flags & ONLINE_LOADING) != 0;
+        }
+        port.runtime.DopaminePerf.sessionPaused = loading;
     }
 
     static function onGameStateChanging(from:UInt, to:UInt):Void {

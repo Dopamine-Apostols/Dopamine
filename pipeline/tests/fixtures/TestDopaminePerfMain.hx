@@ -54,11 +54,26 @@ class TestDopaminePerfMain {
         assertClose(s.cpuPercentAvg, 30.0, 0.1, "mean CPU 30.0%");
         assertClose(s.gpuPercentAvg, 40.0, 0.1, "mean GPU 40.0%");
 
-        // 3. flushTelemetry writes legacy fields + session sub-object
+        // 3. Boot warmup & loading-screen gating exclude launch stalls from session stats
         var outDir = Sys.getEnv("DOPAMINE_TEST_STORAGE");
         assert(outDir != null && outDir != "", "DOPAMINE_TEST_STORAGE set");
         DopaminePerf.init(outDir);
-        DopaminePerf.flushTelemetry(DopaminePerf.startedAt + 45.0);
+        var t0 = DopaminePerf.startedAt;
+        assert(!DopaminePerf.isSessionRecording(t0 + 1.0), "boot frame at +1s excluded");
+        assert(!DopaminePerf.isSessionRecording(t0 + 14.9), "boot frame before 15s fallback excluded");
+        assert(DopaminePerf.isSessionRecording(t0 + 15.0), "15s fallback enables recording when menu hook absent");
+
+        // Explicit main-menu signal enables recording 2s after menu appears
+        DopaminePerf.markMainMenuReady(t0 + 4.0);
+        assert(!DopaminePerf.isSessionRecording(t0 + 5.9), "within 2s post-menu settle window excluded");
+        assert(DopaminePerf.isSessionRecording(t0 + 6.0), "recording active 2s after main menu");
+        DopaminePerf.sessionPaused = true;
+        assert(!DopaminePerf.isSessionRecording(t0 + 10.0), "paused during match loading screen");
+        DopaminePerf.sessionPaused = false;
+        assert(DopaminePerf.isSessionRecording(t0 + 10.0), "resumes once loading screen ends");
+
+        // 4. flushTelemetry writes legacy fields + session sub-object
+        DopaminePerf.flushTelemetry(t0 + 45.0);
         var outPath = haxe.io.Path.join([outDir, "dopamine-telemetry.json"]);
         assert(sys.FileSystem.exists(outPath), "telemetry JSON created");
         var parsed:Dynamic = haxe.Json.parse(sys.io.File.getContent(outPath));

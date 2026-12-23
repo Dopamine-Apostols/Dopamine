@@ -791,7 +791,11 @@ mod tests {
 
         let opt_in = parse_cli_args(
             &mut mock,
-            &["setup".into(), "--silent".into(), "--telemetry-opt-in".into()],
+            &[
+                "setup".into(),
+                "--silent".into(),
+                "--telemetry-opt-in".into(),
+            ],
         )
         .expect("parse opt-in");
         assert!(opt_in.common.telemetry_opt_in);

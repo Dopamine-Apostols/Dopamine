@@ -1207,7 +1207,10 @@ mod tests {
         assert_eq!(roundtrip.effective_online_mode(), "p2p");
         assert!(!parsed.macos.metal_hud);
         assert_eq!(parsed.windows.gc_thread_priority, "normal");
-        assert!(!parsed.telemetry_opt_in, "telemetry must default to opt-out");
+        assert!(
+            !parsed.telemetry_opt_in,
+            "telemetry must default to opt-out"
+        );
 
         let mut opted_in = parsed.clone();
         opted_in.telemetry_opt_in = true;
