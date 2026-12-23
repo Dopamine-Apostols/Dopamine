@@ -8,6 +8,7 @@ services:
       TELEMETRY_RATE_LIMIT: "20"
       TELEMETRY_RATE_WINDOW: "3600"
       TRUST_PROXY_HEADERS: "1"
+      DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}
     networks:
       internal:
         aliases:

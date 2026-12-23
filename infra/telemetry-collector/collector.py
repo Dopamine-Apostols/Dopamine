@@ -12,12 +12,15 @@ import hmac
 import json
 import math
 import os
+import queue
 import re
 import secrets
 import signal
 import sqlite3
 import threading
 import time
+import urllib.error
+import urllib.request
 from collections import deque
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -290,6 +293,183 @@ class TelemetryStore:
             self._conn.close()
 
 
+def _fmt_pct(val: float) -> str:
+    return f"{val:.1f}%" if val >= 0.0 else "n/a"
+
+
+def build_discord_webhook_body(payload: dict[str, Any]) -> dict[str, Any]:
+    """Format an anonymous telemetry payload as a compact Discord webhook embed."""
+    os_label = {"linux": "Linux", "macos": "macOS", "windows": "Windows"}.get(
+        payload["os"], payload["os"]
+    )
+    fps_cap = int(payload["fpsCap"])
+    cap_str = f"{fps_cap} cap" if fps_cap > 0 else "uncapped"
+    session_min = float(payload["sessionSec"]) / 60.0
+    hitches = int(payload["hitches"])
+    healthy = hitches == 0 and (fps_cap == 0 or float(payload["fpsOnePercentLow"]) >= fps_cap * 0.85)
+    color = 0x22C55E if healthy else 0xF59E0B
+
+    flags = [
+        f"VSync={'on' if payload['vsync'] else 'off'}",
+        f"Pacer={'on' if payload['precisionPacer'] else 'off'}",
+        f"DirectPresent={'on' if payload['directPresent'] else 'off'}",
+        f"GCDefer={'on' if payload['gcDeferInMatch'] else 'off'}",
+        f"Mods={'on' if payload['modsActive'] else 'off'}",
+    ]
+    return {
+        "username": "DopamineBH Telemetry",
+        "embeds": [
+            {
+                "title": (
+                    f"DopamineBH v{payload['dopamineVersion']} · {os_label} ({payload['arch']})"
+                ),
+                "color": color,
+                "fields": [
+                    {
+                        "name": "Performance",
+                        "value": (
+                            f"**{payload['fpsAvg']} FPS** avg · **{payload['fpsOnePercentLow']} FPS** 1% low "
+                            f"({cap_str})"
+                        ),
+                        "inline": False,
+                    },
+                    {
+                        "name": "Frame Times",
+                        "value": (
+                            f"p50 `{payload['frameMsP50']} ms` · p95 `{payload['frameMsP95']} ms` · "
+                            f"p99 `{payload['frameMsP99']} ms` · max `{payload['frameMsMax']} ms`"
+                        ),
+                        "inline": False,
+                    },
+                    {
+                        "name": "Session",
+                        "value": f"{session_min:.1f} min · {payload['totalFrames']:,} frames · {hitches} hitches",
+                        "inline": True,
+                    },
+                    {
+                        "name": "Resources",
+                        "value": (
+                            f"RSS `{payload['rssMbPeak']} MiB` · CPU `{_fmt_pct(float(payload['cpuPercentAvg']))}` · "
+                            f"GPU `{_fmt_pct(float(payload['gpuPercentAvg']))}`"
+                        ),
+                        "inline": True,
+                    },
+                    {
+                        "name": "Hardware",
+                        "value": (
+                            f"{payload['cpuFamily']} ({payload['cpuCores']}c)\n"
+                            f"{payload['gpuVendor']} · {payload['gpuFamily']}"
+                        ),
+                        "inline": False,
+                    },
+                    {
+                        "name": "Runtime",
+                        "value": (
+                            f"{os_label} `{payload['osVersion']}` ({payload['packaging']}) · "
+                            f"`{payload['renderer']}` · `{payload['audioMode']}` · `{payload['displayMode']}`\n"
+                            f"Brawlhalla `{payload['brawlhallaVersion']}` · " + " · ".join(flags)
+                        ),
+                        "inline": False,
+                    },
+                ],
+                "footer": {
+                    "text": f"Anonymous opt-in telemetry · schema v{payload['schemaVersion']}"
+                },
+            }
+        ],
+    }
+
+
+class DiscordNotifier:
+    """Bounded async background worker that forwards accepted sessions to a Discord webhook."""
+
+    def __init__(
+        self,
+        webhook_url: str,
+        *,
+        timeout: float = 4.0,
+        max_queue: int = 100,
+        min_interval_sec: float = 0.5,
+        allow_http: bool = False,
+    ) -> None:
+        cleaned = webhook_url.strip()
+        valid_scheme = cleaned.startswith("https://") or (allow_http and cleaned.startswith("http://"))
+        self.webhook_url = cleaned if valid_scheme else ""
+        self.timeout = timeout
+        self.min_interval_sec = max(0.0, min_interval_sec)
+        self._queue: queue.Queue[dict[str, Any] | None] = queue.Queue(maxsize=max(1, max_queue))
+        self._thread: threading.Thread | None = None
+        if self.webhook_url:
+            self._thread = threading.Thread(target=self._run, name="discord-notifier", daemon=True)
+            self._thread.start()
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.webhook_url)
+
+    def enqueue(self, payload: dict[str, Any]) -> bool:
+        if not self.webhook_url:
+            return False
+        try:
+            self._queue.put_nowait(dict(payload))
+            return True
+        except queue.Full:
+            return False
+
+    def _post_once(self, body: bytes) -> None:
+        req = urllib.request.Request(
+            self.webhook_url,
+            data=body,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": "DopamineBH-Telemetry-Collector/1",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout):
+                pass
+        except urllib.error.HTTPError as e:
+            retry_after = e.headers.get("Retry-After") if e.headers else None
+            code = e.code
+            e.close()
+            if code == 429 and retry_after:
+                try:
+                    wait = min(5.0, max(0.5, float(retry_after)))
+                    time.sleep(wait)
+                    with urllib.request.urlopen(req, timeout=self.timeout):
+                        pass
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def _run(self) -> None:
+        while True:
+            item = self._queue.get()
+            if item is None:
+                self._queue.task_done()
+                break
+            try:
+                body = json.dumps(build_discord_webhook_body(item), separators=(",", ":")).encode("utf-8")
+                self._post_once(body)
+            except Exception:
+                pass
+            finally:
+                self._queue.task_done()
+            if self.min_interval_sec > 0.0:
+                time.sleep(self.min_interval_sec)
+
+    def close(self, timeout: float = 2.0) -> None:
+        if self._thread is None:
+            return
+        try:
+            self._queue.put_nowait(None)
+        except queue.Full:
+            pass
+        self._thread.join(timeout=timeout)
+
+
 class TelemetryHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -301,10 +481,12 @@ class TelemetryHTTPServer(ThreadingHTTPServer):
         limiter: EphemeralRateLimiter,
         *,
         trust_proxy_headers: bool = True,
+        notifier: DiscordNotifier | None = None,
     ) -> None:
         self.store = store
         self.limiter = limiter
         self.trust_proxy_headers = trust_proxy_headers
+        self.notifier = notifier
         super().__init__(server_address, TelemetryHandler)
 
 
@@ -399,6 +581,9 @@ class TelemetryHandler(BaseHTTPRequestHandler):
             self._send_json(500, {"error": "storage error"})
             return
 
+        if self.server.notifier is not None:
+            self.server.notifier.enqueue(payload)
+
         self._send_json(202, {"status": "accepted"})
 
 
@@ -409,10 +594,18 @@ def main() -> int:
     rate_limit = int(os.environ.get("TELEMETRY_RATE_LIMIT", "20"))
     rate_window = float(os.environ.get("TELEMETRY_RATE_WINDOW", "3600"))
     trust_proxy = os.environ.get("TRUST_PROXY_HEADERS", "1") != "0"
+    discord_webhook = os.environ.get("DISCORD_WEBHOOK_URL", "")
 
     store = TelemetryStore(db_path)
     limiter = EphemeralRateLimiter(max_requests=rate_limit, window_sec=rate_window)
-    server = TelemetryHTTPServer((host, port), store, limiter, trust_proxy_headers=trust_proxy)
+    notifier = DiscordNotifier(discord_webhook)
+    server = TelemetryHTTPServer(
+        (host, port),
+        store,
+        limiter,
+        trust_proxy_headers=trust_proxy,
+        notifier=notifier,
+    )
 
     def _stop(_signum: int, _frame: Any) -> None:
         threading.Thread(target=server.shutdown, daemon=True).start()
@@ -420,11 +613,15 @@ def main() -> int:
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
 
-    print(f"dopamine-telemetry listening on {host}:{port} db={db_path}", flush=True)
+    print(
+        f"dopamine-telemetry listening on {host}:{port} db={db_path} discord={'on' if notifier.enabled else 'off'}",
+        flush=True,
+    )
     try:
         server.serve_forever()
     finally:
         server.server_close()
+        notifier.close()
         store.close()
     return 0
 

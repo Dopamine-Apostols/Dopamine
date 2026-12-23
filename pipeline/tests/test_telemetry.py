@@ -387,6 +387,62 @@ class TestCollectorEndToEnd(unittest.TestCase):
         self.assertIn("Total sessions: 1", res.stdout)
         self.assertIn("opengl", res.stdout)
 
+    def test_discord_webhook_receives_embed_async_without_blocking(self) -> None:
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        received: list[dict] = []
+        done = threading.Event()
+
+        class _HookHandler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                del format, args
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(length)
+                received.append(json.loads(body.decode("utf-8")))
+                self.send_response(204)
+                self.end_headers()
+                done.set()
+
+        hook_srv = HTTPServer(("127.0.0.1", 0), _HookHandler)
+        hook_port = hook_srv.server_address[1]
+        hook_thread = threading.Thread(target=hook_srv.serve_forever, daemon=True)
+        hook_thread.start()
+
+        notifier = self.collector.DiscordNotifier(
+            f"http://127.0.0.1:{hook_port}/webhook",
+            timeout=2.0,
+            min_interval_sec=0.0,
+            allow_http=True,
+        )
+        self.server.notifier = notifier
+        try:
+            # Verify HTTP-only URL is rejected by default in production
+            self.assertFalse(self.collector.DiscordNotifier("http://example.com/hook").enabled)
+            self.assertTrue(notifier.enabled)
+
+            sent = telemetry.send_payload(
+                _sample_valid_payload(),
+                url=self._url("/v1/telemetry"),
+                timeout=2.0,
+                allow_http=True,
+            )
+            self.assertTrue(sent)
+            self.assertTrue(done.wait(timeout=3.0), "Discord webhook was not invoked")
+            self.assertEqual(len(received), 1)
+            embed = received[0]["embeds"][0]
+            self.assertIn("DopamineBH v0.9.9", embed["title"])
+            blob = json.dumps(embed)
+            self.assertIn("119.9 FPS", blob)
+            self.assertIn("Radeon RX 6800 XT", blob)
+            self.assertNotIn("127.0.0.1", blob)
+        finally:
+            self.server.notifier = None
+            notifier.close()
+            hook_srv.shutdown()
+            hook_srv.server_close()
+
 
 class TestDopaminePerfHaxeSessionHistogram(unittest.TestCase):
     def test_dopamine_perf_session_histogram_haxe_interp(self) -> None:
