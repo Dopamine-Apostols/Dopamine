@@ -228,6 +228,19 @@ class TestRankedWeapons {
         RankedStats.allCachePut(42, payload, 10000);
         assertEq(RankedStats.allCacheGet(42, 50000) != null, true, "allCache hit within TTL");
         assertEq(RankedStats.allCacheGet(42, 100000) == null, true, "allCache expired after 90s");
+
+        // 4. Request pacing spaces burst calls by 150ms and backs off retries.
+        RankedStats.clearCache();
+        assertEq(RankedStats.reserveSlot(1000, 0), 0, "first burst slot immediate");
+        assertEq(RankedStats.reserveSlot(1000, 0), 150, "second burst slot spaced 150ms");
+        assertEq(RankedStats.reserveSlot(1000, 0), 300, "third burst slot spaced 300ms");
+        assertEq(RankedStats.reserveSlot(1000, 0), 450, "fourth burst slot spaced 450ms");
+        assertEq(RankedStats.reserveSlot(2000, 0), 0, "slot resets once clock passes queue");
+        assertEq(RankedStats.isRetryable(429), true, "429 retryable");
+        assertEq(RankedStats.isRetryable(500), true, "500 retryable");
+        assertEq(RankedStats.isRetryable(400), false, "400 not retryable");
+        assertEq(RankedStats.retryDelay(429, 3), 1500, "429 first retry delay");
+        assertEq(RankedStats.retryDelay(503, 2), 1500, "503 second retry backoff");
     }
 }
 """

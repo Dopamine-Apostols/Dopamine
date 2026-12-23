@@ -111,8 +111,11 @@ class RankedPreview {
 
         Platform.log("ranked preview: " + describe(left) + " vs " + describe(right));
         var ticket = ++generation;
-        ask(left, right, ticket);
-        ask(right, left, ticket);
+        // Queue ranked stats before lifetime profiles so Elo/rank always populate first under API pacing.
+        askRanked(left, right, ticket);
+        askRanked(right, left, ticket);
+        askProfile(left, ticket);
+        askProfile(right, ticket);
         for (panel in panels) panel.refresh();
     }
 
@@ -191,7 +194,7 @@ class RankedPreview {
     }
 
     /** Asks the API for what the game did not send about `line`, then redraws both panels (stale answers are dropped). */
-    static function ask(line:RankedLine, other:RankedLine, ticket:Int):Void {
+    static function askRanked(line:RankedLine, other:RankedLine, ticket:Int):Void {
         if (!line.complete() && (line.userId > 0 || (line.isTeam && line.teammateId > 0))) {
             RankedStats.fetch(line, function():Void {
                 if (ticket != generation) return;
@@ -200,6 +203,9 @@ class RankedPreview {
                 for (panel in panels) panel.refresh();
             });
         }
+    }
+
+    static function askProfile(line:RankedLine, ticket:Int):Void {
         if (!line.isTeam && !line.profileComplete() && line.userId > 0 && line.legendId > 0) {
             RankedStats.fetchProfile(line, function():Void {
                 if (ticket != generation) return;

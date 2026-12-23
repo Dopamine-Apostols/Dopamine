@@ -19,7 +19,8 @@ import flash.net.URLRequestHeader;
 class RankedStats {
     static inline var API = "https://api.brawlhalla.com";
     static inline var BANNER_DIR = "images/UI/RankedBanner";
-    static inline var RETRY_MS:Int = 1000;
+    static inline var REQUEST_GAP_MS:Int = 150;
+    static inline var MAX_RETRIES:Int = 3;
     static inline var CACHE_MS:Int = 90000;
     static inline var CACHE_MAX:Int = 256;
 
@@ -31,6 +32,55 @@ class RankedStats {
     static var teamCacheSize:Int = 0;
     static var allCache:Map<Int, {at:Int, data:Dynamic}> = new Map();
     static var allCacheSize:Int = 0;
+    static var nextRequestAt:Int = 0;
+
+    public static function clearCache():Void {
+        cache.clear();
+        cacheSize = 0;
+        teamCache.clear();
+        teamCacheSize = 0;
+        allCache.clear();
+        allCacheSize = 0;
+        nextRequestAt = 0;
+    }
+
+    /** Computes delay (ms) until the next paced HTTP slot, advancing `nextRequestAt` to prevent v1 API bursts. */
+    public static function reserveSlot(now:Int, minDelayMs:Int = 0):Int {
+        var earliest = now + (minDelayMs > 0 ? minDelayMs : 0);
+        var slot = earliest > nextRequestAt ? earliest : nextRequestAt;
+        nextRequestAt = slot + REQUEST_GAP_MS;
+        return slot - now;
+    }
+
+    static function scheduleRequest(minDelayMs:Int, fn:Void->Void):Void {
+        var delay = reserveSlot(port.runtime.As3.getTimer(), minDelayMs);
+        #if eval
+        fn();
+        #else
+        if (delay <= 0) {
+            fn();
+            return;
+        }
+        try {
+            haxe.Timer.delay(function():Void {
+                try fn() catch (e:Dynamic) Platform.log("ranked stats: " + Std.string(e));
+            }, delay);
+        } catch (_:Dynamic) {
+            fn();
+        }
+        #end
+    }
+
+    public static function isRetryable(status:Int):Bool {
+        return status == 0 || status == 404 || status == 429 || (status >= 500 && status < 600);
+    }
+
+    public static function retryDelay(status:Int, retriesLeft:Int):Int {
+        var attempt = MAX_RETRIES - retriesLeft;
+        if (attempt < 0) attempt = 0;
+        var base = status == 429 ? 1500 : 750;
+        return base * (attempt + 1);
+    }
 
     public static function placementGames(isTeam:Bool = false):Int {
         var playlist:Dynamic = isTeam ? PlaylistType.PLAYLIST_RANKED2V2 : PlaylistType.PLAYLIST_RANKED1V1;
@@ -411,7 +461,7 @@ class RankedStats {
     }
 
     /** Fetches lifetime profile stats (`mode=all`) to fill picked legend overall winrate & weapon details. */
-    public static function fetchProfile(line:RankedLine, done:Void->Void, retriesLeft:Int = 2):Void {
+    public static function fetchProfile(line:RankedLine, done:Void->Void, retriesLeft:Int = MAX_RETRIES):Void {
         if (line == null || line.isTeam || line.userId <= 0 || line.legendId <= 0) return;
         var queryId = line.userId;
         var now = port.runtime.As3.getTimer();
@@ -429,54 +479,60 @@ class RankedStats {
             notify(done);
             return;
         }
-        var url = API + "/v1/player/stats?brawlhalla_id=" + queryId + "&mode=all";
-        var request = new URLRequest(url);
-        request.requestHeaders = [new URLRequestHeader("Accept", "application/json"), new URLRequestHeader("User-Agent", "DopamineBH")];
-        var loader = new URLLoader();
-        var status = 0;
         line.profileStatus = "loading";
-        loader.addEventListener("httpStatus", function(e:Dynamic):Void {
+        scheduleRequest(0, function():Void {
+            var url = API + "/v1/player/stats?brawlhalla_id=" + queryId + "&mode=all";
+            var request = new URLRequest(url);
+            request.requestHeaders = [new URLRequestHeader("Accept", "application/json"), new URLRequestHeader("User-Agent", "DopamineBH")];
+            var loader = new URLLoader();
+            var status = 0;
+            loader.addEventListener("httpStatus", function(e:Dynamic):Void {
+                try {
+                    status = port.runtime.As3.toInt(e.status);
+                } catch (_:Dynamic) {}
+            });
+            loader.addEventListener("complete", function(_:Dynamic):Void {
+                try {
+                    var parsed:Dynamic = haxe.Json.parse(Std.string(loader.data));
+                    allCachePut(queryId, parsed, port.runtime.As3.getTimer());
+                    applyAll(line, parsed);
+                    line.profileStatus = "";
+                } catch (e:Dynamic) {
+                    if (retriesLeft > 0) {
+                        scheduleRequest(retryDelay(status, retriesLeft), function():Void {
+                            fetchProfile(line, done, retriesLeft - 1);
+                        });
+                        return;
+                    }
+                    line.profileStatus = "failed";
+                    Platform.log("ranked stats: unreadable profile reply for player " + queryId);
+                }
+                notify(done);
+            });
+            loader.addEventListener("ioError", function(e:Dynamic):Void {
+                try {
+                    if (retriesLeft > 0 && isRetryable(status)) {
+                        scheduleRequest(retryDelay(status, retriesLeft), function():Void {
+                            fetchProfile(line, done, retriesLeft - 1);
+                        });
+                        return;
+                    }
+                    line.profileStatus = "failed";
+                    var errText = errorDetail(e);
+                    Platform.log("ranked stats: profile API answered HTTP " + status + " for player " + queryId
+                        + (status == 429 ? " (rate limited)" : "")
+                        + (errText != "" ? " [" + errText + "]" : ""));
+                } catch (_:Dynamic) {}
+                notify(done);
+            });
             try {
-                status = port.runtime.As3.toInt(e.status);
-            } catch (_:Dynamic) {}
-        });
-        loader.addEventListener("complete", function(_:Dynamic):Void {
-            try {
-                var parsed:Dynamic = haxe.Json.parse(Std.string(loader.data));
-                allCachePut(queryId, parsed, port.runtime.As3.getTimer());
-                applyAll(line, parsed);
-                line.profileStatus = "";
+                loader.load(request);
             } catch (e:Dynamic) {
                 line.profileStatus = "failed";
-                Platform.log("ranked stats: unreadable profile reply for player " + queryId);
+                Platform.log("ranked stats: profile request not sent: " + Std.string(e));
+                notify(done);
             }
-            notify(done);
         });
-        loader.addEventListener("ioError", function(e:Dynamic):Void {
-            try {
-                if (retriesLeft > 0 && (status == 404 || status == 502 || status == 503 || status == 429 || status == 0)) {
-                    #if eval
-                    fetchProfile(line, done, retriesLeft - 1);
-                    #else
-                    haxe.Timer.delay(function():Void {
-                        try fetchProfile(line, done, retriesLeft - 1) catch (_:Dynamic) {}
-                    }, RETRY_MS);
-                    #end
-                    return;
-                }
-                line.profileStatus = "failed";
-                var errText = errorDetail(e);
-                Platform.log("ranked stats: profile API answered HTTP " + status + " for player " + queryId
-                    + (errText != "" ? " [" + errText + "]" : ""));
-            } catch (_:Dynamic) {}
-            notify(done);
-        });
-        try {
-            loader.load(request);
-        } catch (e:Dynamic) {
-            line.profileStatus = "failed";
-            Platform.log("ranked stats: profile request not sent: " + Std.string(e));
-        }
     }
 
     /** Parses a `/v1/player/stats?mode=all` payload via ProfileStatsParser to populate legend overall WR and weapon stats. */
@@ -544,7 +600,7 @@ class RankedStats {
 
     /** Fills what `line` is missing from the keyless Brawlhalla v1 API, then calls `done` (on the main thread). */
     public static function fetch(line:RankedLine, done:Void->Void, retried:Bool = false):Void {
-        var retriesLeft = retried ? 0 : 2;
+        var retriesLeft = retried ? 0 : MAX_RETRIES;
         if (line.isTeam) {
             fetchTeam(line, done, retriesLeft);
         } else {
@@ -563,55 +619,61 @@ class RankedStats {
             notify(done);
             return;
         }
-        var url = API + "/v1/player/stats?brawlhalla_id=" + queryId + "&mode=ranked_1v1";
-        var request = new URLRequest(url);
-        request.requestHeaders = [new URLRequestHeader("Accept", "application/json"), new URLRequestHeader("User-Agent", "DopamineBH")];
-        var loader = new URLLoader();
-        var status = 0;
         line.status = "loading";
-        loader.addEventListener("httpStatus", function(e:Dynamic):Void {
+        scheduleRequest(0, function():Void {
+            var url = API + "/v1/player/stats?brawlhalla_id=" + queryId + "&mode=ranked_1v1";
+            var request = new URLRequest(url);
+            request.requestHeaders = [new URLRequestHeader("Accept", "application/json"), new URLRequestHeader("User-Agent", "DopamineBH")];
+            var loader = new URLLoader();
+            var status = 0;
+            loader.addEventListener("httpStatus", function(e:Dynamic):Void {
+                try {
+                    status = port.runtime.As3.toInt(e.status);
+                } catch (_:Dynamic) {}
+            });
+            loader.addEventListener("complete", function(_:Dynamic):Void {
+                try {
+                    var parsed:Dynamic = haxe.Json.parse(Std.string(loader.data));
+                    var ts = port.runtime.As3.getTimer();
+                    cachePut(queryId, parsed, ts);
+                    apply(line, parsed);
+                    line.status = "";
+                } catch (e:Dynamic) {
+                    if (retriesLeft > 0) {
+                        scheduleRequest(retryDelay(status, retriesLeft), function():Void {
+                            fetchPlayer(line, done, retriesLeft - 1);
+                        });
+                        return;
+                    }
+                    line.status = "failed";
+                    Platform.log("ranked stats: unreadable API reply for player " + queryId);
+                }
+                notify(done);
+            });
+            loader.addEventListener("ioError", function(e:Dynamic):Void {
+                try {
+                    var errText = errorDetail(e);
+                    if (retriesLeft > 0 && isRetryable(status)) {
+                        scheduleRequest(retryDelay(status, retriesLeft), function():Void {
+                            fetchPlayer(line, done, retriesLeft - 1);
+                        });
+                        return;
+                    }
+                    line.status = "failed";
+                    Platform.log("ranked stats: Brawlhalla API answered HTTP " + status + " for player " + queryId
+                        + (status == 429 ? " (rate limited)" : "")
+                        + (errText != "" ? " [" + errText + "]" : ""));
+                } catch (_:Dynamic) {}
+                notify(done);
+            });
             try {
-                status = port.runtime.As3.toInt(e.status);
-            } catch (_:Dynamic) {}
-        });
-        loader.addEventListener("complete", function(_:Dynamic):Void {
-            try {
-                var parsed:Dynamic = haxe.Json.parse(Std.string(loader.data));
-                var ts = port.runtime.As3.getTimer();
-                cachePut(queryId, parsed, ts);
-                apply(line, parsed);
-                line.status = "";
+                loader.load(request);
             } catch (e:Dynamic) {
                 line.status = "failed";
-                Platform.log("ranked stats: unreadable API reply for player " + queryId);
+                Platform.log("ranked stats: request not sent: " + Std.string(e));
+                notify(done);
             }
-            notify(done);
         });
-        loader.addEventListener("ioError", function(e:Dynamic):Void {
-            try {
-                var errText = errorDetail(e);
-                // v1 occasionally answers transient 404 / 502 / 503 / 429 / 0 for existing players: retry up to twice.
-                if (retriesLeft > 0 && (status == 404 || status == 502 || status == 503 || status == 429 || status == 0)) {
-                    haxe.Timer.delay(function():Void {
-                        try {
-                            fetchPlayer(line, done, retriesLeft - 1);
-                        } catch (_:Dynamic) {}
-                    }, RETRY_MS);
-                    return;
-                }
-                line.status = "failed";
-                Platform.log("ranked stats: Brawlhalla API answered HTTP " + status + " for player " + queryId
-                    + (status == 429 ? " (rate limited)" : "")
-                    + (errText != "" ? " [" + errText + "]" : ""));
-            } catch (_:Dynamic) {}
-            notify(done);
-        });
-        try {
-            loader.load(request);
-        } catch (e:Dynamic) {
-            line.status = "failed";
-            Platform.log("ranked stats: request not sent: " + Std.string(e));
-        }
     }
 
     static function fetchTeam(line:RankedLine, done:Void->Void, retriesLeft:Int):Void {
@@ -654,12 +716,10 @@ class RankedStats {
                     markNewTeam(line);
                     line.status = "";
                     notify(done);
-                } else if (retriesLeft > 0 && (lastStatus == 404 || lastStatus == 502 || lastStatus == 503 || lastStatus == 429 || lastStatus == 0)) {
-                    haxe.Timer.delay(function():Void {
-                        try {
-                            fetchTeam(line, done, retriesLeft - 1);
-                        } catch (_:Dynamic) {}
-                    }, RETRY_MS);
+                } else if (retriesLeft > 0 && isRetryable(lastStatus)) {
+                    scheduleRequest(retryDelay(lastStatus, retriesLeft), function():Void {
+                        fetchTeam(line, done, retriesLeft - 1);
+                    });
                 } else {
                     line.status = "failed";
                     Platform.log("ranked stats: Brawlhalla API failed for team " + line.userId + "+" + line.teammateId
@@ -702,14 +762,16 @@ class RankedStats {
                 lastError = errorDetail(e);
                 next();
             });
-            try {
-                loader.load(request);
-            } catch (e:Dynamic) {
-                lastStatus = 0;
-                lastError = Std.string(e);
-                Platform.log("ranked stats: request not sent: " + Std.string(e));
-                next();
-            }
+            scheduleRequest(0, function():Void {
+                try {
+                    loader.load(request);
+                } catch (e:Dynamic) {
+                    lastStatus = 0;
+                    lastError = Std.string(e);
+                    Platform.log("ranked stats: request not sent: " + Std.string(e));
+                    next();
+                }
+            });
         }
 
         next();
