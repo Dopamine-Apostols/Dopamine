@@ -120,6 +120,8 @@ impl PlatformInstaller for LinuxInstaller {
                --no-shortcuts      Skip Application Menu entry, ~/.local/bin symlink, and Desktop shortcut\n\
                --no-desktop        Skip Desktop shortcut only\n\
                --no-app-menu       Skip Application Menu entry and ~/.local/bin symlink\n\
+               --telemetry-opt-in  Opt in to anonymous post-session performance telemetry (default: off)\n\
+               --no-telemetry      Explicitly disable anonymous performance telemetry (default)\n\
                -h, --help          Show this help message"
         )
     }
@@ -377,18 +379,27 @@ mod tests {
         assert!(!parsed.common.install_deps);
         assert!(!inst.with_wine);
         assert!(!parsed.common.bootstrap_toolchain);
+        assert!(!parsed.common.telemetry_opt_in);
         assert!(!inst.create_app_menu);
         assert!(!inst.create_desktop_shortcut);
 
-        let wine_on: Vec<String> = ["setup", "--no-wine", "--with-wine", "--no-desktop"]
+        let wine_on: Vec<String> = [
+            "setup",
+            "--no-wine",
+            "--with-wine",
+            "--no-desktop",
+            "--telemetry-opt-in",
+        ]
             .iter()
             .map(|s| s.to_string())
             .collect();
         let mut inst2 = LinuxInstaller::new();
-        let _parsed2 = parse_cli_args(&mut inst2, &wine_on).expect("parse ok");
+        let parsed2 = parse_cli_args(&mut inst2, &wine_on).expect("parse ok");
         assert!(inst2.with_wine);
         assert!(inst2.create_app_menu);
         assert!(!inst2.create_desktop_shortcut);
+        assert!(parsed2.common.telemetry_opt_in);
+        assert!(inst2.help_text().contains("--telemetry-opt-in"));
 
         let missing_dir: Vec<String> = ["setup", "--dir"].iter().map(|s| s.to_string()).collect();
         assert!(parse_cli_args(&mut LinuxInstaller::new(), &missing_dir).is_err());

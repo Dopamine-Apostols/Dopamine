@@ -346,6 +346,16 @@ impl<P: PlatformLauncher> StudioApp<P> {
 
             setting_row(
                 ui,
+                "Anonymous Performance Telemetry",
+                "Opt-in post-session summary (OS, CPU/GPU family, renderer, audio mode, FPS / 1% low / frame-time percentiles, RSS RAM, CPU%). Zero PII: never sends Steam IDs, usernames, IPs, paths, or replay data.",
+                |ui| {
+                    toggle(ui, &mut self.cfg.telemetry_opt_in);
+                },
+            );
+            ui.separator();
+
+            setting_row(
+                ui,
                 "Extra Launch Flags",
                 "Space-separated raw arguments passed to the client binary.",
                 |ui| {

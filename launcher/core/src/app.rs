@@ -816,4 +816,56 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn telemetry_opt_in_defaults_off_and_persists_headlessly() {
+        let base = std::env::temp_dir().join(format!(
+            "dopamine_studio_telemetry_ui_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).expect("create temp root");
+
+        let ctx = egui::Context::default();
+        apply_theme(&ctx, theme::CYAN);
+        let mut app = StudioApp::new(DummyPlatform);
+        app.data_root = base.clone();
+        app.cfg = DopamineConfig::for_platform("opengl", "async-helper");
+        app.saved_cfg = app.cfg.clone();
+
+        assert!(
+            !app.cfg.telemetry_opt_in,
+            "Studio must default telemetry opt-in to false"
+        );
+        assert!(!app.has_unsaved_changes());
+
+        // Toggle on, verify dirty detection, persist, and reload from disk
+        app.cfg.telemetry_opt_in = true;
+        assert!(app.has_unsaved_changes());
+        app.persist_config();
+        assert!(!app.has_unsaved_changes());
+        assert!(load_config(&base, "opengl", "async-helper").telemetry_opt_in);
+
+        // Render both Settings and Telemetry tabs headlessly while opted in
+        for tab in [Tab::Settings, Tab::Telemetry] {
+            app.tab = tab;
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::new(1100.0, 720.0),
+                )),
+                ..Default::default()
+            };
+            let out = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| match app.tab {
+                    Tab::Settings => app.ui_settings(ui),
+                    Tab::Telemetry => app.ui_telemetry(ui),
+                    _ => {}
+                });
+            });
+            assert!(!out.shapes.is_empty(), "tab {tab:?} produced no shapes");
+        }
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

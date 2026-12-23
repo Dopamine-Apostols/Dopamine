@@ -35,7 +35,7 @@ A single HTTPS `POST` is attempted **only after the game exits** when **all** of
 
 ### Disabling or Overriding
 
-- Set `"telemetryOptIn": false` in `build/dopamine-config.json` (default).
+- Toggle **Anonymous Performance Telemetry** in DopamineBH Studio (**Settings** or **Telemetry** tab), choose it in the setup wizard (or pass `--telemetry-opt-in` / `--no-telemetry` to `--silent` installers), or edit `"telemetryOptIn"` in `build/dopamine-config.json` (default: `false`).
 - Override or disable via environment variable:
   - `DOPAMINE_TELEMETRY_URL=off` disables submission even if `telemetryOptIn` is `true`.
   - `DOPAMINE_TELEMETRY_URL=https://your-collector.example/v1/telemetry` points to your own collector instance. Non-HTTPS URLs are refused.

@@ -525,6 +525,19 @@ pub fn save_config(root: &Path, cfg: &DopamineConfig) -> Result<(), String> {
     fs::write(&path, format!("{json}\n")).map_err(|e| e.to_string())
 }
 
+/// Persists the user's telemetry opt-in preference into `<root>/build/dopamine-config.json`,
+/// preserving any existing settings on upgrade or creating OS defaults on fresh installs.
+pub fn apply_telemetry_opt_in(
+    root: &Path,
+    default_renderer: &str,
+    default_audio_mode: &str,
+    opt_in: bool,
+) -> Result<(), String> {
+    let mut cfg = load_config(root, default_renderer, default_audio_mode);
+    cfg.telemetry_opt_in = opt_in;
+    save_config(root, &cfg)
+}
+
 pub fn load_manifest(root: &Path) -> Option<BuildManifest> {
     let path = root.join("build/client/build-manifest.json");
     let text = fs::read_to_string(path).ok()?;
@@ -1201,6 +1214,39 @@ mod tests {
         let rt: DopamineConfig =
             serde_json::from_str(&serde_json::to_string(&opted_in).unwrap()).unwrap();
         assert!(rt.telemetry_opt_in);
+    }
+
+    #[test]
+    fn apply_telemetry_opt_in_writes_config_and_preserves_existing_fields() {
+        let base = std::env::temp_dir().join(format!(
+            "dopamine_telemetry_opt_in_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+
+        // Fresh install default-off
+        apply_telemetry_opt_in(&base, "opengl", "async-helper", false).expect("write default off");
+        let loaded = load_config(&base, "opengl", "async-helper");
+        assert!(!loaded.telemetry_opt_in);
+        assert_eq!(loaded.renderer, "opengl");
+        assert_eq!(loaded.audio_mode, "async-helper");
+
+        // Customize an existing setting, then opt in during reinstall: existing fields must survive
+        let mut custom = loaded;
+        custom.fps_cap = 240;
+        save_config(&base, &custom).expect("save custom");
+        apply_telemetry_opt_in(&base, "opengl", "async-helper", true).expect("opt in");
+        let after = load_config(&base, "opengl", "async-helper");
+        assert!(after.telemetry_opt_in);
+        assert_eq!(after.fps_cap, 240);
+
+        // Explicit opt-out persists false back to disk
+        apply_telemetry_opt_in(&base, "opengl", "async-helper", false).expect("opt out");
+        let raw = fs::read_to_string(base.join("build/dopamine-config.json")).expect("read raw");
+        assert!(raw.contains("\"telemetryOptIn\": false"));
+        assert!(!load_config(&base, "opengl", "async-helper").telemetry_opt_in);
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

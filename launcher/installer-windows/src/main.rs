@@ -127,7 +127,9 @@ impl PlatformInstaller for WindowsInstaller {
                --no-shortcuts        Skip creating Start Menu and Desktop shortcuts\n\
                --no-desktop          Skip creating Desktop shortcut\n\
                --no-start-menu       Skip creating Start Menu shortcut\n\
-               --no-uninstall-entry  Skip Windows Installed Apps registry entry"
+               --no-uninstall-entry  Skip Windows Installed Apps registry entry\n\
+               --telemetry-opt-in    Opt in to anonymous post-session performance telemetry (default: off)\n\
+               --no-telemetry        Explicitly disable anonymous performance telemetry (default)"
         )
     }
 
@@ -272,8 +274,17 @@ mod tests {
         );
         assert!(!cli.common.install_deps);
         assert!(!cli.common.bootstrap_toolchain);
+        assert!(!cli.common.telemetry_opt_in);
         assert!(!inst.create_start_menu);
         assert!(!inst.create_desktop_shortcut);
         assert!(!inst.register_uninstaller);
+
+        let opt_in = parse_cli_args(
+            &mut inst,
+            &["bin".into(), "--silent".into(), "--telemetry-opt-in".into()],
+        )
+        .expect("opt-in");
+        assert!(opt_in.common.telemetry_opt_in);
+        assert!(inst.help_text().contains("--telemetry-opt-in"));
     }
 }

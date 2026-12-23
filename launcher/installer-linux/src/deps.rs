@@ -744,6 +744,30 @@ pub fn run_full_install(
         }
     }
 
+    if let Err(e) = dopamine_launcher_core::config::apply_telemetry_opt_in(
+        &opts.common.install_dir,
+        "opengl",
+        "async-helper",
+        opts.common.telemetry_opt_in,
+    ) {
+        emit_log(
+            &tx,
+            format!("Warning: failed to write dopamine-config.json ({e})"),
+        );
+    } else {
+        emit_log(
+            &tx,
+            format!(
+                "Anonymous performance telemetry: {}",
+                if opts.common.telemetry_opt_in {
+                    "enabled (opt-in)"
+                } else {
+                    "disabled (default)"
+                }
+            ),
+        );
+    }
+
     // Step 2: Check & install Linux system dependencies
     emit_step(&tx, 2, total, "Checking Linux build & runtime dependencies");
     let mut prereqs = probe_prerequisites();

@@ -44,6 +44,7 @@ pub struct CommonInstallOptions {
     pub install_dir: PathBuf,
     pub install_deps: bool,
     pub bootstrap_toolchain: bool,
+    pub telemetry_opt_in: bool,
 }
 
 impl CommonInstallOptions {
@@ -52,6 +53,7 @@ impl CommonInstallOptions {
             install_dir,
             install_deps: true,
             bootstrap_toolchain: true,
+            telemetry_opt_in: false,
         }
     }
 }
@@ -164,6 +166,8 @@ pub fn parse_cli_args<P: PlatformInstaller>(
             "--silent" => cli.silent = true,
             "--skip-deps" => cli.common.install_deps = false,
             "--skip-toolchain" => cli.common.bootstrap_toolchain = false,
+            "--telemetry-opt-in" => cli.common.telemetry_opt_in = true,
+            "--no-telemetry" => cli.common.telemetry_opt_in = false,
             "--dir" => {
                 i += 1;
                 if i >= args.len() {
@@ -450,6 +454,20 @@ impl<P: PlatformInstaller> InstallerApp<P> {
                                 });
                                 ui.add_space(10.0);
                                 self.platform.render_options(ui, &mut self.common);
+                                ui.add_space(6.0);
+                                ui.separator();
+                                ui.add_space(4.0);
+                                ui.checkbox(
+                                    &mut self.common.telemetry_opt_in,
+                                    "Share anonymous performance telemetry (opt-in)",
+                                );
+                                ui.label(
+                                    RichText::new(
+                                        "Sends post-session FPS, frame-time percentiles, RSS RAM, CPU%, OS/GPU family, and renderer/audio settings. Never collects Steam IDs, usernames, IPs, paths, or replay data.",
+                                    )
+                                    .size(11.0)
+                                    .color(TEXT_MUTED),
+                                );
                             });
 
                             ui.add_space(14.0);
@@ -765,10 +783,50 @@ mod tests {
         assert_eq!(parsed.common.install_dir, PathBuf::from("/tmp/custom"));
         assert!(!parsed.common.install_deps);
         assert!(!parsed.common.bootstrap_toolchain);
+        assert!(
+            !parsed.common.telemetry_opt_in,
+            "telemetry must default off"
+        );
         assert!(mock.extra_flag_seen);
+
+        let opt_in = parse_cli_args(
+            &mut mock,
+            &["setup".into(), "--silent".into(), "--telemetry-opt-in".into()],
+        )
+        .expect("parse opt-in");
+        assert!(opt_in.common.telemetry_opt_in);
+
+        let opt_out = parse_cli_args(
+            &mut mock,
+            &[
+                "setup".into(),
+                "--telemetry-opt-in".into(),
+                "--no-telemetry".into(),
+            ],
+        )
+        .expect("parse opt-out");
+        assert!(!opt_out.common.telemetry_opt_in);
 
         assert!(parse_cli_args(&mut mock, &["setup".into(), "--dir".into()]).is_err());
         assert!(parse_cli_args(&mut mock, &["setup".into(), "--unknown".into()]).is_err());
+    }
+
+    #[test]
+    fn installer_wizard_defaults_telemetry_off_and_renders_headlessly() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx, Color32::from_rgb(56, 189, 248));
+        let mock = MockInstaller {
+            extra_flag_seen: false,
+            succeed: true,
+        };
+        let common = CommonInstallOptions::with_default_dir(mock.default_install_dir());
+        assert!(!common.telemetry_opt_in);
+        let mut app = InstallerApp::new(mock, common);
+        let out = ctx.run(egui::RawInput::default(), |ctx| {
+            app.render_ui(ctx);
+        });
+        assert!(!out.shapes.is_empty());
+        assert!(!app.common.telemetry_opt_in);
     }
 
     #[test]
