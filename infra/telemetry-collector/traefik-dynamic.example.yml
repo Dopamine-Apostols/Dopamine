@@ -1,0 +1,20 @@
+# Example Traefik v3 dynamic file-provider route (/etc/traefik/dynamic/dopamine-telemetry.yml)
+# Replace 100.76.24.12 with the Swarm node IP if pinned to a different node.
+# If using Cloudflare Tunnel (cloudflared) instead of Traefik, point the tunnel
+# hostname dopamine-telemetry.oscar-labbe.fr directly to http://100.76.24.12:8095.
+
+http:
+  routers:
+    dopamine-telemetry:
+      rule: "Host(`dopamine-telemetry.oscar-labbe.fr`)"
+      entryPoints:
+        - websecure
+      service: dopamine-telemetry
+      tls:
+        certResolver: le
+
+  services:
+    dopamine-telemetry:
+      loadBalancer:
+        servers:
+          - url: "http://100.76.24.12:8095"

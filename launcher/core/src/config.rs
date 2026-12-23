@@ -93,6 +93,8 @@ pub struct DopamineConfig {
     #[serde(default)]
     pub online_mode: String,
     pub offline_mode: bool,
+    #[serde(default)]
+    pub telemetry_opt_in: bool,
     pub extra_args: Vec<String>,
     #[serde(default)]
     pub linux: LinuxConfig,
@@ -120,6 +122,7 @@ impl DopamineConfig {
             perf_overlay_pos: default_perf_overlay_pos(),
             online_mode: "official".to_string(),
             offline_mode: false,
+            telemetry_opt_in: false,
             extra_args: Vec::new(),
             linux: LinuxConfig::default(),
             macos: MacosConfig::default(),
@@ -1191,6 +1194,13 @@ mod tests {
         assert_eq!(roundtrip.effective_online_mode(), "p2p");
         assert!(!parsed.macos.metal_hud);
         assert_eq!(parsed.windows.gc_thread_priority, "normal");
+        assert!(!parsed.telemetry_opt_in, "telemetry must default to opt-out");
+
+        let mut opted_in = parsed.clone();
+        opted_in.telemetry_opt_in = true;
+        let rt: DopamineConfig =
+            serde_json::from_str(&serde_json::to_string(&opted_in).unwrap()).unwrap();
+        assert!(rt.telemetry_opt_in);
     }
 
     #[test]

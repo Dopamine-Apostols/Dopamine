@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from pipeline import build_client, paths, platforms, toolchain
+from pipeline import build_client, paths, platforms, telemetry, toolchain
 
 _PLAT = platforms.current()
 
@@ -38,6 +38,7 @@ DEFAULT_CONFIG = {
     "perfOverlayPos": "top-left",
     "onlineMode": "official",
     "offlineMode": False,
+    "telemetryOptIn": False,
     "extraArgs": [],
     "linux": {
         "sdlVideoDriver": "auto",
@@ -274,6 +275,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     req_mode = getattr(args, "mode", None)
     if getattr(args, "p2p", False):
         req_mode = "p2p"
+    effective_mode = resolve_online_mode(cfg, offline=args.offline, online_mode=req_mode)
     try:
         env = build_launch_env(
             info, storage, client_dir, cfg,
@@ -286,6 +288,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 2
     cmd = [str(bin_path)] + list(cfg.get("extraArgs", [])) + (args.extra or [])
     cmd = platforms.current().wrap_launch_cmd(cmd, cfg)
+    telem = storage / "dopamine-telemetry.json"
+    pre_telem_mtime_ns = telem.stat().st_mtime_ns if telem.is_file() else None
     print(f"Launching {bin_path.name} ({platform.machine()}) against {info.resources_dir}", flush=True)
     t0 = time.monotonic()
     try:
@@ -294,9 +298,18 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"Timed out after {args.seconds + 45}s", file=sys.stderr)
         rc = 124
     print(f"Exited with code {rc} in {time.monotonic() - t0:.1f}s (log: {log_file})", flush=True)
-    telem = storage / "dopamine-telemetry.json"
     if telem.exists():
         print("Telemetry:", telem.read_text(encoding="utf-8").strip(), flush=True)
+    telemetry.maybe_submit_session(
+        telem_path=telem,
+        cfg=cfg,
+        online_mode=effective_mode,
+        seconds_arg=args.seconds,
+        pre_launch_mtime_ns=pre_telem_mtime_ns,
+        brawlhalla_version=info.game_version,
+        root=ROOT,
+        data_root=droot,
+    )
     return rc
 
 

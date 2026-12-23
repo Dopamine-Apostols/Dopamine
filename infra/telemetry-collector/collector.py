@@ -1,0 +1,433 @@
+#!/usr/bin/env python3
+"""Minimal zero-PII HTTPS telemetry collector for DopamineBH.
+
+Designed to sit behind a TLS-terminating reverse proxy (Traefik / Cloudflare Tunnel).
+Zero third-party dependencies: Python 3.12 stdlib HTTP server + SQLite (WAL mode).
+Never stores or logs client IP addresses, user agents, or sub-day timestamps.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import math
+import os
+import re
+import secrets
+import signal
+import sqlite3
+import threading
+import time
+from collections import deque
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+SCHEMA_VERSION = 1
+MAX_PAYLOAD_BYTES = 2048
+MIN_SESSION_SEC = 30.0
+MIN_SESSION_FRAMES = 300
+
+ALLOWED_OS = frozenset({"linux", "macos", "windows"})
+ALLOWED_ARCH = frozenset({"x86_64", "arm64"})
+ALLOWED_PACKAGING = frozenset({"flatpak", "native"})
+ALLOWED_GPU_VENDORS = frozenset({"AMD", "NVIDIA", "Intel", "Apple", "Other", "Unknown"})
+ALLOWED_RENDERERS = frozenset({"metal", "opengl", "dx11", "dx12", "vulkan"})
+ALLOWED_AUDIO_MODES = frozenset({"native", "async-helper", "muted"})
+ALLOWED_DISPLAY_MODES = frozenset({"game", "borderless", "fullscreen", "windowed"})
+
+_SAFE_STR_RE = re.compile(r"^[0-9A-Za-z._ +\-]+$")
+_SAFE_VER_RE = re.compile(r"^[0-9A-Za-z._+\-]+$")
+
+SCHEMA_SPEC: dict[str, tuple[str, Any]] = {
+    "schemaVersion": ("int", (SCHEMA_VERSION, SCHEMA_VERSION)),
+    "dopamineVersion": ("ver", 32),
+    "brawlhallaVersion": ("ver", 32),
+    "os": ("enum", ALLOWED_OS),
+    "osVersion": ("ver", 32),
+    "arch": ("enum", ALLOWED_ARCH),
+    "packaging": ("enum", ALLOWED_PACKAGING),
+    "cpuFamily": ("str", 64),
+    "cpuCores": ("int", (1, 512)),
+    "gpuVendor": ("enum", ALLOWED_GPU_VENDORS),
+    "gpuFamily": ("str", 64),
+    "renderer": ("enum", ALLOWED_RENDERERS),
+    "audioMode": ("enum", ALLOWED_AUDIO_MODES),
+    "displayMode": ("enum", ALLOWED_DISPLAY_MODES),
+    "fpsCap": ("int", (0, 1000)),
+    "vsync": ("bool", None),
+    "precisionPacer": ("bool", None),
+    "directPresent": ("bool", None),
+    "gcDeferInMatch": ("bool", None),
+    "modsActive": ("bool", None),
+    "sessionSec": ("float", (MIN_SESSION_SEC, 86400.0)),
+    "totalFrames": ("int", (MIN_SESSION_FRAMES, 100_000_000)),
+    "fpsAvg": ("float", (0.0, 2000.0)),
+    "fpsOnePercentLow": ("float", (0.0, 2000.0)),
+    "frameMsP50": ("float", (0.0, 5000.0)),
+    "frameMsP95": ("float", (0.0, 5000.0)),
+    "frameMsP99": ("float", (0.0, 5000.0)),
+    "frameMsMax": ("float", (0.0, 5000.0)),
+    "hitches": ("int", (0, 10_000_000)),
+    "rssMbPeak": ("float", (0.0, 131072.0)),
+    "cpuPercentAvg": ("float", (-1.0, 10000.0)),
+    "gpuPercentAvg": ("float", (-1.0, 100.0)),
+}
+
+ALLOWED_KEYS = frozenset(SCHEMA_SPEC.keys())
+
+DB_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    received_day TEXT NOT NULL,
+    schema_version INTEGER NOT NULL,
+    dopamine_version TEXT NOT NULL,
+    brawlhalla_version TEXT NOT NULL,
+    os TEXT NOT NULL,
+    os_version TEXT NOT NULL,
+    arch TEXT NOT NULL,
+    packaging TEXT NOT NULL,
+    cpu_family TEXT NOT NULL,
+    cpu_cores INTEGER NOT NULL,
+    gpu_vendor TEXT NOT NULL,
+    gpu_family TEXT NOT NULL,
+    renderer TEXT NOT NULL,
+    audio_mode TEXT NOT NULL,
+    display_mode TEXT NOT NULL,
+    fps_cap INTEGER NOT NULL,
+    vsync INTEGER NOT NULL,
+    precision_pacer INTEGER NOT NULL,
+    direct_present INTEGER NOT NULL,
+    gc_defer_in_match INTEGER NOT NULL,
+    mods_active INTEGER NOT NULL,
+    session_sec REAL NOT NULL,
+    total_frames INTEGER NOT NULL,
+    fps_avg REAL NOT NULL,
+    fps_one_percent_low REAL NOT NULL,
+    frame_ms_p50 REAL NOT NULL,
+    frame_ms_p95 REAL NOT NULL,
+    frame_ms_p99 REAL NOT NULL,
+    frame_ms_max REAL NOT NULL,
+    hitches INTEGER NOT NULL,
+    rss_mb_peak REAL NOT NULL,
+    cpu_percent_avg REAL NOT NULL,
+    gpu_percent_avg REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_day ON sessions(received_day);
+CREATE INDEX IF NOT EXISTS idx_sessions_env ON sessions(os, renderer, dopamine_version);
+CREATE INDEX IF NOT EXISTS idx_sessions_gpu ON sessions(gpu_vendor, gpu_family);
+"""
+
+
+def _is_strict_int(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool)
+
+
+def _is_strict_num(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
+
+
+def validate_payload(payload: Any) -> tuple[bool, str]:
+    if not isinstance(payload, dict):
+        return False, "payload must be a JSON object"
+    keys = set(payload.keys())
+    if keys != ALLOWED_KEYS:
+        extra = sorted(keys - ALLOWED_KEYS)
+        missing = sorted(ALLOWED_KEYS - keys)
+        if extra:
+            return False, f"unexpected fields: {', '.join(extra[:5])}"
+        return False, f"missing fields: {', '.join(missing[:5])}"
+
+    for key, (kind, constraint) in SCHEMA_SPEC.items():
+        val = payload[key]
+        if kind == "bool":
+            if not isinstance(val, bool):
+                return False, f"{key} must be bool"
+        elif kind == "int":
+            lo, hi = constraint
+            if not _is_strict_int(val) or val < lo or val > hi:
+                return False, f"{key} out of range [{lo}, {hi}]"
+        elif kind == "float":
+            lo, hi = constraint
+            if not _is_strict_num(val) or float(val) < lo or float(val) > hi:
+                return False, f"{key} out of range [{lo}, {hi}]"
+        elif kind == "enum":
+            if not isinstance(val, str) or val not in constraint:
+                return False, f"{key} not in allowed enum"
+        elif kind == "ver":
+            if not isinstance(val, str) or not (1 <= len(val) <= constraint) or not _SAFE_VER_RE.fullmatch(val):
+                return False, f"{key} invalid version/token"
+        elif kind == "str":
+            if not isinstance(val, str) or not (1 <= len(val) <= constraint) or not _SAFE_STR_RE.fullmatch(val):
+                return False, f"{key} invalid string"
+
+    return True, "ok"
+
+
+class EphemeralRateLimiter:
+    """In-memory sliding-window rate limiter using a daily-rotated HMAC salt (zero IP persistence)."""
+
+    def __init__(self, max_requests: int = 20, window_sec: float = 3600.0, max_keys: int = 50_000) -> None:
+        self.max_requests = max(1, max_requests)
+        self.window_sec = max(1.0, window_sec)
+        self.max_keys = max(100, max_keys)
+        self._lock = threading.Lock()
+        self._salt = secrets.token_bytes(32)
+        self._salt_born = time.monotonic()
+        self._buckets: dict[bytes, deque[float]] = {}
+
+    def _rotate_if_needed(self, now: float) -> None:
+        if now - self._salt_born >= 86400.0:
+            self._salt = secrets.token_bytes(32)
+            self._salt_born = now
+            self._buckets.clear()
+
+    def allow(self, raw_client_key: str, *, now: float | None = None) -> tuple[bool, int]:
+        ts = time.monotonic() if now is None else now
+        with self._lock:
+            self._rotate_if_needed(ts)
+            digest = hmac.new(self._salt, raw_client_key.encode("utf-8", errors="replace"), hashlib.sha256).digest()[:16]
+            cutoff = ts - self.window_sec
+
+            if len(self._buckets) >= self.max_keys and digest not in self._buckets:
+                # Evict stale buckets before enforcing hard memory cap.
+                stale = [k for k, q in self._buckets.items() if not q or q[-1] <= cutoff]
+                for k in stale:
+                    del self._buckets[k]
+                if len(self._buckets) >= self.max_keys:
+                    oldest = min(self._buckets.items(), key=lambda kv: kv[1][-1] if kv[1] else 0.0)[0]
+                    del self._buckets[oldest]
+
+            q = self._buckets.get(digest)
+            if q is None:
+                q = deque()
+                self._buckets[digest] = q
+            while q and q[0] <= cutoff:
+                q.popleft()
+            if len(q) >= self.max_requests:
+                retry_after = max(1, int(math.ceil(q[0] + self.window_sec - ts)))
+                return False, retry_after
+            q.append(ts)
+            return True, 0
+
+
+class TelemetryStore:
+    """Thread-safe SQLite WAL store for anonymous performance sessions."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = db_path
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
+        self._conn.execute("PRAGMA journal_mode=WAL;")
+        self._conn.execute("PRAGMA synchronous=NORMAL;")
+        self._conn.execute("PRAGMA busy_timeout=5000;")
+        self._conn.executescript(DB_SCHEMA_SQL)
+        self._conn.commit()
+
+    def insert(self, payload: dict[str, Any]) -> None:
+        day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        row = (
+            day,
+            int(payload["schemaVersion"]),
+            payload["dopamineVersion"],
+            payload["brawlhallaVersion"],
+            payload["os"],
+            payload["osVersion"],
+            payload["arch"],
+            payload["packaging"],
+            payload["cpuFamily"],
+            int(payload["cpuCores"]),
+            payload["gpuVendor"],
+            payload["gpuFamily"],
+            payload["renderer"],
+            payload["audioMode"],
+            payload["displayMode"],
+            int(payload["fpsCap"]),
+            1 if payload["vsync"] else 0,
+            1 if payload["precisionPacer"] else 0,
+            1 if payload["directPresent"] else 0,
+            1 if payload["gcDeferInMatch"] else 0,
+            1 if payload["modsActive"] else 0,
+            float(payload["sessionSec"]),
+            int(payload["totalFrames"]),
+            float(payload["fpsAvg"]),
+            float(payload["fpsOnePercentLow"]),
+            float(payload["frameMsP50"]),
+            float(payload["frameMsP95"]),
+            float(payload["frameMsP99"]),
+            float(payload["frameMsMax"]),
+            int(payload["hitches"]),
+            float(payload["rssMbPeak"]),
+            float(payload["cpuPercentAvg"]),
+            float(payload["gpuPercentAvg"]),
+        )
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO sessions (
+                    received_day, schema_version, dopamine_version, brawlhalla_version,
+                    os, os_version, arch, packaging, cpu_family, cpu_cores,
+                    gpu_vendor, gpu_family, renderer, audio_mode, display_mode,
+                    fps_cap, vsync, precision_pacer, direct_present, gc_defer_in_match,
+                    mods_active, session_sec, total_frames, fps_avg, fps_one_percent_low,
+                    frame_ms_p50, frame_ms_p95, frame_ms_p99, frame_ms_max,
+                    hitches, rss_mb_peak, cpu_percent_avg, gpu_percent_avg
+                ) VALUES (
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    ?, ?, ?
+                )
+                """,
+                row,
+            )
+            self._conn.commit()
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+
+class TelemetryHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        store: TelemetryStore,
+        limiter: EphemeralRateLimiter,
+        *,
+        trust_proxy_headers: bool = True,
+    ) -> None:
+        self.store = store
+        self.limiter = limiter
+        self.trust_proxy_headers = trust_proxy_headers
+        super().__init__(server_address, TelemetryHandler)
+
+
+def _reject_json_constant(token: str) -> None:
+    raise ValueError(f"disallowed JSON constant: {token}")
+
+
+class TelemetryHandler(BaseHTTPRequestHandler):
+    server: TelemetryHTTPServer  # type: ignore[assignment]
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: Any) -> None:
+        # Never log client IP addresses or request metadata.
+        del format, args
+
+    def _send_json(self, status: int, body: dict[str, Any], extra_headers: dict[str, str] | None = None) -> None:
+        raw = json.dumps(body, separators=(",", ":")).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _client_rate_key(self) -> str:
+        if self.server.trust_proxy_headers:
+            cf_ip = self.headers.get("CF-Connecting-IP", "").strip()
+            if cf_ip:
+                return cf_ip
+            xff = self.headers.get("X-Forwarded-For", "").strip()
+            if xff:
+                return xff.split(",", 1)[0].strip()
+        return self.client_address[0]
+
+    def do_GET(self) -> None:
+        if self.path == "/healthz":
+            self._send_json(200, {"status": "ok"})
+            return
+        self._send_json(404, {"error": "not found"})
+
+    def do_POST(self) -> None:
+        if self.path != "/v1/telemetry":
+            self._send_json(404, {"error": "not found"})
+            return
+
+        ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if ctype != "application/json":
+            self._send_json(415, {"error": "Content-Type must be application/json"})
+            return
+
+        cl_header = self.headers.get("Content-Length")
+        if cl_header is None:
+            self._send_json(411, {"error": "Content-Length required"})
+            return
+        try:
+            length = int(cl_header)
+        except ValueError:
+            self._send_json(400, {"error": "invalid Content-Length"})
+            return
+        if length <= 0 or length > MAX_PAYLOAD_BYTES:
+            self._send_json(413, {"error": f"payload must be 1..{MAX_PAYLOAD_BYTES} bytes"})
+            return
+
+        allowed, retry_after = self.server.limiter.allow(self._client_rate_key())
+        if not allowed:
+            self._send_json(429, {"error": "rate limit exceeded"}, {"Retry-After": str(retry_after)})
+            return
+
+        body = self.rfile.read(length)
+        if len(body) != length:
+            self._send_json(400, {"error": "truncated body"})
+            return
+
+        try:
+            payload = json.loads(body.decode("utf-8"), parse_constant=_reject_json_constant)
+        except Exception:
+            self._send_json(400, {"error": "invalid JSON"})
+            return
+
+        ok, reason = validate_payload(payload)
+        if not ok:
+            self._send_json(400, {"error": reason})
+            return
+
+        try:
+            self.server.store.insert(payload)
+        except Exception:
+            self._send_json(500, {"error": "storage error"})
+            return
+
+        self._send_json(202, {"status": "accepted"})
+
+
+def main() -> int:
+    host = os.environ.get("TELEMETRY_HOST", "0.0.0.0")
+    port = int(os.environ.get("TELEMETRY_PORT", "8080"))
+    db_path = Path(os.environ.get("TELEMETRY_DB", "/data/telemetry.db"))
+    rate_limit = int(os.environ.get("TELEMETRY_RATE_LIMIT", "20"))
+    rate_window = float(os.environ.get("TELEMETRY_RATE_WINDOW", "3600"))
+    trust_proxy = os.environ.get("TRUST_PROXY_HEADERS", "1") != "0"
+
+    store = TelemetryStore(db_path)
+    limiter = EphemeralRateLimiter(max_requests=rate_limit, window_sec=rate_window)
+    server = TelemetryHTTPServer((host, port), store, limiter, trust_proxy_headers=trust_proxy)
+
+    def _stop(_signum: int, _frame: Any) -> None:
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+
+    print(f"dopamine-telemetry listening on {host}:{port} db={db_path}", flush=True)
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+        store.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

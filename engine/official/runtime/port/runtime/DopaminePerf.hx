@@ -13,11 +13,33 @@ package port.runtime;
  */
 class DopaminePerf {
     static inline var RING_SIZE = 600;
+    // Piecewise-linear frame-time histogram (0.1 ms up to 20 ms, 0.5 ms up to 50 ms,
+    // 10 ms up to 500 ms, 500 ms up to 5000 ms) for zero-alloc session-wide percentiles.
+    static inline var HIST_B0_END = 200; // [0, 20) ms @ 0.1 ms
+    static inline var HIST_B1_END = 260; // [20, 50) ms @ 0.5 ms
+    static inline var HIST_B2_END = 305; // [50, 500) ms @ 10 ms
+    static inline var HIST_B3_END = 314; // [500, 5000) ms @ 500 ms
+    static inline var HIST_SIZE = 315;
 
     static var samples:haxe.ds.Vector<Float> = new haxe.ds.Vector<Float>(RING_SIZE);
     static var scratch:Array<Float> = [for (_ in 0...RING_SIZE) 0.0];
     static var sampleIndex:Int = 0;
     static var sampleCount:Int = 0;
+
+    static var sessionHist:haxe.ds.Vector<Int> = {
+        var v = new haxe.ds.Vector<Int>(HIST_SIZE);
+        for (i in 0...HIST_SIZE) v[i] = 0;
+        v;
+    };
+    static var sessionFrames:Int = 0;
+    static var sessionDtSumMs:Float = 0.0;
+    static var sessionMaxMs:Float = 0.0;
+    static var sessionHitches:Int = 0;
+    static var sessionPeakRssMb:Float = 0.0;
+    static var sessionCpuSum:Float = 0.0;
+    static var sessionCpuSamples:Int = 0;
+    static var sessionGpuSum:Float = 0.0;
+    static var sessionGpuSamples:Int = 0;
 
     public static var fps(default, null):Float = 0.0;
     public static var lastFrameMs(default, null):Float = 0.0;
@@ -146,6 +168,128 @@ class DopaminePerf {
         var st = hl.Gc.stats();
         gcMb = st.currentMemory / 1048576.0;
         #end
+        recordSessionSystemSample(cpuPercent, gpuPercent, rssMb);
+    }
+
+    public static function resetSessionStats():Void {
+        for (i in 0...HIST_SIZE) sessionHist[i] = 0;
+        sessionFrames = 0;
+        sessionDtSumMs = 0.0;
+        sessionMaxMs = 0.0;
+        sessionHitches = 0;
+        sessionPeakRssMb = 0.0;
+        sessionCpuSum = 0.0;
+        sessionCpuSamples = 0;
+        sessionGpuSum = 0.0;
+        sessionGpuSamples = 0;
+    }
+
+    public static function histBucketForMs(dtMs:Float):Int {
+        if (dtMs <= 0.0) return 0;
+        if (dtMs < 20.0) return Std.int(dtMs * 10.0);
+        if (dtMs < 50.0) return HIST_B0_END + Std.int((dtMs - 20.0) * 2.0);
+        if (dtMs < 500.0) return HIST_B1_END + Std.int((dtMs - 50.0) * 0.1);
+        if (dtMs < 5000.0) return HIST_B2_END + Std.int((dtMs - 500.0) * 0.002);
+        return HIST_B3_END;
+    }
+
+    public static function histBucketMidMs(bucket:Int):Float {
+        if (bucket < HIST_B0_END) return (bucket + 0.5) * 0.1;
+        if (bucket < HIST_B1_END) return 20.0 + (bucket - HIST_B0_END + 0.5) * 0.5;
+        if (bucket < HIST_B2_END) return 50.0 + (bucket - HIST_B1_END + 0.5) * 10.0;
+        if (bucket < HIST_B3_END) return 500.0 + (bucket - HIST_B2_END + 0.5) * 500.0;
+        return 5000.0;
+    }
+
+    public static function recordSessionFrameMs(dtMs:Float):Void {
+        if (!Math.isFinite(dtMs) || dtMs <= 0.0 || dtMs >= 5000.0) return;
+        var b = histBucketForMs(dtMs);
+        sessionHist[b] = sessionHist[b] + 1;
+        sessionFrames++;
+        sessionDtSumMs += dtMs;
+        if (dtMs > sessionMaxMs) sessionMaxMs = dtMs;
+        if (dtMs > 25.0) sessionHitches++;
+    }
+
+    public static function recordSessionSystemSample(cpu:Float, gpu:Float, rss:Float):Void {
+        if (rss > sessionPeakRssMb) sessionPeakRssMb = rss;
+        if (cpu >= 0.0 && Math.isFinite(cpu)) {
+            sessionCpuSum += cpu;
+            sessionCpuSamples++;
+        }
+        if (gpu >= 0.0 && Math.isFinite(gpu)) {
+            sessionGpuSum += gpu;
+            sessionGpuSamples++;
+        }
+    }
+
+    static function histPercentileMs(q:Float):Float {
+        if (sessionFrames <= 0) return 0.0;
+        var target = Std.int(Math.ceil(sessionFrames * q));
+        if (target < 1) target = 1;
+        if (target > sessionFrames) target = sessionFrames;
+        var acc = 0;
+        for (i in 0...HIST_SIZE) {
+            acc += sessionHist[i];
+            if (acc >= target) return histBucketMidMs(i);
+        }
+        return sessionMaxMs;
+    }
+
+    public static function computeSessionStats():{
+        frames:Int,
+        fpsAvg:Float,
+        onePercentLowFps:Float,
+        avgMs:Float,
+        p50Ms:Float,
+        p95Ms:Float,
+        p99Ms:Float,
+        maxMs:Float,
+        hitches:Int,
+        rssMbPeak:Float,
+        cpuPercentAvg:Float,
+        gpuPercentAvg:Float
+    } {
+        var sAvgMs = sessionFrames > 0 ? sessionDtSumMs / sessionFrames : 0.0;
+        var sFps = sAvgMs > 0.0 ? 1000.0 / sAvgMs : 0.0;
+        var sP50 = histPercentileMs(0.50);
+        var sP95 = histPercentileMs(0.95);
+        var sP99 = histPercentileMs(0.99);
+        var sOnePctLow = 0.0;
+        if (sessionFrames > 0) {
+            var lowCount = Std.int(Math.ceil(sessionFrames * 0.01));
+            if (lowCount < 1) lowCount = 1;
+            var rem = lowCount;
+            var lowSum = 0.0;
+            var i = HIST_SIZE - 1;
+            while (i >= 0 && rem > 0) {
+                var c = sessionHist[i];
+                if (c > 0) {
+                    var take = c < rem ? c : rem;
+                    lowSum += take * histBucketMidMs(i);
+                    rem -= take;
+                }
+                i--;
+            }
+            var lowAvg = lowSum / lowCount;
+            sOnePctLow = lowAvg > 0.0 ? 1000.0 / lowAvg : 0.0;
+        }
+        var sCpuAvg = sessionCpuSamples > 0 ? sessionCpuSum / sessionCpuSamples : -1.0;
+        var sGpuAvg = sessionGpuSamples > 0 ? sessionGpuSum / sessionGpuSamples : -1.0;
+        return {
+            frames: sessionFrames,
+            fpsAvg: Math.round(sFps * 10.0) / 10.0,
+            onePercentLowFps: Math.round(sOnePctLow * 10.0) / 10.0,
+            avgMs: Math.round(sAvgMs * 100.0) / 100.0,
+            p50Ms: Math.round(sP50 * 100.0) / 100.0,
+            p95Ms: Math.round(sP95 * 100.0) / 100.0,
+            p99Ms: Math.round(sP99 * 100.0) / 100.0,
+            maxMs: Math.round(sessionMaxMs * 100.0) / 100.0,
+            hitches: sessionHitches,
+            rssMbPeak: Math.round(sessionPeakRssMb * 10.0) / 10.0,
+            cpuPercentAvg: sCpuAvg >= 0.0 ? Math.round(sCpuAvg * 10.0) / 10.0 : -1.0,
+            gpuPercentAvg: sGpuAvg >= 0.0 ? Math.round(sGpuAvg * 10.0) / 10.0 : -1.0
+        };
     }
 
     /** Copy up to maxCount most recent frame times (ms) oldest->newest into preallocated out array. */
@@ -173,6 +317,7 @@ class DopaminePerf {
                 sampleIndex = (sampleIndex + 1) % RING_SIZE;
                 if (sampleCount < RING_SIZE) sampleCount++;
                 if (dtMs > 25.0) hitches++;
+                recordSessionFrameMs(dtMs);
                 if (benchCsvPath != null && benchRecording) {
                     benchFrames.push((now - benchWindowStart) * 1000.0);
                     benchFrames.push(dtMs);
@@ -303,6 +448,7 @@ class DopaminePerf {
             memoryMb: memMb,
             totalAllocatedMb: gcAllocMb,
             suppressedGcCalls: suppressedGcCalls,
+            session: computeSessionStats(),
             frameHistoryMs: [for (i in 0...Std.int(Math.min(120, sampleCount)))
                 Math.round(samples[(sampleIndex - Std.int(Math.min(120, sampleCount)) + i + RING_SIZE) % RING_SIZE] * 100.0) / 100.0]
         };
