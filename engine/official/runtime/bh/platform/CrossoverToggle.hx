@@ -17,6 +17,9 @@ class CrossoverToggle {
     static var pendingPower:Dynamic = null;
     static var pendingRevert:Bool = false;
     static var costumeToBase:Null<Map<Int, Int>> = null;
+    static var lastRawMode:Dynamic = null;
+    static var hasCachedMode:Bool = false;
+    static var cachedMode:Int = MODE_ORIGINAL;
 
     public static var mode(get, set):Int;
 
@@ -32,29 +35,38 @@ class CrossoverToggle {
 
     public static function resetCache():Void {
         costumeToBase = null;
+        hasCachedMode = false;
+        lastRawMode = null;
+        cachedMode = MODE_ORIGINAL;
         resetPending();
     }
 
     static function get_mode():Int {
         var v:Dynamic = ModSettings.value(SETTING);
+        if (hasCachedMode && v == lastRawMode) return cachedMode;
+        var resolved = MODE_ORIGINAL;
         if (Std.isOfType(v, Int) || Std.isOfType(v, Float)) {
             var m = Std.int(v);
-            return (m >= 0 && m < MODES.length) ? m : MODE_ORIGINAL;
-        }
-        if (Std.isOfType(v, Bool)) {
-            return (v : Bool) ? MODE_ALL : MODE_ORIGINAL;
-        }
-        if (Std.isOfType(v, String)) {
+            resolved = (m >= 0 && m < MODES.length) ? m : MODE_ORIGINAL;
+        } else if (Std.isOfType(v, Bool)) {
+            resolved = (v : Bool) ? MODE_ALL : MODE_ORIGINAL;
+        } else if (Std.isOfType(v, String)) {
             var s = StringTools.trim((v : String)).toLowerCase();
-            if (s == "opponents" || s == "opponents only" || s == "1") return MODE_OPPONENTS;
-            if (s == "all" || s == "all players" || s == "2" || s == "parent") return MODE_ALL;
+            if (s == "opponents" || s == "opponents only" || s == "1") resolved = MODE_OPPONENTS;
+            else if (s == "all" || s == "all players" || s == "2" || s == "parent") resolved = MODE_ALL;
         }
-        return MODE_ORIGINAL;
+        lastRawMode = v;
+        hasCachedMode = true;
+        cachedMode = resolved;
+        return resolved;
     }
 
     static function set_mode(m:Int):Int {
         if (m < 0 || m >= MODES.length) m = MODE_ORIGINAL;
         ModSettings.setValue(SETTING, m);
+        lastRawMode = m;
+        hasCachedMode = true;
+        cachedMode = m;
         Platform.log("crossover animations: " + MODES[m]);
         return m;
     }

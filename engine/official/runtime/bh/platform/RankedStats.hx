@@ -23,6 +23,7 @@ class RankedStats {
     static inline var MAX_RETRIES:Int = 3;
     static inline var CACHE_MS:Int = 90000;
     static inline var CACHE_MAX:Int = 256;
+    static inline var ALL_CACHE_MAX:Int = 48;
 
     static var banners:Map<String, BitmapData> = new Map();
     static var portraits:Map<String, BitmapData> = new Map();
@@ -31,6 +32,7 @@ class RankedStats {
     static var teamCache:Map<Int, {at:Int, data:Dynamic}> = new Map();
     static var teamCacheSize:Int = 0;
     static var allCache:Map<Int, {at:Int, data:Dynamic}> = new Map();
+    static var allCacheOrder:Array<Int> = [];
     static var allCacheSize:Int = 0;
     static var nextRequestAt:Int = 0;
 
@@ -40,6 +42,7 @@ class RankedStats {
         teamCache.clear();
         teamCacheSize = 0;
         allCache.clear();
+        allCacheOrder = [];
         allCacheSize = 0;
         nextRequestAt = 0;
     }
@@ -443,21 +446,26 @@ class RankedStats {
         var age = now - hit.at;
         if (age < 0 || age >= CACHE_MS) {
             allCache.remove(userId);
-            if (allCacheSize > 0) allCacheSize--;
+            allCacheOrder.remove(userId);
+            allCacheSize = allCacheOrder.length;
             return null;
         }
+        allCacheOrder.remove(userId);
+        allCacheOrder.push(userId);
         return hit.data;
     }
 
     public static function allCachePut(userId:Int, data:Dynamic, now:Int):Void {
-        if (!allCache.exists(userId)) {
-            if (allCacheSize >= CACHE_MAX) {
-                allCache.clear();
-                allCacheSize = 0;
-            }
-            allCacheSize++;
+        if (allCache.exists(userId)) {
+            allCacheOrder.remove(userId);
         }
         allCache.set(userId, {at: now, data: data});
+        allCacheOrder.push(userId);
+        while (allCacheOrder.length > ALL_CACHE_MAX) {
+            var evict = allCacheOrder.shift();
+            if (evict != null) allCache.remove(evict);
+        }
+        allCacheSize = allCacheOrder.length;
     }
 
     /** Fetches lifetime profile stats (`mode=all`) to fill picked legend overall winrate & weapon details. */

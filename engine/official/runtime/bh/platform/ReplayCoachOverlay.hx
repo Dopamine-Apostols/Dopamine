@@ -25,21 +25,24 @@ class ReplayCoachOverlay {
     static inline var CARD_H:Float = 178.0;
 
     public static var overlaySize(get, set):Int;
+    static var cachedOverlaySize:Int = -1;
 
     static function get_overlaySize():Int {
+        if (cachedOverlaySize >= 0) return cachedOverlaySize;
         var v:Dynamic = ModSettings.value(SETTING_SIZE);
         if (v != null) {
             var n = port.runtime.As3.toInt(v);
-            if (SIZES.indexOf(n) >= 0) return n;
+            if (SIZES.indexOf(n) >= 0) return cachedOverlaySize = n;
         }
-        return DEFAULT_SIZE;
+        return cachedOverlaySize = DEFAULT_SIZE;
     }
 
     static function set_overlaySize(percent:Int):Int {
         if (SIZES.indexOf(percent) < 0) percent = DEFAULT_SIZE;
+        cachedOverlaySize = percent;
         ModSettings.setValue(SETTING_SIZE, percent);
         if (active) layout();
-        return overlaySize;
+        return cachedOverlaySize;
     }
 
     // 0 = Continuous (manual pause), 1 = Key Moments + Opening, 2 = Every Rated Move
@@ -53,6 +56,8 @@ class ReplayCoachOverlay {
     static var root:Null<Sprite> = null;
     static var hudLayer:Null<Sprite> = null;
     static var cardHost:Null<Sprite> = null;
+    static var meterFill:Null<Sprite> = null;
+    static var playheadBar:Null<Sprite> = null;
     static var coach:Null<CoachWidget> = null;
 
     static var match:Null<GameReviewMatch> = null;
@@ -108,6 +113,10 @@ class ReplayCoachOverlay {
         pausedByCoach = false;
         pendingSeekMs = -1;
         prevRelMs = -1;
+        match = null;
+        report = null;
+        actions = [];
+        stage = null;
         if (coach != null) {
             coach.destroy();
             coach = null;
@@ -204,13 +213,15 @@ class ReplayCoachOverlay {
             return;
         }
 
-        // Refresh progress bar smoothly when time crosses 250ms buckets.
-        if (Std.int(relMs / 250) != Std.int(lastRelMs / 250)) {
-            dirty = true;
-        }
+        // Refresh progress bar playhead cheaply without rebuilding the card tree at 4 Hz.
+        var bucketChanged = Std.int(relMs / 250) != Std.int(lastRelMs / 250);
         prevRelMs = relMs;
         lastRelMs = relMs;
-        if (dirty) redraw();
+        if (dirty) {
+            redraw();
+        } else if (bucketChanged) {
+            updatePlayhead();
+        }
         #end
     }
 
@@ -408,27 +419,53 @@ class ReplayCoachOverlay {
             );
         }
 
-        // Live timeline bar with rated move dots + playhead.
+        // Live timeline bar: static track + lightweight playhead/fill sprites + move dots.
         var barX = 14.0;
         var barY = 132.0;
         var barW = w - 28.0;
         var barH = 6.0;
         var dur = match != null && match.durationMs > 0 ? match.durationMs : 60000;
         var frac = Math.min(1.0, Math.max(0.0, lastRelMs / dur));
-        UiKit.meter(cardHost.graphics, barX, barY, barW, barH, frac, UiKit.CYAN, UiKit.WELL);
+        cardHost.graphics.beginFill(UiKit.WELL, 1.0);
+        cardHost.graphics.drawRoundRect(barX, barY, barW, barH, barH, barH);
+        cardHost.graphics.endFill();
+
+        if (meterFill == null) {
+            meterFill = new Sprite();
+            meterFill.mouseEnabled = false;
+            meterFill.graphics.beginFill(UiKit.CYAN, 1.0);
+            meterFill.graphics.drawRoundRect(0, 0, barW, barH, barH, barH);
+            meterFill.graphics.endFill();
+        }
+        meterFill.x = barX;
+        meterFill.y = barY;
+        meterFill.scaleX = frac;
+        meterFill.visible = frac > 0.001;
+        cardHost.addChild(meterFill);
+
+        var dotsLayer = new Sprite();
+        dotsLayer.mouseEnabled = false;
         for (i in 0...actions.length) {
             var a = actions[i];
             var ax = barX + Math.min(1.0, Math.max(0.0, a.tick / dur)) * barW;
             var col = CoachWidget.ratingColor(a.rating);
             var isCur = (i == currentIdx);
-            cardHost.graphics.beginFill(col, isCur ? 1.0 : 0.75);
-            cardHost.graphics.drawCircle(ax, barY + barH * 0.5, isCur ? 4.5 : 2.5);
-            cardHost.graphics.endFill();
+            dotsLayer.graphics.beginFill(col, isCur ? 1.0 : 0.75);
+            dotsLayer.graphics.drawCircle(ax, barY + barH * 0.5, isCur ? 4.5 : 2.5);
+            dotsLayer.graphics.endFill();
         }
-        var headX = barX + frac * barW;
-        cardHost.graphics.beginFill(UiKit.WHITE, 1.0);
-        cardHost.graphics.drawRect(headX - 1.5, barY - 3, 3, barH + 6);
-        cardHost.graphics.endFill();
+        cardHost.addChild(dotsLayer);
+
+        if (playheadBar == null) {
+            playheadBar = new Sprite();
+            playheadBar.mouseEnabled = false;
+            playheadBar.graphics.beginFill(UiKit.WHITE, 1.0);
+            playheadBar.graphics.drawRect(-1.5, -3, 3, barH + 6);
+            playheadBar.graphics.endFill();
+        }
+        playheadBar.x = barX + frac * barW;
+        playheadBar.y = barY;
+        cardHost.addChild(playheadBar);
 
         // High-contrast controls row at bottom of card.
         var by = 144.0;
@@ -451,6 +488,17 @@ class ReplayCoachOverlay {
             ? ((currentIdx >= 0 ? (currentIdx + 1) : 0) + "/" + actions.length)
             : GameReviewData.formatDuration(lastRelMs);
         UiKit.textAt(cardHost, timeTxt, w - 44, by + bh * 0.5, 13, UiKit.WHITE, UiKit.HEAVY);
+    }
+
+    static function updatePlayhead():Void {
+        if (meterFill == null || playheadBar == null) return;
+        var barX = 14.0;
+        var barW = CARD_W - 28.0;
+        var dur = match != null && match.durationMs > 0 ? match.durationMs : 60000;
+        var frac = Math.min(1.0, Math.max(0.0, lastRelMs / dur));
+        meterFill.scaleX = frac;
+        meterFill.visible = frac > 0.001;
+        playheadBar.x = barX + frac * barW;
     }
 
     static function isReplayPaused():Bool {

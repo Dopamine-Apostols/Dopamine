@@ -42,6 +42,7 @@ class DummyDrift {
 
     public static var mode(get, set):UInt;
     static var syncedMode:Int = -1;
+    static var cachedMode:Int = -1;
 
     public static function init():Void {
         Hooks.gameCreated.add(function(main:Dynamic):Void {
@@ -50,6 +51,7 @@ class DummyDrift {
         Hooks.keyDown.add(onKey);
         Hooks.inputSampling.add(onSampling);
         Hooks.frameStarting.add(fadeNote);
+        Hooks.settingsAttached.add(function(_:Dynamic):Void cachedMode = -1);
         Hooks.matchStarted.add(function():Void {
             holding = false;
             held = 0;
@@ -60,8 +62,11 @@ class DummyDrift {
     static function get_mode():UInt {
         if (OnlineTraining.active && syncedMode >= 0) return cast syncedMode;
         if (!OnlineTraining.active) syncedMode = -1;
-        var v = port.runtime.As3.toUInt(ModSettings.value("dummyDrift"));
-        return v < NAMES.length ? v : 0;
+        if (cachedMode < 0) {
+            var v = port.runtime.As3.toUInt(ModSettings.value("dummyDrift"));
+            cachedMode = v < NAMES.length ? cast v : 0;
+        }
+        return cast cachedMode;
     }
 
     static function set_mode(v:UInt):UInt {
@@ -70,6 +75,7 @@ class DummyDrift {
             syncedMode = cast next;
         } else {
             syncedMode = -1;
+            cachedMode = cast next;
             ModSettings.setValue("dummyDrift", next);
         }
         resetCombo();

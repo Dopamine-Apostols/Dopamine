@@ -31,6 +31,7 @@ class GameReviewRecorder {
     static var recording:Bool = false;
     static var startTick:Int = -1;
     static var lastRecordedTick:Int = -1;
+    static var recordedStartTime:Int = -1;
     static var matchMode:String = "STOCK";
     static var matchMap:String = "";
     static var matchIsTeams:Bool = false;
@@ -40,9 +41,13 @@ class GameReviewRecorder {
     static var stageMaxX:Float = 0.0;
     static var stageMaxY:Float = 0.0;
     static var stageBoundsInit:Bool = false;
-    static var entStates:Map<Int, {x:Float, y:Float, air:Bool, wall:Bool, swinging:Bool, team:Int}> = new Map();
+    static var entStates:Map<Int, RecorderEntState> = new Map();
+    static var lastInputMaskByEnt:Map<Int, Int> = new Map();
+    static var lastInputTickByEnt:Map<Int, Int> = new Map();
     static var apiEloByUserId:Map<Int, {elo:Int, peak:Int, tier:String}> = new Map();
     static var apiEloPending:Map<Int, Bool> = new Map();
+    static var apiEloInFlight:Int = 0;
+    static var apiEloDirty:Bool = false;
     static var apiFetchEpoch:Int = 0;
 
     /** Pure power-name resolver (testable in Haxe `--interp` without game classes). */
@@ -81,6 +86,7 @@ class GameReviewRecorder {
         recording = false;
         startTick = -1;
         lastRecordedTick = -1;
+        recordedStartTime = -1;
         matchMode = "STOCK";
         matchMap = "";
         matchIsTeams = false;
@@ -93,8 +99,12 @@ class GameReviewRecorder {
         stageMaxX = 0.0;
         stageMaxY = 0.0;
         entStates = new Map();
+        lastInputMaskByEnt = new Map();
+        lastInputTickByEnt = new Map();
         apiEloByUserId = new Map();
         apiEloPending = new Map();
+        apiEloInFlight = 0;
+        apiEloDirty = false;
         apiFetchEpoch++;
     }
 
@@ -108,7 +118,7 @@ class GameReviewRecorder {
         var me = rosterByEnt.get(entId);
         var myTeam = me != null ? me.team : 0;
         for (oid => st in entStates) {
-            if (oid == entId) continue;
+            if (!st.active || oid == entId) continue;
             if (matchIsTeams && myTeam != 0 && st.team == myTeam) continue;
             var dx = st.x - px;
             var dy = st.y - py;
@@ -118,25 +128,38 @@ class GameReviewRecorder {
         return false;
     }
 
-    static function isNewMatchState(core:Dynamic, isFinalized:Bool):Bool {
+    static function releaseLiveRefs():Void {
+        fold.reset();
+        entStates = new Map();
+        lastInputMaskByEnt = new Map();
+        lastInputTickByEnt = new Map();
+        rosterEntityRefs = new Map();
+        attackSeqByEnt = new Map();
+        throwSeqByEnt = new Map();
+        roster = [];
+        rosterByEnt = new Map();
+    }
+
+    public static function onMatchEnded():Void {
+        // Drop live Entity references immediately so dead match graphs are never pinned between matches.
+        rosterEntityRefs = new Map();
+        entStates = new Map();
+        lastInputMaskByEnt = new Map();
+        lastInputTickByEnt = new Map();
+        OnlineTraining.clearNegativeCache();
+        if (finalized != null) {
+            releaseLiveRefs();
+        }
+    }
+
+    static function isNewMatchByStartTime(core:Dynamic, isFinalized:Bool):Bool {
         try {
-            var ents:Dynamic = core.mEntities;
-            if (ents == null) return false;
-            var len = port.runtime.As3.toInt(ents.length);
-            var playerCount = 0;
-            var matchedRefs = 0;
-            for (i in 0...len) {
-                var ent:Dynamic = port.runtime.As3.index(ents, i);
-                if (!GameReviewEntityReflect.hasGameStats(ent)) continue;
-                var eid = GameReviewEntityReflect.resolveEntId(core, ent);
-                if (eid <= 0) continue;
-                playerCount++;
-                if (rosterEntityRefs.exists(eid)) {
-                    if (rosterEntityRefs.get(eid) != ent) return true;
-                    matchedRefs++;
-                }
+            var gst = port.runtime.As3.toInt(core.mGameStartTime);
+            if (gst > 0) {
+                if (recordedStartTime > 0 && gst != recordedStartTime) return true;
+            } else if (isFinalized && recordedStartTime > 0) {
+                return true;
             }
-            if (isFinalized && playerCount > 0 && matchedRefs == 0) return true;
         } catch (_:Dynamic) {}
         return false;
     }
@@ -145,17 +168,19 @@ class GameReviewRecorder {
         if (!isRecordableCore(core)) return;
         var t = port.runtime.As3.toInt(tickTime);
         if (finalized != null) {
-            // Do not mutate a finished match; only start fresh if new entities or a backward clock indicate a new match.
-            if ((lastRecordedTick >= 0 && t + 500 < lastRecordedTick) || isNewMatchState(core, true)) {
+            // Do not mutate a finished match; only start fresh if new match start time or a backward clock indicates a new match.
+            if ((lastRecordedTick >= 0 && t + 500 < lastRecordedTick) || isNewMatchByStartTime(core, true)) {
                 onMatchStart();
             } else {
                 return;
             }
-        } else if (recording && ((lastRecordedTick >= 0 && t + 2000 < lastRecordedTick) || isNewMatchState(core, false))) {
+        } else if (recording && ((lastRecordedTick >= 0 && t + 2000 < lastRecordedTick) || isNewMatchByStartTime(core, false))) {
             // Handle back-to-back match / spectate swaps that skipped explicit reset hooks.
             onMatchStart();
         }
         lastRecordedTick = t;
+        var gst = try port.runtime.As3.toInt(core.mGameStartTime) catch (_:Dynamic) 0;
+        if (gst > 0 && recordedStartTime <= 0) recordedStartTime = gst;
         if (!recording) {
             recording = true;
             startTick = t;
@@ -171,17 +196,40 @@ class GameReviewRecorder {
         var activeMask = 0;
         var airMask = 0;
         var wallMask = 0;
+        var restarted = false;
 
-        for (i in 0...len) {
+        var i = 0;
+        while (i < len) {
             var ent:Dynamic = port.runtime.As3.index(ents, i);
+            i++;
             if (!GameReviewEntityReflect.hasGameStats(ent)) continue;
             var entId = GameReviewEntityReflect.resolveEntId(core, ent);
             if (entId <= 0) continue;
 
+            var prevRef = rosterEntityRefs.get(entId);
+            if (!restarted && prevRef != null && prevRef != ent) {
+                // Entity identity swapped for same entId without explicit reset hook: start a fresh match record.
+                onMatchStart();
+                lastRecordedTick = t;
+                if (gst > 0) recordedStartTime = gst;
+                recording = true;
+                startTick = t;
+                var meta = GameReviewEntityReflect.captureMatchMeta(core);
+                matchMode = meta.mode;
+                matchMap = meta.map;
+                matchIsTeams = meta.isTeams;
+                activeMask = 0;
+                airMask = 0;
+                wallMask = 0;
+                restarted = true;
+                i = 0;
+                continue;
+            }
+
             if (!rosterByEnt.exists(entId)) {
                 addRosterEntity(core, ent, entId);
             }
-            rosterEntityRefs.set(entId, ent);
+            if (prevRef != ent) rosterEntityRefs.set(entId, ent);
             var slot = fold.slotFor(entId);
             if (slot < 0) continue;
             var bit = 1 << slot;
@@ -192,39 +240,50 @@ class GameReviewRecorder {
                 if (air) airMask |= bit;
                 if (wall) wallMask |= bit;
 
-                var pos = GameReviewEntityReflect.readEntityPos(ent);
-                if (!air && !wall && (pos.x != 0.0 || pos.y != 0.0)) {
+                var px = GameReviewEntityReflect.readEntityX(ent);
+                var py = GameReviewEntityReflect.readEntityY(ent);
+                if (!air && !wall && (px != 0.0 || py != 0.0)) {
                     if (!stageBoundsInit) {
                         stageBoundsInit = true;
-                        stageMinX = pos.x;
-                        stageMaxX = pos.x;
-                        stageMaxY = pos.y;
+                        stageMinX = px;
+                        stageMaxX = px;
+                        stageMaxY = py;
                     } else {
-                        if (pos.x < stageMinX) stageMinX = pos.x;
-                        if (pos.x > stageMaxX) stageMaxX = pos.x;
-                        if (pos.y > stageMaxY) stageMaxY = pos.y;
+                        if (px < stageMinX) stageMinX = px;
+                        if (px > stageMaxX) stageMaxX = px;
+                        if (py > stageMaxY) stageMaxY = py;
                     }
                 }
                 var swinging = GameReviewEntityReflect.isSwinging(ent);
                 var rEntry = rosterByEnt.get(entId);
-                entStates.set(entId, {
-                    x: pos.x,
-                    y: pos.y,
-                    air: air,
-                    wall: wall,
-                    swinging: swinging,
-                    team: rEntry != null ? rEntry.team : 0
-                });
+                var st = entStates.get(entId);
+                if (st == null) {
+                    st = new RecorderEntState();
+                    entStates.set(entId, st);
+                }
+                st.active = true;
+                st.x = px;
+                st.y = py;
+                st.air = air;
+                st.wall = wall;
+                st.swinging = swinging;
+                st.team = rEntry != null ? rEntry.team : 0;
             } else {
-                entStates.remove(entId);
+                var st = entStates.get(entId);
+                if (st != null) st.active = false;
             }
 
             try {
                 if (ent.mPlayerInput != null) {
-                    var prevMask = t >= 16
-                        ? (port.runtime.As3.toInt(ent.mPlayerInput.FindInputStateForTime(port.runtime.As3.toUInt(t - 16))) & INPUT_PRESS_MASK)
-                        : 0;
                     var curMask = port.runtime.As3.toInt(ent.mPlayerInput.FindInputStateForTime(tickTime)) & INPUT_PRESS_MASK;
+                    var prevMask = 0;
+                    if (lastInputTickByEnt.exists(entId) && lastInputTickByEnt.get(entId) == t - 16) {
+                        prevMask = lastInputMaskByEnt.get(entId);
+                    } else if (t >= 16) {
+                        prevMask = port.runtime.As3.toInt(ent.mPlayerInput.FindInputStateForTime(port.runtime.As3.toUInt(t - 16))) & INPUT_PRESS_MASK;
+                    }
+                    lastInputTickByEnt.set(entId, t);
+                    lastInputMaskByEnt.set(entId, curMask);
                     var cnt = GameReviewData.popcount(curMask & (~prevMask));
                     if (cnt > 0) fold.recordInputPresses(t, entId, cnt);
                 }
@@ -274,11 +333,12 @@ class GameReviewRecorder {
         roster.push(entry);
         rosterByEnt.set(entId, entry);
         fold.slotFor(entId);
-        if (userId > 0) fetchPlayerApiElo(userId);
     }
 
     public static function onRollback(core:Dynamic, rollbackTick:UInt):Void {
         if (!recording || !isRecordableCore(core)) return;
+        lastInputTickByEnt = new Map();
+        lastInputMaskByEnt = new Map();
         fold.rollback(port.runtime.As3.toInt(rollbackTick));
     }
 
@@ -290,16 +350,17 @@ class GameReviewRecorder {
         try air = port.runtime.As3.toBool(ent.mbAirborne()) catch (_:Dynamic) {}
         var wall = false;
         try wall = port.runtime.As3.toUInt(ent.mWallSliding) != 0 catch (_:Dynamic) {}
-        var pos = GameReviewEntityReflect.readEntityPos(ent);
-        var off = isOffStagePos(pos.x, pos.y, air, wall);
-        var thr = hasNearbyThreat(entId, pos.x, pos.y);
+        var px = GameReviewEntityReflect.readEntityX(ent);
+        var py = GameReviewEntityReflect.readEntityY(ent);
+        var off = isOffStagePos(px, py, air, wall);
+        var thr = hasNearbyThreat(entId, px, py);
         fold.recordDodge(
             port.runtime.As3.toInt(tickTime),
             entId,
             port.runtime.As3.toInt(dirMask),
             air,
-            Math.round(pos.x),
-            Math.round(pos.y),
+            Math.round(px),
+            Math.round(py),
             off,
             thr
         );
@@ -341,12 +402,13 @@ class GameReviewRecorder {
         try air = port.runtime.As3.toBool(ent.mbAirborne()) catch (_:Dynamic) {}
         var wall = false;
         try wall = port.runtime.As3.toUInt(ent.mWallSliding) != 0 catch (_:Dynamic) {}
-        var pos = GameReviewEntityReflect.readEntityPos(ent);
-        var off = isOffStagePos(pos.x, pos.y, air, wall);
-        var thr = hasNearbyThreat(entId, pos.x, pos.y);
+        var px = GameReviewEntityReflect.readEntityX(ent);
+        var py = GameReviewEntityReflect.readEntityY(ent);
+        var off = isOffStagePos(px, py, air, wall);
+        var thr = hasNearbyThreat(entId, px, py);
         fold.recordPowerUse(
             port.runtime.As3.toInt(tickTime), entId, info.key, info.name, info.weaponKey, seq, false,
-            Math.round(pos.x), Math.round(pos.y), off, thr
+            Math.round(px), Math.round(py), off, thr
         );
     }
 
@@ -370,10 +432,10 @@ class GameReviewRecorder {
         }
         var info = resolveLabel("", parentItem, 0, true, false);
         var st = entStates.get(entId);
-        var px = st != null ? st.x : 0.0;
-        var py = st != null ? st.y : 0.0;
-        var off = st != null ? isOffStagePos(px, py, st.air, st.wall) : false;
-        var thr = st != null ? hasNearbyThreat(entId, px, py) : false;
+        var px = (st != null && st.active) ? st.x : 0.0;
+        var py = (st != null && st.active) ? st.y : 0.0;
+        var off = (st != null && st.active) ? isOffStagePos(px, py, st.air, st.wall) : false;
+        var thr = (st != null && st.active) ? hasNearbyThreat(entId, px, py) : false;
         fold.recordPowerUse(
             port.runtime.As3.toInt(tickTime), entId, info.key, info.name, info.weaponKey, seq, true,
             Math.round(px), Math.round(py), off, thr
@@ -415,8 +477,9 @@ class GameReviewRecorder {
         try vAir = port.runtime.As3.toBool(victim.mbAirborne()) catch (_:Dynamic) {}
         var vWall = false;
         try vWall = port.runtime.As3.toUInt(victim.mWallSliding) != 0 catch (_:Dynamic) {}
-        var vPos = GameReviewEntityReflect.readEntityPos(victim);
-        var vOff = isOffStagePos(vPos.x, vPos.y, vAir, vWall);
+        var vx = GameReviewEntityReflect.readEntityX(victim);
+        var vy = GameReviewEntityReflect.readEntityY(victim);
+        var vOff = isOffStagePos(vx, vy, vAir, vWall);
         var diMask = 0;
         try {
             if (victim.mPlayerInput != null) {
@@ -435,8 +498,8 @@ class GameReviewRecorder {
             info.weaponKey,
             seq,
             isThrow,
-            Math.round(vPos.x),
-            Math.round(vPos.y),
+            Math.round(vx),
+            Math.round(vy),
             vOff,
             diMask
         );
@@ -447,23 +510,32 @@ class GameReviewRecorder {
         var vicId = GameReviewEntityReflect.resolveEntId(victim.owner, victim);
         if (!rosterByEnt.exists(vicId)) return;
         var killerId = killer != null ? GameReviewEntityReflect.resolveEntId(killer.owner, killer) : 0;
-        var vPos = GameReviewEntityReflect.readEntityPos(victim);
-        fold.recordKill(port.runtime.As3.toInt(tickTime), vicId, killerId, Math.round(vPos.x), Math.round(vPos.y), true);
+        var vx = GameReviewEntityReflect.readEntityX(victim);
+        var vy = GameReviewEntityReflect.readEntityY(victim);
+        fold.recordKill(port.runtime.As3.toInt(tickTime), vicId, killerId, Math.round(vx), Math.round(vy), true);
     }
 
     static function fetchPlayerApiElo(userId:Int):Void {
         if (userId <= 0 || apiEloByUserId.exists(userId) || apiEloPending.exists(userId)) return;
         apiEloPending.set(userId, true);
+        apiEloInFlight++;
         var epoch = apiFetchEpoch;
         var line = new RankedLine();
         line.userId = userId;
         RankedStats.fetch(line, function():Void {
             if (epoch != apiFetchEpoch) return;
             apiEloPending.remove(userId);
-            if (line.elo <= 0 && line.peak <= 0) return;
-            var tier = line.tierStar() > 0 ? RankedStats.tierLabel(line.tierStar()) : "";
-            apiEloByUserId.set(userId, {elo: line.elo, peak: line.peak, tier: tier});
-            if (finalized != null && applyApiElos(finalized) && savedReplayPath != null && savedReplayPath != "") {
+            if (apiEloInFlight > 0) apiEloInFlight--;
+            if (line.elo > 0 || line.peak > 0) {
+                var tier = line.tierStar() > 0 ? RankedStats.tierLabel(line.tierStar()) : "";
+                apiEloByUserId.set(userId, {elo: line.elo, peak: line.peak, tier: tier});
+                if (finalized != null && applyApiElos(finalized)) {
+                    apiEloDirty = true;
+                }
+            }
+            // Coalesce sidecar writes: save once when all post-match Elo fetches finish.
+            if (apiEloInFlight == 0 && apiEloDirty && finalized != null && savedReplayPath != null && savedReplayPath != "") {
+                apiEloDirty = false;
                 GameReviewStore.save(savedReplayPath, finalized);
             }
         });
@@ -525,6 +597,7 @@ class GameReviewRecorder {
             var ok = GameReviewStore.save(savedReplayPath, finalized);
             Platform.log("game review sidecar save (" + (ok ? "ok" : "FAILED") + "): " + finalized.replayFile);
         }
+        releaseLiveRefs();
         return finalized;
     }
 
@@ -540,4 +613,16 @@ class GameReviewRecorder {
         }
     }
     #end
+}
+
+private class RecorderEntState {
+    public var active:Bool = false;
+    public var x:Float = 0.0;
+    public var y:Float = 0.0;
+    public var air:Bool = false;
+    public var wall:Bool = false;
+    public var swinging:Bool = false;
+    public var team:Int = 0;
+
+    public function new() {}
 }

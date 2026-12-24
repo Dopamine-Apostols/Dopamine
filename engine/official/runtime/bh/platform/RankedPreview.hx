@@ -33,6 +33,17 @@ class RankedPreview {
     static var fadeStart:Int = -1;
     static var generation:Int = 0;
     static var ticking = false;
+    static var layoutDirty = true;
+    static var lastSw:Int = -1;
+    static var lastSh:Int = -1;
+    static var lastFx:Float = Math.NaN;
+    static var lastFy:Float = Math.NaN;
+    static var lastFs:Float = Math.NaN;
+    static var lastSx:Float = Math.NaN;
+    static var lastTx:Float = Math.NaN;
+    static var lastQx:Float = Math.NaN;
+    static final PT_ORIGIN:Point = new Point(0, 0);
+    static final PT_STAGE:Point = new Point();
 
     public static var enabled(get, set):Bool;
 
@@ -235,6 +246,9 @@ class RankedPreview {
         screenMode = MODE_1V1;
         orderChecked = false;
         fadeStart = -1;
+        layoutDirty = true;
+        lastSw = -1;
+        lastSh = -1;
         if (ticking) {
             Hooks.frameStarting.remove(onFrame);
             ticking = false;
@@ -278,6 +292,7 @@ class RankedPreview {
             var tmpP = panels[0];
             panels[0] = panels[1];
             panels[1] = tmpP;
+            layoutDirty = true;
         }
     }
 
@@ -288,12 +303,12 @@ class RankedPreview {
             return;
         }
         alignSides();
-        layout();
+        layoutIfChanged();
         var shown = cardShown(previewAt(screen, 0)) && cardShown(previewAt(screen, 1))
             && (screenMode != MODE_2V2 || (cardShown(previewAt(screen, 2)) && cardShown(previewAt(screen, 3))));
         if (!shown) {
             fadeStart = -1;
-            for (panel in panels) panel.box.alpha = 0;
+            for (panel in panels) if (panel.box.alpha != 0) panel.box.alpha = 0;
             return;
         }
         var now = port.runtime.As3.getTimer();
@@ -307,6 +322,34 @@ class RankedPreview {
 
     static function cardShown(card:Dynamic):Bool {
         return card != null && port.runtime.As3.toBool(card.mbActive);
+    }
+
+    static function layoutIfChanged():Void {
+        if (screen == null || panels.length < 2) return;
+        var holder:DisplayObjectContainer = screen.panelClip;
+        var first = previewClip(screen, 0);
+        var second = previewClip(screen, 1);
+        if (holder == null || holder.stage == null || first == null || second == null) return;
+        var sw = holder.stage.stageWidth;
+        var sh = holder.stage.stageHeight;
+        var third = screenMode == MODE_2V2 ? previewClip(screen, 2) : null;
+        var fourth = screenMode == MODE_2V2 ? previewClip(screen, 3) : null;
+        var tx = third != null ? third.x : 0.0;
+        var qx = fourth != null ? fourth.x : 0.0;
+        if (!layoutDirty && sw == lastSw && sh == lastSh && first.x == lastFx && first.y == lastFy
+            && first.scaleX == lastFs && second.x == lastSx && tx == lastTx && qx == lastQx) {
+            return;
+        }
+        lastSw = sw;
+        lastSh = sh;
+        lastFx = first.x;
+        lastFy = first.y;
+        lastFs = first.scaleX;
+        lastSx = second.x;
+        lastTx = tx;
+        lastQx = qx;
+        layoutDirty = false;
+        layout();
     }
 
     /** Beside each 1v1 card, or centered above each 2v2 team's pair of cards. */
@@ -336,8 +379,9 @@ class RankedPreview {
         }
         var cardW = CARD_W * (first.scaleX > 0 ? first.scaleX : 1.0);
         var stage = holder.stage;
-        var topLeft = holder.globalToLocal(new Point(0, 0));
-        var bottomRight = holder.globalToLocal(new Point(stage.stageWidth, stage.stageHeight));
+        PT_STAGE.setTo(stage.stageWidth, stage.stageHeight);
+        var topLeft = holder.globalToLocal(PT_ORIGIN);
+        var bottomRight = holder.globalToLocal(PT_STAGE);
         var room = Math.min(first.x - topLeft.x, bottomRight.x - (second.x + cardW)) - EDGE_MARGIN;
         var availH = bottomRight.y - first.y - EDGE_MARGIN;
         var scale = Math.min(1.0, Math.min(room / (RankedPanel.WIDTH + GAP), availH / RankedPanel.HEIGHT));

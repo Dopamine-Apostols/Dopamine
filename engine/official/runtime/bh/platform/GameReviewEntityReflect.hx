@@ -13,15 +13,20 @@ class GameReviewEntityReflect {
     static var gameStatsChecked:Bool = false;
     static var combatStateField:Null<String> = null;
     static var combatStateChecked:Bool = false;
+    static var useDirectCombatState:Bool = false;
     static var heroPortraitSwfField:Null<String> = null;
     static var heroPortraitSwfChecked:Bool = false;
 
+    public static inline function readEntityX(ent:Dynamic):Float {
+        return try port.runtime.As3.toFloat(ent.get_mPhysPosX()) catch (_:Dynamic) 0.0;
+    }
+
+    public static inline function readEntityY(ent:Dynamic):Float {
+        return try port.runtime.As3.toFloat(ent.get_mPhysPosY()) catch (_:Dynamic) 0.0;
+    }
+
     public static function readEntityPos(ent:Dynamic):{x:Float, y:Float} {
-        var px = 0.0;
-        var py = 0.0;
-        try px = port.runtime.As3.toFloat(ent.get_mPhysPosX()) catch (_:Dynamic) {}
-        try py = port.runtime.As3.toFloat(ent.get_mPhysPosY()) catch (_:Dynamic) {}
-        return {x: px, y: py};
+        return {x: readEntityX(ent), y: readEntityY(ent)};
     }
 
     public static function resolveEntId(core:Dynamic, ent:Dynamic):Int {
@@ -95,8 +100,23 @@ class GameReviewEntityReflect {
 
     public static function isSwinging(ent:Dynamic):Bool {
         if (ent == null) return false;
+        if (useDirectCombatState) {
+            try {
+                var cs:Dynamic = ent.mCombatState;
+                return cs != null && cs.mActivePower != null;
+            } catch (_:Dynamic) {
+                return false;
+            }
+        }
         if (!combatStateChecked) {
             combatStateChecked = true;
+            try {
+                var direct:Dynamic = ent.mCombatState;
+                if (direct != null && Std.isOfType(direct, CombatState)) {
+                    useDirectCombatState = true;
+                    return direct.mActivePower != null;
+                }
+            } catch (_:Dynamic) {}
             try {
                 var cls = Type.getClass(ent);
                 var fields = cls != null ? Type.getInstanceFields(cls) : Reflect.fields(ent);

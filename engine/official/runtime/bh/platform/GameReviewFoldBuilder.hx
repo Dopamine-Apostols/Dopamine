@@ -204,26 +204,7 @@ class GameReviewFoldBuilder {
         for (ev in fold.events) {
             var relMs = ev.tick > t0 ? (ev.tick - t0) : 0;
             if (ev.kind != GameReviewData.EV_INPUT) {
-                var copy:GameReviewEvent = {
-                    kind: ev.kind,
-                    tick: relMs,
-                    entA: ev.entA,
-                    entB: ev.entB,
-                    dirMask: ev.dirMask,
-                    airborne: ev.airborne,
-                    wasStunned: ev.wasStunned,
-                    damage: ev.damage,
-                    seq: ev.seq,
-                    isThrow: ev.isThrow,
-                    atkKey: ev.atkKey,
-                    atkName: ev.atkName,
-                    weaponKey: ev.weaponKey,
-                    x: ev.x,
-                    y: ev.y,
-                    offStage: ev.offStage,
-                    threat: ev.threat,
-                    hitLanded: ev.hitLanded
-                };
+                var copy = ev.withTick(relMs);
                 match.events.push(copy);
                 if (copy.kind == GameReviewData.EV_POWER_USE && copy.seq > 0) {
                     powerBySeq.set(copy.entA + ":" + (copy.isThrow ? "T" : "A") + ":" + copy.seq, copy);

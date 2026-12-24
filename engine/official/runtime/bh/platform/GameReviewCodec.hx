@@ -206,26 +206,26 @@ class GameReviewCodec {
                 var eArr:Array<Dynamic> = cast obj.events;
                 for (eo in eArr) {
                     if (eo == null) continue;
-                    m.events.push({
-                        kind: asInt(eo.k, 0),
-                        tick: asInt(eo.t, 0),
-                        entA: asInt(eo.a, 0),
-                        entB: asInt(eo.b, 0),
-                        dirMask: asInt(eo.m, 0),
-                        airborne: eo.air == 1 || eo.air == true,
-                        wasStunned: eo.st == 1 || eo.st == true,
-                        damage: asFloat(eo.d, 0.0),
-                        seq: asInt(eo.s, 0),
-                        isThrow: eo.th == 1 || eo.th == true,
-                        atkKey: asStr(eo.ak, ""),
-                        atkName: asStr(eo.an, ""),
-                        weaponKey: asStr(eo.wk, ""),
-                        x: eo.x != null ? asInt(eo.x, 0) : null,
-                        y: eo.y != null ? asInt(eo.y, 0) : null,
-                        offStage: eo.off == 1 || eo.off == true,
-                        threat: eo.thr == 1 || eo.thr == true,
-                        hitLanded: eo.hl == 1 || eo.hl == true
-                    });
+                    m.events.push(new GameReviewEvent(
+                        asInt(eo.k, 0),
+                        asInt(eo.t, 0),
+                        asInt(eo.a, 0),
+                        asInt(eo.b, 0),
+                        asInt(eo.m, 0),
+                        eo.air == 1 || eo.air == true,
+                        eo.st == 1 || eo.st == true,
+                        asFloat(eo.d, 0.0),
+                        asInt(eo.s, 0),
+                        eo.th == 1 || eo.th == true,
+                        asStr(eo.ak, ""),
+                        asStr(eo.an, ""),
+                        asStr(eo.wk, ""),
+                        eo.x != null ? asInt(eo.x, 0) : null,
+                        eo.y != null ? asInt(eo.y, 0) : null,
+                        eo.off == 1 || eo.off == true,
+                        eo.thr == 1 || eo.thr == true,
+                        eo.hl == 1 || eo.hl == true
+                    ));
                 }
             }
             return m.players.length > 0 ? m : null;
