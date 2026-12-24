@@ -2,6 +2,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 
 #[cfg(windows)]
@@ -171,8 +172,10 @@ pub fn find_python() -> Option<(PathBuf, String)> {
     None
 }
 
+static CACHED_PYTHON: OnceLock<Option<(PathBuf, String)>> = OnceLock::new();
+
 /// Resolves a Python executable path for launching `dopamine.py`, honoring `DOPAMINE_PYTHON`
-/// and explicit path fallbacks before probing installed Python 3.11+ interpreters.
+/// and explicit path fallbacks before probing installed Python 3.11+ interpreters (cached once).
 pub fn resolve_python(fallback: &str) -> String {
     if let Ok(explicit) = std::env::var("DOPAMINE_PYTHON") {
         let p = PathBuf::from(explicit.trim());
@@ -183,7 +186,7 @@ pub fn resolve_python(fallback: &str) -> String {
     if fallback.contains('/') || fallback.contains('\\') {
         return fallback.to_string();
     }
-    if let Some((py, _)) = find_python() {
+    if let Some((py, _)) = CACHED_PYTHON.get_or_init(find_python) {
         return py.to_string_lossy().to_string();
     }
     fallback.to_string()
@@ -386,9 +389,12 @@ pub enum TaskEvent {
     },
 }
 
+pub type WakeFn = Arc<dyn Fn() + Send + Sync>;
+
 pub struct TaskRunner {
     pub active_name: Option<String>,
     rx: Option<Receiver<TaskEvent>>,
+    wake: Option<WakeFn>,
 }
 
 impl Default for TaskRunner {
@@ -402,7 +408,12 @@ impl TaskRunner {
         Self {
             active_name: None,
             rx: None,
+            wake: None,
         }
+    }
+
+    pub fn set_wake(&mut self, wake: WakeFn) {
+        self.wake = Some(wake);
     }
 
     pub fn is_busy(&self) -> bool {
@@ -434,9 +445,16 @@ impl TaskRunner {
         self.active_name = Some(label.to_string());
         self.rx = Some(rx);
         let label_owned = label.to_string();
-        let py = resolve_python(python_cmd);
+        let py_fallback = python_cmd.to_string();
+        let wake = self.wake.clone();
 
         thread::spawn(move || {
+            let notify = || {
+                if let Some(ref w) = wake {
+                    w();
+                }
+            };
+            let py = resolve_python(&py_fallback);
             let _ = std::fs::create_dir_all(&data_root);
             let mut cmd = Command::new(&py);
             cmd.arg("-u")
@@ -445,7 +463,8 @@ impl TaskRunner {
                 .current_dir(&data_root)
                 .env("PYTHONUTF8", "1")
                 .env("PYTHONIOENCODING", "utf-8:replace")
-                .env("PYTHONDONTWRITEBYTECODE", "1");
+                .env("PYTHONDONTWRITEBYTECODE", "1")
+                .env("DOPAMINE_STUDIO", "1");
             if data_root != app_root {
                 cmd.env("DOPAMINE_ROOT", &app_root)
                     .env("DOPAMINE_DATA_DIR", &data_root);
@@ -456,6 +475,7 @@ impl TaskRunner {
                 "$ {py} dopamine.py {}",
                 args.join(" ")
             )));
+            notify();
 
             match run_streamed(&mut cmd, |line, is_err| {
                 if is_err {
@@ -470,6 +490,7 @@ impl TaskRunner {
                     }
                     let _ = tx.send(TaskEvent::Line(line));
                 }
+                notify();
             }) {
                 Ok(code) => {
                     let ok = code == 0;
@@ -479,6 +500,7 @@ impl TaskRunner {
                         format!("{label_owned} exited with code {code}")
                     };
                     let _ = tx.send(TaskEvent::Finished { ok, summary });
+                    notify();
                 }
                 Err(e) => {
                     let _ = tx.send(TaskEvent::Line(format!("spawn error: {e}")));
@@ -486,6 +508,7 @@ impl TaskRunner {
                         ok: false,
                         summary: format!("{label_owned} failed to start: {e}"),
                     });
+                    notify();
                 }
             }
         });
@@ -501,7 +524,13 @@ impl TaskRunner {
         let (tx, rx) = mpsc::channel();
         self.active_name = Some(label.to_string());
         self.rx = Some(rx);
-        thread::spawn(move || task(tx));
+        let wake = self.wake.clone();
+        thread::spawn(move || {
+            task(tx);
+            if let Some(ref w) = wake {
+                w();
+            }
+        });
     }
 
     pub fn poll(&mut self) -> Vec<TaskEvent> {

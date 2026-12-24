@@ -207,11 +207,13 @@ pub fn render_log_box(ui: &mut egui::Ui, logs: &VecDeque<String>, accent: Color3
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            let row_h = ui.text_style_height(&egui::TextStyle::Monospace).max(15.0);
             egui::ScrollArea::vertical()
                 .max_height(height)
                 .stick_to_bottom(true)
-                .show(ui, |ui| {
-                    for line in logs {
+                .show_rows(ui, row_h, logs.len(), |ui, range| {
+                    for idx in range {
+                        let line = &logs[idx];
                         let col = if line.starts_with("ERROR:") || line.starts_with("[err]") {
                             STATUS_ERR
                         } else if line.starts_with("Warning:") || line.starts_with("Note:") {

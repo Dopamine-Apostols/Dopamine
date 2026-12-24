@@ -1,11 +1,11 @@
 use crate::config::{
     discover_game_dir, find_data_root, find_workspace_root, install_mod_archive, is_flatpak,
-    load_config, load_manifest, load_telemetry, save_config, scan_mods, BuildManifest,
+    load_config, load_manifest, load_telemetry_if_changed, save_config, scan_mods, BuildManifest,
     DopamineConfig, ModEntry, TelemetrySnapshot,
 };
 use crate::platform::PlatformLauncher;
-use crate::runner::{stream_command, TaskEvent, TaskRunner};
-use crate::theme::{self, apply_theme};
+use crate::runner::{stream_command, TaskEvent, TaskRunner, WakeFn};
+use crate::theme;
 use crate::updater::{
     check_for_updates_in, cleanup_stale_old_binary, detect_installed_version_for,
     https_download_file, https_get_text, is_installer_asset_name, set_executable_0755,
@@ -17,8 +17,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tab {
@@ -41,12 +42,15 @@ pub struct StudioApp<P: PlatformLauncher> {
     pub(crate) cfg: DopamineConfig,
     pub(crate) saved_cfg: DopamineConfig,
     pub(crate) manifest: Option<BuildManifest>,
+    pub(crate) cached_client_built: bool,
     pub(crate) telemetry: Option<TelemetrySnapshot>,
+    pub(crate) telemetry_mtime: Option<SystemTime>,
     pub(crate) fps_history: VecDeque<f64>,
     pub(crate) p99_history: VecDeque<f64>,
     pub(crate) mods: Vec<ModEntry>,
     pub(crate) mod_import_rx: Option<Receiver<Result<Option<String>, String>>>,
     pub(crate) runner: TaskRunner,
+    pub(crate) wake: Option<WakeFn>,
     pub(crate) progress: Option<(u32, u32, String)>,
     pub(crate) status_banner: String,
     pub(crate) logs: VecDeque<String>,
@@ -91,7 +95,12 @@ impl<P: PlatformLauncher> StudioApp<P> {
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_default();
         let manifest = load_manifest(&data_root);
-        let telemetry = load_telemetry(&data_root);
+        let cached_client_built = data_root
+            .join("build/client")
+            .join(platform.client_binary_name())
+            .is_file();
+        let mut telemetry_mtime = None;
+        let telemetry = load_telemetry_if_changed(&data_root, &mut telemetry_mtime);
         let mods = scan_mods(&data_root);
         let (installed_version, install_mode) =
             detect_installed_version_for(&root, &data_root, in_flatpak);
@@ -107,12 +116,15 @@ impl<P: PlatformLauncher> StudioApp<P> {
             cfg,
             saved_cfg,
             manifest,
+            cached_client_built,
             telemetry,
+            telemetry_mtime,
             fps_history: VecDeque::with_capacity(120),
             p99_history: VecDeque::with_capacity(120),
             mods,
             mod_import_rx: None,
             runner: TaskRunner::new(),
+            wake: None,
             progress: None,
             status_banner: "Ready".to_string(),
             logs: VecDeque::with_capacity(600),
@@ -137,23 +149,37 @@ impl<P: PlatformLauncher> StudioApp<P> {
         self.logs.push_back(line);
     }
 
+    fn ingest_telemetry(&mut self, snap: TelemetrySnapshot) {
+        if snap.fps > 0.0 {
+            if self.fps_history.len() >= 120 {
+                self.fps_history.pop_front();
+            }
+            self.fps_history.push_back(snap.fps);
+        }
+        if snap.p99_ms > 0.0 {
+            if self.p99_history.len() >= 120 {
+                self.p99_history.pop_front();
+            }
+            self.p99_history.push_back(snap.p99_ms);
+        }
+        self.telemetry = Some(snap);
+    }
+
+    pub(crate) fn refresh_telemetry_only(&mut self) {
+        if let Some(snap) = load_telemetry_if_changed(&self.data_root, &mut self.telemetry_mtime) {
+            self.ingest_telemetry(snap);
+        }
+    }
+
     pub(crate) fn refresh_disk_state(&mut self) {
         self.manifest = load_manifest(&self.data_root);
-        if let Some(snap) = load_telemetry(&self.data_root) {
-            if snap.fps > 0.0 {
-                if self.fps_history.len() >= 120 {
-                    self.fps_history.pop_front();
-                }
-                self.fps_history.push_back(snap.fps);
-            }
-            if snap.p99_ms > 0.0 {
-                if self.p99_history.len() >= 120 {
-                    self.p99_history.pop_front();
-                }
-                self.p99_history.push_back(snap.p99_ms);
-            }
-            self.telemetry = Some(snap);
-        }
+        self.cached_client_built = self
+            .data_root
+            .join("build/client")
+            .join(self.platform.client_binary_name())
+            .is_file();
+        self.telemetry_mtime = None;
+        self.refresh_telemetry_only();
         self.mods = scan_mods(&self.data_root);
         let (ver, mode) =
             detect_installed_version_for(&self.root, &self.data_root, self.in_flatpak);
@@ -170,14 +196,9 @@ impl<P: PlatformLauncher> StudioApp<P> {
     }
 
     pub(crate) fn has_unsaved_changes(&self) -> bool {
-        let parsed_args: Vec<String> = self
-            .extra_args_buf
-            .split_whitespace()
-            .map(|s| s.to_string())
-            .collect();
-        let mut live = self.cfg.clone();
-        live.extra_args = parsed_args;
-        live != self.saved_cfg
+        !self
+            .cfg
+            .matches_with_extra_args(&self.saved_cfg, &self.extra_args_buf)
     }
 
     pub(crate) fn persist_config(&mut self) {
@@ -214,10 +235,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
     }
 
     pub(crate) fn client_built(&self) -> bool {
-        self.data_root
-            .join("build/client")
-            .join(self.platform.client_binary_name())
-            .is_file()
+        self.cached_client_built
     }
 
     pub(crate) fn start_mod_import(&mut self) {
@@ -227,6 +245,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
         let picker = self.platform.mod_archive_picker();
         let data_root = self.data_root.clone();
         let py_cmd = self.platform.python_command().to_string();
+        let wake = self.wake.clone();
         let (tx, rx) = mpsc::channel();
         self.mod_import_rx = Some(rx);
         self.status_banner = "Select a mod archive (.zip, .rar, .bmod, or .swf)...".to_string();
@@ -237,6 +256,9 @@ impl<P: PlatformLauncher> StudioApp<P> {
                 Err(e) => Err(e),
             };
             let _ = tx.send(res);
+            if let Some(w) = wake {
+                w();
+            }
         });
     }
 
@@ -250,6 +272,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
         let data_root = self.data_root.clone();
         let in_flatpak = self.in_flatpak;
         let asset_name = self.platform.updater_asset_name();
+        let wake = self.wake.clone();
         let (tx, rx) = mpsc::channel();
         self.update_check_rx = Some(rx);
         thread::spawn(move || {
@@ -259,6 +282,9 @@ impl<P: PlatformLauncher> StudioApp<P> {
                 in_flatpak,
                 &asset_name,
             ));
+            if let Some(w) = wake {
+                w();
+            }
         });
     }
 
@@ -504,6 +530,13 @@ impl<P: PlatformLauncher> StudioApp<P> {
 
 impl<P: PlatformLauncher + 'static> eframe::App for StudioApp<P> {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.wake.is_none() {
+            let repaint_ctx = ctx.clone();
+            let wake: WakeFn = Arc::new(move || repaint_ctx.request_repaint());
+            self.runner.set_wake(wake.clone());
+            self.wake = Some(wake);
+        }
+
         for ev in self.runner.poll() {
             match ev {
                 TaskEvent::Line(l) => self.push_log(l),
@@ -572,12 +605,17 @@ impl<P: PlatformLauncher + 'static> eframe::App for StudioApp<P> {
             }
         }
 
-        if self.last_refresh.elapsed() >= Duration::from_secs(2) {
+        // Gate telemetry JSON reads strictly on window focus + mtime (zero background polling when unfocused/silent)
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        if focused
+            && matches!(self.tab, Tab::Telemetry | Tab::Dashboard)
+            && self.last_refresh.elapsed() >= Duration::from_secs(2)
+        {
             self.last_refresh = Instant::now();
-            self.refresh_disk_state();
+            self.refresh_telemetry_only();
         }
-        if self.runner.is_busy() || self.update_check_rx.is_some() || self.mod_import_rx.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(80));
+        if focused && self.tab == Tab::Telemetry && self.runner.is_busy() {
+            ctx.request_repaint_after(Duration::from_secs(2));
         }
 
         self.handle_shortcuts(ctx);
@@ -621,9 +659,8 @@ pub fn run_launcher<P: PlatformLauncher + 'static>(platform: P) -> eframe::Resul
         title,
         options,
         Box::new(move |cc| {
-            apply_theme(&cc.egui_ctx, accent);
             let app = StudioApp::new(platform);
-            theme::load_local_assets_from(&cc.egui_ctx, &app.data_root, &app.root);
+            theme::apply_theme_with_assets(&cc.egui_ctx, accent, &app.data_root, &app.root);
             Ok(Box::new(app))
         }),
     )
@@ -632,6 +669,7 @@ pub fn run_launcher<P: PlatformLauncher + 'static>(platform: P) -> eframe::Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::apply_theme;
     use eframe::egui::Color32;
 
     struct DummyPlatform;

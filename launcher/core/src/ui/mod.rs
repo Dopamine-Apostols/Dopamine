@@ -169,12 +169,12 @@ pub(super) fn render_console_box(
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            egui::ScrollArea::vertical()
-                .stick_to_bottom(true)
-                .min_scrolled_height(height)
-                .max_height(height)
-                .show(ui, |ui| {
-                    if logs.is_empty() {
+            let row_h = ui.text_style_height(&egui::TextStyle::Monospace).max(15.0);
+            if logs.is_empty() {
+                egui::ScrollArea::vertical()
+                    .min_scrolled_height(height)
+                    .max_height(height)
+                    .show(ui, |ui| {
                         ui.label(
                             RichText::new(
                                 "No output yet. Trigger a build, launch, or doctor check.",
@@ -183,28 +183,35 @@ pub(super) fn render_console_box(
                             .size(11.5)
                             .color(TEXT_MUTED),
                         );
-                        return;
-                    }
-                    for line in logs {
-                        let col = if line.starts_with("step ") {
-                            accent
-                        } else if line.starts_with("$ ") {
-                            TEXT_PRIMARY
-                        } else if line.contains("[err]")
-                            || line.contains("FAILED")
-                            || line.contains("ERROR")
-                        {
-                            STATUS_ERR
-                        } else if line.contains("[PASS]")
-                            || line.contains("complete")
-                            || line.trim() == "OK"
-                        {
-                            STATUS_OK
-                        } else {
-                            TEXT_SECONDARY
-                        };
-                        ui.label(RichText::new(line).monospace().size(11.5).color(col));
-                    }
-                });
+                    });
+            } else {
+                egui::ScrollArea::vertical()
+                    .stick_to_bottom(true)
+                    .min_scrolled_height(height)
+                    .max_height(height)
+                    .show_rows(ui, row_h, logs.len(), |ui, range| {
+                        for idx in range {
+                            let line = &logs[idx];
+                            let col = if line.starts_with("step ") {
+                                accent
+                            } else if line.starts_with("$ ") {
+                                TEXT_PRIMARY
+                            } else if line.contains("[err]")
+                                || line.contains("FAILED")
+                                || line.contains("ERROR")
+                            {
+                                STATUS_ERR
+                            } else if line.contains("[PASS]")
+                                || line.contains("complete")
+                                || line.trim() == "OK"
+                            {
+                                STATUS_OK
+                            } else {
+                                TEXT_SECONDARY
+                            };
+                            ui.label(RichText::new(line).monospace().size(11.5).color(col));
+                        }
+                    });
+            }
         });
 }

@@ -13,7 +13,6 @@ use eframe::egui::{
     self, epaint::Mesh, Color32, CornerRadius, FontFamily, FontId, Margin, Pos2, Rect, RichText,
     Sense, Shape, Stroke, StrokeKind, TextStyle, Vec2,
 };
-use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -148,25 +147,39 @@ pub fn decode_png(bytes: &[u8]) -> Option<egui::ColorImage> {
     let mut buf = vec![0; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut buf).ok()?;
     let (w, h) = (info.width as usize, info.height as usize);
-    let data = &buf[..info.buffer_size()];
-    let rgba: Vec<u8> = match info.color_type {
-        png::ColorType::Rgba => data.to_vec(),
-        png::ColorType::Rgb => data
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .flat_map(|c| [c[0], c[1], c[2], 255])
-            .collect(),
-        png::ColorType::GrayscaleAlpha => data
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .flat_map(|c| [c[0], c[0], c[0], c[1]])
-            .collect(),
-        png::ColorType::Grayscale => data.iter().flat_map(|&g| [g, g, g, 255]).collect(),
-        png::ColorType::Indexed => return None,
-    };
-    (rgba.len() == w * h * 4).then(|| egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba))
+    let byte_len = info.buffer_size();
+    let expected = w.checked_mul(h)?.checked_mul(4)?;
+    match info.color_type {
+        png::ColorType::Rgba => {
+            buf.truncate(byte_len);
+            (buf.len() == expected).then(|| egui::ColorImage::from_rgba_unmultiplied([w, h], &buf))
+        }
+        png::ColorType::Rgb => {
+            let mut rgba = Vec::with_capacity(expected);
+            for c in buf[..byte_len].as_chunks::<3>().0 {
+                rgba.extend_from_slice(&[c[0], c[1], c[2], 255]);
+            }
+            (rgba.len() == expected)
+                .then(|| egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba))
+        }
+        png::ColorType::GrayscaleAlpha => {
+            let mut rgba = Vec::with_capacity(expected);
+            for c in buf[..byte_len].as_chunks::<2>().0 {
+                rgba.extend_from_slice(&[c[0], c[0], c[0], c[1]]);
+            }
+            (rgba.len() == expected)
+                .then(|| egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba))
+        }
+        png::ColorType::Grayscale => {
+            let mut rgba = Vec::with_capacity(expected);
+            for &g in &buf[..byte_len] {
+                rgba.extend_from_slice(&[g, g, g, 255]);
+            }
+            (rgba.len() == expected)
+                .then(|| egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba))
+        }
+        png::ColorType::Indexed => None,
+    }
 }
 
 /// What [`load_local_assets`] found under the workspace root.
@@ -174,6 +187,31 @@ pub fn decode_png(bytes: &[u8]) -> Option<egui::ColorImage> {
 pub struct LocalAssets {
     pub brand_font: bool,
     pub background: bool,
+}
+
+fn load_brand_fonts(search_roots: &[&Path]) -> Option<(Vec<u8>, Vec<u8>)> {
+    for root in search_roots {
+        let fonts = root.join(BRAND_FONT_DIR);
+        if let (Ok(bold), Ok(extrabold)) = (
+            std::fs::read(fonts.join("BespokeSans-Bold.otf")),
+            std::fs::read(fonts.join("BespokeSans-Extrabold.otf")),
+        ) {
+            return Some((bold, extrabold));
+        }
+    }
+    None
+}
+
+fn load_background_art(ctx: &egui::Context, search_roots: &[&Path]) -> bool {
+    for root in search_roots {
+        let art = root.join(UI_ASSETS_DIR).join("background.png");
+        if let Some(image) = std::fs::read(art).ok().and_then(|b| decode_png(&b)) {
+            let texture = ctx.load_texture(BG_TEXTURE_ID, image, egui::TextureOptions::LINEAR);
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new(BG_TEXTURE_ID), texture));
+            return true;
+        }
+    }
+    false
 }
 
 /// Loads the optional local assets from `data_root`, falling back to `app_root`:
@@ -184,33 +222,44 @@ pub fn load_local_assets_from(
     data_root: &Path,
     app_root: &Path,
 ) -> LocalAssets {
-    let mut found = LocalAssets::default();
     let search_roots: &[&Path] = if data_root == app_root {
         &[data_root]
     } else {
         &[data_root, app_root]
     };
-    for root in search_roots {
-        let fonts = root.join(BRAND_FONT_DIR);
-        if let (Ok(bold), Ok(extrabold)) = (
-            std::fs::read(fonts.join("BespokeSans-Bold.otf")),
-            std::fs::read(fonts.join("BespokeSans-Extrabold.otf")),
-        ) {
-            install_fonts(ctx, Some((bold, extrabold)));
-            found.brand_font = true;
-            break;
-        }
+    let brand = load_brand_fonts(search_roots);
+    let brand_font = brand.is_some();
+    if brand.is_some() {
+        install_fonts(ctx, brand);
     }
-    for root in search_roots {
-        let art = root.join(UI_ASSETS_DIR).join("background.png");
-        if let Some(image) = std::fs::read(art).ok().and_then(|b| decode_png(&b)) {
-            let texture = ctx.load_texture(BG_TEXTURE_ID, image, egui::TextureOptions::LINEAR);
-            ctx.data_mut(|d| d.insert_temp(egui::Id::new(BG_TEXTURE_ID), texture));
-            found.background = true;
-            break;
-        }
+    let background = load_background_art(ctx, search_roots);
+    LocalAssets {
+        brand_font,
+        background,
     }
-    found
+}
+
+/// Loads local assets and applies the Studio theme in a single `install_fonts` pass.
+pub fn apply_theme_with_assets(
+    ctx: &egui::Context,
+    accent: Color32,
+    data_root: &Path,
+    app_root: &Path,
+) -> LocalAssets {
+    let search_roots: &[&Path] = if data_root == app_root {
+        &[data_root]
+    } else {
+        &[data_root, app_root]
+    };
+    let brand = load_brand_fonts(search_roots);
+    let brand_font = brand.is_some();
+    install_fonts(ctx, brand);
+    apply_theme_style(ctx, accent);
+    let background = load_background_art(ctx, search_roots);
+    LocalAssets {
+        brand_font,
+        background,
+    }
 }
 
 /// Loads the optional local assets: Bespoke Sans from [`BRAND_FONT_DIR`] and the background
@@ -221,7 +270,10 @@ pub fn load_local_assets(ctx: &egui::Context, root: &Path) -> LocalAssets {
 
 pub fn apply_theme(ctx: &egui::Context, accent: Color32) {
     install_fonts(ctx, None);
+    apply_theme_style(ctx, accent);
+}
 
+fn apply_theme_style(ctx: &egui::Context, accent: Color32) {
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = Vec2::new(10.0, 8.0);
     style.spacing.button_padding = Vec2::new(14.0, 7.0);
@@ -1042,22 +1094,35 @@ pub fn kpi_tile(ui: &mut egui::Ui, label: &str, value: &str, sub: &str, value_co
     });
 }
 
-pub fn draw_area_chart(
+pub fn draw_area_chart<I>(
     ui: &mut egui::Ui,
     title: &str,
     unit: &str,
-    data: &VecDeque<f64>,
+    data: I,
     color: Color32,
     target_line: Option<(f64, &str)>,
-) {
+) where
+    I: ExactSizeIterator<Item = f64> + Clone,
+{
+    let n = data.len();
     card(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(heavy(title, 15.0).color(CYAN));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if data.len() >= 2 {
-                    let min_v = data.iter().copied().fold(f64::INFINITY, f64::min);
-                    let max_v = data.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                    let avg_v = data.iter().sum::<f64>() / data.len() as f64;
+                if n >= 2 {
+                    let mut min_v = f64::INFINITY;
+                    let mut max_v = f64::NEG_INFINITY;
+                    let mut sum_v = 0.0;
+                    for v in data.clone() {
+                        if v < min_v {
+                            min_v = v;
+                        }
+                        if v > max_v {
+                            max_v = v;
+                        }
+                        sum_v += v;
+                    }
+                    let avg_v = sum_v / n as f64;
                     ui.label(
                         RichText::new(format!(
                             "min {min_v:.2}{unit}   avg {avg_v:.2}{unit}   max {max_v:.2}{unit}"
@@ -1098,12 +1163,20 @@ pub fn draw_area_chart(
             );
         }
 
-        if data.len() < 2 {
+        if n < 2 {
             return;
         }
 
-        let mut min_v = data.iter().copied().fold(f64::INFINITY, f64::min);
-        let mut max_v = data.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let mut min_v = f64::INFINITY;
+        let mut max_v = f64::NEG_INFINITY;
+        for v in data.clone() {
+            if v < min_v {
+                min_v = v;
+            }
+            if v > max_v {
+                max_v = v;
+            }
+        }
         if let Some((ref_val, _)) = target_line {
             min_v = min_v.min(ref_val * 0.9);
             max_v = max_v.max(ref_val * 1.1);
@@ -1126,26 +1199,44 @@ pub fn draw_area_chart(
             );
         }
 
-        let step_x = inner.width() / (data.len() - 1) as f32;
+        let step_x = inner.width() / (n - 1) as f32;
         let fill_color = with_alpha(color, 40);
-        let mut prev: Option<Pos2> = None;
-        for (i, &val) in data.iter().enumerate() {
+        let mut mesh = egui::Mesh::default();
+        mesh.vertices.reserve(n * 2);
+        mesh.indices.reserve((n - 1) * 6);
+        let mut line_pts = Vec::with_capacity(n);
+        let white_uv = egui::epaint::WHITE_UV;
+        for (i, val) in data.enumerate() {
             let x = inner.left() + i as f32 * step_x;
             let norm = ((val - min_v) / span) as f32;
             let y = inner.bottom() - norm * inner.height();
-            let pt = Pos2::new(x, y);
-            if let Some(p0) = prev {
-                let quad = vec![
-                    p0,
-                    pt,
-                    Pos2::new(pt.x, inner.bottom()),
-                    Pos2::new(p0.x, inner.bottom()),
-                ];
-                painter.add(Shape::convex_polygon(quad, fill_color, Stroke::NONE));
-                painter.line_segment([p0, pt], Stroke::new(2.5_f32, color));
+            let top = Pos2::new(x, y);
+            let bot = Pos2::new(x, inner.bottom());
+            line_pts.push(top);
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: top,
+                uv: white_uv,
+                color: fill_color,
+            });
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: bot,
+                uv: white_uv,
+                color: fill_color,
+            });
+            if i > 0 {
+                let base = ((i - 1) * 2) as u32;
+                mesh.indices.extend_from_slice(&[
+                    base,
+                    base + 2,
+                    base + 3,
+                    base,
+                    base + 3,
+                    base + 1,
+                ]);
             }
-            prev = Some(pt);
         }
+        painter.add(Shape::mesh(mesh));
+        painter.add(Shape::line(line_pts, Stroke::new(2.5_f32, color)));
     });
 }
 

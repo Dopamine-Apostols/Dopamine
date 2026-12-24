@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 fn default_perf_overlay() -> String {
     "off".to_string()
@@ -170,6 +172,33 @@ impl DopamineConfig {
         };
         self.online_mode = normalized.to_string();
         self.offline_mode = normalized == "offline";
+    }
+
+    /// Compares all config fields against `other` without cloning, comparing `extra_args_str`
+    /// whitespace tokens directly against `other.extra_args`.
+    pub fn matches_with_extra_args(&self, other: &Self, extra_args_str: &str) -> bool {
+        self.renderer == other.renderer
+            && self.display_mode == other.display_mode
+            && self.vsync == other.vsync
+            && self.fps_cap == other.fps_cap
+            && self.precision_pacer == other.precision_pacer
+            && self.direct_present == other.direct_present
+            && self.pcore_qos == other.pcore_qos
+            && self.gc_min_base_mb == other.gc_min_base_mb
+            && self.gc_defer_in_match == other.gc_defer_in_match
+            && self.fast_net == other.fast_net
+            && self.audio_mode == other.audio_mode
+            && self.perf_overlay == other.perf_overlay
+            && self.perf_overlay_pos == other.perf_overlay_pos
+            && self.online_mode == other.online_mode
+            && self.offline_mode == other.offline_mode
+            && self.telemetry_opt_in == other.telemetry_opt_in
+            && self.linux == other.linux
+            && self.macos == other.macos
+            && self.windows == other.windows
+            && extra_args_str
+                .split_whitespace()
+                .eq(other.extra_args.iter().map(|s| s.as_str()))
     }
 }
 
@@ -545,13 +574,30 @@ pub fn load_manifest(root: &Path) -> Option<BuildManifest> {
 }
 
 pub fn load_telemetry(root: &Path) -> Option<TelemetrySnapshot> {
+    let mut ignored = None;
+    load_telemetry_if_changed(root, &mut ignored)
+}
+
+/// Reads telemetry JSON only if the file's mtime changed since `last_mtime`.
+pub fn load_telemetry_if_changed(
+    root: &Path,
+    last_mtime: &mut Option<SystemTime>,
+) -> Option<TelemetrySnapshot> {
     for rel in [
         "build/storage/dopamine-telemetry.json",
         "build/bench/storage/dopamine-telemetry.json",
     ] {
         let p = root.join(rel);
-        if let Ok(text) = fs::read_to_string(p) {
+        let Ok(meta) = fs::metadata(&p) else {
+            continue;
+        };
+        let mtime = meta.modified().ok();
+        if mtime.is_some() && mtime == *last_mtime {
+            return None;
+        }
+        if let Ok(text) = fs::read_to_string(&p) {
             if let Ok(snap) = serde_json::from_str(&text) {
+                *last_mtime = mtime;
                 return Some(snap);
             }
         }
@@ -586,8 +632,7 @@ pub fn scan_mods(root: &Path) -> Vec<ModEntry> {
         let (file_count, summary) = if is_bmod {
             (1, summarize_bmod(&path))
         } else {
-            let n = count_files(&path);
-            (n, summarize_mod_dir(&path, n))
+            scan_mod_dir(&path)
         };
         entries.push(ModEntry {
             name,
@@ -715,60 +760,69 @@ fn symlink_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
     }
 }
 
-fn count_files(dir: &Path) -> usize {
-    let mut n = 0;
-    if let Ok(rd) = fs::read_dir(dir) {
-        for entry in rd.flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                n += count_files(&p);
-            } else {
-                n += 1;
-            }
-        }
-    }
-    n
-}
-
 fn summarize_bmod(path: &Path) -> String {
-    let Ok(bytes) = fs::read(path) else {
+    let Ok(file) = fs::File::open(path) else {
         return ".bmod (unreadable)".to_string();
     };
-    if bytes.len() < 12 {
+    let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    if file_len < 12 {
         return ".bmod (invalid)".to_string();
     }
-    if &bytes[0..4] == b"PK\x03\x04" {
+    let mut reader = BufReader::new(file);
+    let mut header = [0u8; 9];
+    if reader.read_exact(&mut header).is_err() {
+        return ".bmod (invalid)".to_string();
+    }
+    if &header[0..4] == b"PK\x03\x04" {
         return ".bmod (ZIP package)".to_string();
     }
-    if &bytes[0..3] == b"CWS" {
+    if &header[0..3] == b"CWS" {
         // shortcut: CWS-compressed .bmod metadata preview skipped in launcher without flate2; runtime parses full CWS
         return ".bmod (compressed SWF)".to_string();
     }
-    if &bytes[0..3] != b"FWS" {
+    if &header[0..3] != b"FWS" {
         return ".bmod (unknown container)".to_string();
     }
-    let body = &bytes[8..];
-    let nbits = (body[0] >> 3) as usize;
+    let nbits = (header[8] >> 3) as usize;
     let rect_bytes = (5 + 4 * nbits).div_ceil(8);
-    let mut pos = rect_bytes + 4;
-    while pos + 2 <= body.len() {
-        let tc = u16::from_le_bytes([body[pos], body[pos + 1]]);
-        pos += 2;
-        let tag_type = tc >> 6;
-        let mut tag_len = (tc & 0x3F) as usize;
-        if tag_len == 0x3F {
-            if pos + 4 > body.len() {
-                break;
-            }
-            tag_len = u32::from_le_bytes([body[pos], body[pos + 1], body[pos + 2], body[pos + 3]])
-                as usize;
-            pos += 4;
-        }
-        if pos + tag_len > body.len() {
+    // Header already consumed byte 0 of RECT (byte 8); skip remaining rect bytes + 4-byte frame rate/count
+    let skip_after_hdr = rect_bytes.saturating_sub(1) + 4;
+    if reader
+        .seek(SeekFrom::Current(skip_after_hdr as i64))
+        .is_err()
+    {
+        return ".bmod".to_string();
+    }
+    let mut pos: u64 = 9 + skip_after_hdr as u64;
+    const MAX_META_BYTES: usize = 2 * 1024 * 1024;
+    while pos + 2 <= file_len {
+        let mut tc_buf = [0u8; 2];
+        if reader.read_exact(&mut tc_buf).is_err() {
             break;
         }
-        if tag_type == 77 {
-            let raw = &body[pos..pos + tag_len];
+        pos += 2;
+        let tc = u16::from_le_bytes(tc_buf);
+        let tag_type = tc >> 6;
+        let mut tag_len = (tc & 0x3F) as u64;
+        if tag_len == 0x3F {
+            if pos + 4 > file_len {
+                break;
+            }
+            let mut len_buf = [0u8; 4];
+            if reader.read_exact(&mut len_buf).is_err() {
+                break;
+            }
+            pos += 4;
+            tag_len = u32::from_le_bytes(len_buf) as u64;
+        }
+        if pos.saturating_add(tag_len) > file_len {
+            break;
+        }
+        if tag_type == 77 && (tag_len as usize) <= MAX_META_BYTES {
+            let mut raw = vec![0u8; tag_len as usize];
+            if reader.read_exact(&mut raw).is_err() {
+                break;
+            }
             let trimmed = raw
                 .iter()
                 .rposition(|&b| b != 0)
@@ -809,6 +863,13 @@ fn summarize_bmod(path: &Path) -> String {
                     format!(".bmod ({detail})")
                 };
             }
+        } else {
+            if tag_type == 0 {
+                break;
+            }
+            if reader.seek(SeekFrom::Current(tag_len as i64)).is_err() {
+                break;
+            }
         }
         if tag_type == 0 {
             break;
@@ -818,7 +879,8 @@ fn summarize_bmod(path: &Path) -> String {
     ".bmod".to_string()
 }
 
-fn summarize_mod_dir(dir: &Path, file_count: usize) -> String {
+fn scan_mod_dir(dir: &Path) -> (usize, String) {
+    let mut file_count = 0usize;
     let mut bmods = Vec::new();
     let mut swfs = 0usize;
     let mut stack = vec![dir.to_path_buf()];
@@ -828,18 +890,21 @@ fn summarize_mod_dir(dir: &Path, file_count: usize) -> String {
                 let p = entry.path();
                 if p.is_dir() {
                     stack.push(p);
-                } else if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
-                    if ext.eq_ignore_ascii_case("bmod") {
-                        bmods.push(p);
-                    } else if ext.eq_ignore_ascii_case("swf") {
-                        swfs += 1;
+                } else {
+                    file_count += 1;
+                    if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+                        if ext.eq_ignore_ascii_case("bmod") {
+                            bmods.push(p);
+                        } else if ext.eq_ignore_ascii_case("swf") {
+                            swfs += 1;
+                        }
                     }
                 }
             }
         }
     }
     if bmods.len() == 1 && file_count == 1 {
-        return summarize_bmod(&bmods[0]);
+        return (1, summarize_bmod(&bmods[0]));
     }
     let mut parts = vec![format!("{file_count} files")];
     if !bmods.is_empty() {
@@ -848,7 +913,7 @@ fn summarize_mod_dir(dir: &Path, file_count: usize) -> String {
     if swfs > 0 {
         parts.push(format!("{swfs} SWF"));
     }
-    parts.join(" · ")
+    (file_count, parts.join(" · "))
 }
 
 const EXTRACT_MOD_ARCHIVE_PY: &str = r#"
