@@ -132,14 +132,27 @@ static int audio_send_timeout(uint8_t op, uint8_t sync, const char *name, const 
                               int timeout_ms, int32_t *out_status, double *out_res) {
     if (g_audio_wfd < 0) return 0;
     uint16_t name_len = name ? (uint16_t)strlen(name) : 0;
-    uint8_t hdr[DOPAMINE_AUDIO_HDR_BYTES];
-    hdr[0] = op;
-    hdr[1] = sync;
-    memcpy(hdr + 2, &name_len, 2);
-    memcpy(hdr + 4, &payload_len, 4);
-    if (!pipe_write_all(g_audio_wfd, hdr, sizeof(hdr))) return 0;
-    if (name_len && !pipe_write_all(g_audio_wfd, name, name_len)) return 0;
-    if (payload_len && !pipe_write_all(g_audio_wfd, payload, payload_len)) return 0;
+    size_t total = (size_t)DOPAMINE_AUDIO_HDR_BYTES + (size_t)name_len + (size_t)payload_len;
+    if (total <= 1024) {
+        /* Coalesce header + name + payload into a single stack buffer / single write() syscall. */
+        uint8_t pkt[1024];
+        pkt[0] = op;
+        pkt[1] = sync;
+        memcpy(pkt + 2, &name_len, 2);
+        memcpy(pkt + 4, &payload_len, 4);
+        if (name_len) memcpy(pkt + DOPAMINE_AUDIO_HDR_BYTES, name, name_len);
+        if (payload_len) memcpy(pkt + DOPAMINE_AUDIO_HDR_BYTES + name_len, payload, payload_len);
+        if (!pipe_write_all(g_audio_wfd, pkt, total)) return 0;
+    } else {
+        uint8_t hdr[DOPAMINE_AUDIO_HDR_BYTES];
+        hdr[0] = op;
+        hdr[1] = sync;
+        memcpy(hdr + 2, &name_len, 2);
+        memcpy(hdr + 4, &payload_len, 4);
+        if (!pipe_write_all(g_audio_wfd, hdr, sizeof(hdr))) return 0;
+        if (name_len && !pipe_write_all(g_audio_wfd, name, name_len)) return 0;
+        if (payload_len && !pipe_write_all(g_audio_wfd, payload, payload_len)) return 0;
+    }
     if (sync) {
         uint8_t rep[DOPAMINE_AUDIO_REP_BYTES];
         if (!pipe_read_all_timeout(g_audio_rfd, rep, sizeof(rep), timeout_ms)) return 0;

@@ -54,6 +54,29 @@ static void send_reply(int fd, int32_t status, double result) {
     write_exact(fd, out, sizeof(out));
 }
 
+typedef struct {
+    char name[48];
+    const FRENamedFunction *fn;
+} FnCacheEntry;
+
+static const FRENamedFunction *lookup_fn(const FRENamedFunction *functions, uint32_t count,
+                                         FnCacheEntry *cache, int *cache_len, const char *name) {
+    for (int i = 0; i < *cache_len; i++) {
+        if (strcmp(cache[i].name, name) == 0) return cache[i].fn;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        if (functions[i].name && strcmp((const char *)functions[i].name, name) == 0) {
+            if (*cache_len < 32 && strlen(name) < sizeof(cache[0].name)) {
+                strcpy(cache[*cache_len].name, name);
+                cache[*cache_len].fn = &functions[i];
+                (*cache_len)++;
+            }
+            return &functions[i];
+        }
+    }
+    return NULL;
+}
+
 int main(int argc, char **argv) {
     int in_fd = STDIN_FILENO;
     int out_fd = -1;
@@ -75,6 +98,16 @@ int main(int argc, char **argv) {
     uint32_t function_count = 0;
     int ctx_token = 1;
     int disposed = 0;
+    FnCacheEntry fn_cache[32];
+    int fn_cache_len = 0;
+    DopaminePlayMap play_map;
+    memset(&play_map, 0, sizeof(play_map));
+
+    char name_buf[DOPAMINE_AUDIO_MAX_NAME + 1];
+    uint8_t *payload_buf = NULL;
+    size_t payload_cap = 0;
+    DopamineArena arena;
+    memset(&arena, 0, sizeof(arena));
 
     for (;;) {
         uint8_t hdr[DOPAMINE_AUDIO_HDR_BYTES];
@@ -88,25 +121,30 @@ int main(int argc, char **argv) {
 
         if (name_len > DOPAMINE_AUDIO_MAX_NAME || payload_len > DOPAMINE_AUDIO_MAX_PAYLOAD) break;
 
-        char *name = (char *)malloc((size_t)name_len + 1);
-        uint8_t *payload = payload_len ? (uint8_t *)malloc((size_t)payload_len + 1) : NULL;
-        if (!name || (payload_len && !payload)) { free(name); free(payload); break; }
+        if (payload_len > 0 && (size_t)payload_len + 1 > payload_cap) {
+            size_t want = (size_t)payload_len + 1;
+            if (want < 4096) want = 4096;
+            uint8_t *grown = (uint8_t *)realloc(payload_buf, want);
+            if (!grown) break;
+            payload_buf = grown;
+            payload_cap = want;
+        }
 
-        if (name_len && !read_exact(in_fd, name, name_len)) { free(name); free(payload); break; }
-        name[name_len] = 0;
-        if (payload_len && !read_exact(in_fd, payload, payload_len)) { free(name); free(payload); break; }
-        if (payload) payload[payload_len] = 0;
+        if (name_len && !read_exact(in_fd, name_buf, name_len)) break;
+        name_buf[name_len] = 0;
+        if (payload_len && !read_exact(in_fd, payload_buf, payload_len)) break;
+        if (payload_len) payload_buf[payload_len] = 0;
 
         if (op == DOPAMINE_AUDIO_OP_LOAD) {
-            const char *init_name = payload ? (const char *)payload : "SoundEngineExtInitializer";
+            const char *init_name = payload_len ? (const char *)payload_buf : "SoundEngineExtInitializer";
             const char *fin_name = "SoundEngineExtFinalizer";
-            if (payload && payload_len > 0) {
+            if (payload_len > 0) {
                 size_t l1 = strnlen(init_name, payload_len);
-                if (l1 + 1 < payload_len) fin_name = (const char *)(payload + l1 + 1);
+                if (l1 + 1 < payload_len) fin_name = (const char *)(payload_buf + l1 + 1);
             }
-            mod = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+            mod = dlopen(name_buf, RTLD_NOW | RTLD_LOCAL);
             if (!mod) {
-                fprintf(stderr, "dopamine-audio-helper: dlopen(%s) failed: %s\n", name, dlerror());
+                fprintf(stderr, "dopamine-audio-helper: dlopen(%s) failed: %s\n", name_buf, dlerror());
                 if (sync) send_reply(out_fd, -3, NAN);
             } else {
                 FREInitializer init = (FREInitializer)dlsym(mod, init_name);
@@ -120,6 +158,8 @@ int main(int argc, char **argv) {
                         if (sync) send_reply(out_fd, -5, NAN);
                     } else {
                         ctx_init(ext_data, (const uint8_t *)"", &ctx_token, &function_count, &functions);
+                        fn_cache_len = 0;
+                        ncfre_reset();
                         if (sync) send_reply(out_fd, 0, (double)function_count);
                     }
                 }
@@ -128,25 +168,35 @@ int main(int argc, char **argv) {
             double res = NAN;
             int32_t found = -1;
             if (functions) {
-                DopamineArena arena = {0};
                 BhFreValue *fargv[32];
                 uint32_t fargc = 0;
                 int pos = 0;
                 while (pos < (int)payload_len && fargc < 32) {
-                    fargv[fargc++] = dopamine_decode_fre_arg(&arena, payload, (int)payload_len, &pos);
+                    fargv[fargc++] = dopamine_decode_fre_arg(&arena, payload_buf, (int)payload_len, &pos);
                 }
-                for (uint32_t i = 0; i < function_count; i++) {
-                    if (strcmp((const char *)functions[i].name, name) == 0) {
-                        found = 0;
-                        BhFreValue *ret = (BhFreValue *)functions[i].function(
-                            &ctx_token, functions[i].functionData, fargc, (FREObject *)fargv);
-                        if (ret) {
-                            if (ret->type == BHFRE_UINT) res = (double)ret->u;
-                            else if (ret->type == NCFRE_INT) res = (double)(int32_t)ret->u;
-                            else if (ret->type == BHFRE_DOUBLE) res = ret->d;
-                            else if (ret->type == NCFRE_BOOL) res = ret->u ? 1.0 : 0.0;
-                        }
-                        break;
+                uint32_t synth_id = 0;
+                if (strcmp(name_buf, "PostEvent") == 0 && !sync && fargc >= 3 &&
+                    fargv[fargc - 1] && fargv[fargc - 1]->type == BHFRE_UINT &&
+                    (fargv[fargc - 1]->u & DOPAMINE_SYNTH_PLAY_MASK) != 0) {
+                    synth_id = fargv[--fargc]->u;
+                } else if (strcmp(name_buf, "StopPlaying") == 0 && fargc >= 1) {
+                    dopamine_playmap_rewrite_arg(&play_map, fargv[0]);
+                } else if (strcmp(name_buf, "SetRtpcValueByPlayingID") == 0 && fargc >= 3) {
+                    dopamine_playmap_rewrite_arg(&play_map, fargv[2]);
+                }
+                const FRENamedFunction *entry = lookup_fn(functions, function_count, fn_cache, &fn_cache_len, name_buf);
+                if (entry) {
+                    found = 0;
+                    BhFreValue *ret = (BhFreValue *)entry->function(
+                        &ctx_token, entry->functionData, fargc, (FREObject *)fargv);
+                    if (ret) {
+                        if (ret->type == BHFRE_UINT) res = (double)ret->u;
+                        else if (ret->type == NCFRE_INT) res = (double)(int32_t)ret->u;
+                        else if (ret->type == BHFRE_DOUBLE) res = ret->d;
+                        else if (ret->type == NCFRE_BOOL) res = ret->u ? 1.0 : 0.0;
+                    }
+                    if (synth_id != 0 && isfinite(res) && res > 0.0 && res <= 4294967295.0) {
+                        dopamine_playmap_put(&play_map, synth_id, (uint32_t)res);
                     }
                 }
                 dopamine_arena_free(&arena);
@@ -162,15 +212,11 @@ int main(int argc, char **argv) {
                 disposed = 1;
             }
             if (sync) send_reply(out_fd, 0, 0.0);
-            free(name);
-            free(payload);
             break;
         }
-
-        free(name);
-        free(payload);
     }
 
+    free(payload_buf);
     if (!disposed) {
         if (ctx_finalizer) ctx_finalizer(&ctx_token);
         if (ext_finalizer) ext_finalizer(ext_data);

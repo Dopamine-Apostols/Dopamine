@@ -16,6 +16,9 @@
 #include "../common/dopamine_discord.h"
 
 static pthread_mutex_t g_discord_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_discord_wait_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_discord_wait_cond = PTHREAD_COND_INITIALIZER;
+static int g_discord_woken = 0;
 static pthread_t g_discord_thread;
 static void (*g_discord_entry)(void) = NULL;
 
@@ -123,6 +126,29 @@ void dopamine_platform_discord_sleep_ms(int ms) {
     ts.tv_sec = ms / 1000;
     ts.tv_nsec = (long)(ms % 1000) * 1000000L;
     nanosleep(&ts, NULL);
+}
+
+void dopamine_platform_discord_wait(int timeout_ms) {
+    pthread_mutex_lock(&g_discord_wait_mutex);
+    if (!g_discord_woken) {
+        if (timeout_ms < 0) {
+            pthread_cond_wait(&g_discord_wait_cond, &g_discord_wait_mutex);
+        } else if (timeout_ms > 0) {
+            struct timespec rel;
+            rel.tv_sec = timeout_ms / 1000;
+            rel.tv_nsec = (long)(timeout_ms % 1000) * 1000000L;
+            pthread_cond_timedwait_relative_np(&g_discord_wait_cond, &g_discord_wait_mutex, &rel);
+        }
+    }
+    g_discord_woken = 0;
+    pthread_mutex_unlock(&g_discord_wait_mutex);
+}
+
+void dopamine_platform_discord_wake(void) {
+    pthread_mutex_lock(&g_discord_wait_mutex);
+    g_discord_woken = 1;
+    pthread_cond_signal(&g_discord_wait_cond);
+    pthread_mutex_unlock(&g_discord_wait_mutex);
 }
 
 void dopamine_platform_discord_lock(void) {

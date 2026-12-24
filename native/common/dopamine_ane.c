@@ -17,6 +17,7 @@
 #include "dopamine_ipc.h"
 #include "dopamine_ane.h"
 #include "dopamine_steam.h"
+#include "dopamine_fast.h"
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #define STBI_WRITE_NO_STDIO
@@ -222,19 +223,52 @@ HL_PRIM int bhsound_function_count(void) {
     return (int)g_snd_count;
 }
 
+static uint32_t g_synth_playing_seq = 0;
+
+static uint32_t next_synth_playing_id(void) {
+    uint32_t seq = (++g_synth_playing_seq) & 0x3FFFFFFFu;
+    if (seq == 0) seq = ++g_synth_playing_seq & 0x3FFFFFFFu;
+    return DOPAMINE_SYNTH_PLAY_MASK | seq;
+}
+
+static int audio_helper_call_with_async_post(const char *fn, const void *args, uint32_t args_len, double *out_res) {
+    uint8_t sync = dopamine_audio_fn_is_sync(fn);
+    int32_t st = 0;
+    if (!sync && strcmp(fn, "PostEvent") == 0) {
+        uint32_t synth_id = next_synth_playing_id();
+        uint8_t stack_buf[512];
+        size_t need = (size_t)args_len + 5u;
+        uint8_t *buf = need <= sizeof(stack_buf) ? stack_buf : (uint8_t *)malloc(need);
+        if (!buf) return 0;
+        if (args_len > 0 && args) memcpy(buf, args, args_len);
+        buf[args_len] = BHFRE_UINT;
+        memcpy(buf + args_len + 1, &synth_id, 4);
+        double dummy = 0.0;
+        int ok = dopamine_platform_audio_helper_call(fn, 0, buf, (uint32_t)need, &st, &dummy);
+        if (buf != stack_buf) free(buf);
+        if (!ok) return 0;
+        *out_res = (double)synth_id;
+        return 1;
+    }
+    double res = sync ? NAN : 1.0;
+    if (!dopamine_platform_audio_helper_call(fn, sync, args, args_len, &st, &res)) return 0;
+    *out_res = res;
+    return 1;
+}
+
 HL_PRIM double bhsound_call(vbyte *name, vbyte *args, int length) {
     const char *fn = (const char *)name;
     if (dopamine_platform_audio_helper_active()) {
-        uint8_t sync = dopamine_audio_fn_is_sync(fn);
-        int32_t st = 0;
-        double res = sync ? NAN : 1.0;
-        if (!dopamine_platform_audio_helper_call(fn, sync, args, (uint32_t)(length > 0 ? length : 0), &st, &res)) {
+        double res = NAN;
+        if (!audio_helper_call_with_async_post(fn, args, (uint32_t)(length > 0 ? length : 0), &res)) {
             return NAN;
         }
         return res;
     }
     if (!g_snd_funcs) return NAN;
-    DopamineArena arena = {0};
+    DopamineArena arena;
+    arena.used = 0;
+    arena.overflow = NULL;
     BhFreValue *argv[32];
     uint32_t argc = 0;
     int pos = 0;
@@ -351,7 +385,12 @@ HL_PRIM int bhsound_gpu_flush(void *driver) { return dopamine_platform_gpu_flush
  * Part 2: ncane_* primitives (SteamAir, SoundEngineExtension, OS/Window, Video)
  * ============================================================================ */
 
-enum { MAX_EXTS = 8 };
+enum { MAX_EXTS = 8, EXT_FN_CACHE = 32 };
+
+typedef struct {
+    char name[48];
+    const FRENamedFunction *fn;
+} NcExtFnCache;
 
 typedef struct {
     void *mod;
@@ -362,7 +401,26 @@ typedef struct {
     uint32_t count;
     int token;
     int is_audio_ipc;
+    NcExtFnCache fn_cache[EXT_FN_CACHE];
+    int fn_cache_len;
 } NcExt;
+
+static const FRENamedFunction *ext_find_fn(NcExt *e, const char *name) {
+    for (int i = 0; i < e->fn_cache_len; i++) {
+        if (strcmp(e->fn_cache[i].name, name) == 0) return e->fn_cache[i].fn;
+    }
+    for (uint32_t i = 0; i < e->count; i++) {
+        if (e->funcs[i].name && strcmp((const char *)e->funcs[i].name, name) == 0) {
+            if (e->fn_cache_len < EXT_FN_CACHE && strlen(name) < sizeof(e->fn_cache[0].name)) {
+                strcpy(e->fn_cache[e->fn_cache_len].name, name);
+                e->fn_cache[e->fn_cache_len].fn = &e->funcs[i];
+                e->fn_cache_len++;
+            }
+            return &e->funcs[i];
+        }
+    }
+    return NULL;
+}
 
 static NcExt g_exts[MAX_EXTS];
 static int g_ext_count = 0;
@@ -435,8 +493,32 @@ HL_PRIM int ncane_function_count(int handle) {
     return (handle >= 0 && handle < g_ext_count) ? (int)g_exts[handle].count : 0;
 }
 
+HL_PRIM int ncane_call_void(int handle, vbyte *name) {
+    if (handle < 0 || handle >= g_ext_count) return -1;
+    NcExt *e = &g_exts[handle];
+    const char *fn = (const char *)name;
+    if (e->is_audio_ipc) {
+        if (!dopamine_platform_audio_helper_active()) return 0;
+        double res = 0.0;
+        if (!audio_helper_call_with_async_post(fn, NULL, 0, &res)) return 0;
+        return (int)res;
+    }
+    const FRENamedFunction *entry = ext_find_fn(e, fn);
+    if (!entry) return -1;
+    BhFreValue *val = (BhFreValue *)entry->function(&e->token, entry->functionData, 0, NULL);
+    int ret = 0;
+    if (val) {
+        if (val->type == BHFRE_UINT || val->type == NCFRE_INT || val->type == NCFRE_BOOL) ret = (int)val->u;
+        else if (val->type == BHFRE_DOUBLE) ret = (int)val->d;
+    }
+    ncfre_reset();
+    return ret;
+}
+
 HL_PRIM vbyte *ncane_call(int handle, vbyte *name, vbyte *args, int length, int *out_length) {
-    DopamineArena arena = {0};
+    DopamineArena arena;
+    arena.used = 0;
+    arena.overflow = NULL;
     BhFreValue *argv[64];
     uint32_t argc = 0;
     int pos = 0;
@@ -448,15 +530,11 @@ HL_PRIM vbyte *ncane_call(int handle, vbyte *name, vbyte *args, int length, int 
 
     if (e->is_audio_ipc) {
         const char *fn = (const char *)name;
-        uint8_t sync = dopamine_audio_fn_is_sync(fn);
-        int32_t st = 0;
-        double res = sync ? 0.0 : 1.0;
+        double res = 0.0;
         if (dopamine_platform_audio_helper_active()) {
-            if (!dopamine_platform_audio_helper_call(fn, sync, args, (uint32_t)(length > 0 ? length : 0), &st, &res)) {
+            if (!audio_helper_call_with_async_post(fn, args, (uint32_t)(length > 0 ? length : 0), &res)) {
                 res = 0.0;
             }
-        } else {
-            res = 0.0;
         }
         BhFreValue rv;
         memset(&rv, 0, sizeof(rv));
@@ -475,15 +553,14 @@ HL_PRIM vbyte *ncane_call(int handle, vbyte *name, vbyte *args, int length, int 
         return result;
     }
 
-    for (uint32_t i = 0; i < e->count; i++) {
-        if (strcmp((const char *)e->funcs[i].name, (const char *)name) != 0) continue;
+    const FRENamedFunction *entry = ext_find_fn(e, (const char *)name);
+    if (entry) {
         while (pos < length && argc < 64) argv[argc++] = decode_val(&arena, args, length, &pos);
-        BhFreValue *val = (BhFreValue *)e->funcs[i].function(&e->token, e->funcs[i].functionData, argc, (FREObject *)argv);
+        BhFreValue *val = (BhFreValue *)entry->function(&e->token, entry->functionData, argc, (FREObject *)argv);
         encode_val(&out, val, 0);
         for (uint32_t k = 0; k < argc; k++) {
             if (argv[k] && argv[k]->type == NCFRE_BYTES) encode_val(&out, argv[k], 0);
         }
-        break;
     }
     for (uint32_t k = 0; k < argc; k++) {
         free_decoded_bytes(argv[k], 0);
@@ -747,6 +824,21 @@ HL_PRIM vbyte *ncane_steam_language(int *n) {
     return ncane_steam_str(b, n);
 }
 
+HL_PRIM int ncane_swz_xor(vbyte *buf, int len, vbyte *state_bytes, int index) {
+    if (!buf || len <= 0 || !state_bytes) return index;
+    return dopamine_swz_xor_bytes((uint8_t *)buf, len, (uint32_t *)state_bytes, index);
+}
+
+HL_PRIM void ncane_sha256_bytes(vbyte *data, int len, vbyte *out_hex) {
+    if (!out_hex) return;
+    dopamine_sha256_bytes_hex((const uint8_t *)data, len > 0 ? (size_t)len : 0u, (char *)out_hex);
+}
+
+HL_PRIM void ncane_sha256_words(vbyte *words, int word_count, vbyte *out_hex) {
+    if (!out_hex) return;
+    dopamine_sha256_words_hex((const uint32_t *)words, word_count, (char *)out_hex);
+}
+
 /* ---- HashLink DEFINE_PRIM declarations ---- */
 #undef HL_NAME
 #define HL_NAME(n) bhsound_##n
@@ -777,6 +869,7 @@ DEFINE_PRIM(_I32, gpu_flush, _ABSTRACT(dx_driver));
 DEFINE_PRIM(_I32, load, _BYTES _BYTES _BYTES _BYTES);
 DEFINE_PRIM(_I32, function_count, _I32);
 DEFINE_PRIM(_BYTES, call, _I32 _BYTES _BYTES _I32 _REF(_I32));
+DEFINE_PRIM(_I32, call_void, _I32 _BYTES);
 DEFINE_PRIM(_BYTES, pop_event, _REF(_I32) _REF(_I32));
 DEFINE_PRIM(_VOID, dispose, _I32);
 DEFINE_PRIM(_BOOL, arg_is_string, _DYN _I32);
@@ -824,4 +917,7 @@ DEFINE_PRIM(_BYTES, steam_persona, _REF(_I32));
 DEFINE_PRIM(_BYTES, steam_persona_id, _REF(_I32));
 DEFINE_PRIM(_BYTES, steam_steam_id, _REF(_I32));
 DEFINE_PRIM(_BYTES, steam_language, _REF(_I32));
+DEFINE_PRIM(_I32, swz_xor, _BYTES _I32 _BYTES _I32);
+DEFINE_PRIM(_VOID, sha256_bytes, _BYTES _I32 _BYTES);
+DEFINE_PRIM(_VOID, sha256_words, _BYTES _I32 _BYTES);
 #undef HL_NAME

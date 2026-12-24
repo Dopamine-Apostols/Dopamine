@@ -43,6 +43,7 @@ static void test_sleep_ms(unsigned int ms) { usleep(ms * 1000u); }
 #include "../common/dopamine_perf.h"
 #include "../common/dopamine_ipc.h"
 #include "../common/dopamine_discord.h"
+#include "../common/dopamine_fast.h"
 #ifdef __APPLE__
 #include "../macos/metal_driver.h"
 #endif
@@ -134,9 +135,26 @@ static void test_fre_shim(void) {
 static void test_ipc_codec(void) {
     assert(dopamine_audio_fn_is_sync("Init") == 1);
     assert(dopamine_audio_fn_is_sync("LoadBank") == 1);
-    assert(dopamine_audio_fn_is_sync("PostEvent") == 1);
+    assert(dopamine_audio_fn_is_sync("PostEvent") == 0);
+    assert(dopamine_audio_fn_is_sync("UnloadBank") == 0);
     assert(dopamine_audio_fn_is_sync("RenderAudio") == 0);
     assert(dopamine_audio_fn_is_sync("SetRtpcValue") == 0);
+
+    /* Verify synthetic playing ID mapping for async PostEvent */
+    {
+        DopaminePlayMap pm;
+        memset(&pm, 0, sizeof(pm));
+        uint32_t sid = DOPAMINE_SYNTH_PLAY_MASK | 7u;
+        dopamine_playmap_put(&pm, sid, 99123u);
+        assert(dopamine_playmap_resolve(&pm, sid) == 99123u);
+        assert(dopamine_playmap_resolve(&pm, 42u) == 42u);
+        BhFreValue v;
+        memset(&v, 0, sizeof(v));
+        v.type = BHFRE_UINT;
+        v.u = sid;
+        dopamine_playmap_rewrite_arg(&pm, &v);
+        assert(v.u == 99123u);
+    }
 
     uint8_t wire[32];
     int n = 0;
@@ -150,7 +168,8 @@ static void test_ipc_codec(void) {
     wire[n++] = NCFRE_BOOL;
     wire[n++] = 1;
 
-    DopamineArena arena = {0};
+    DopamineArena arena;
+    memset(&arena, 0, sizeof(arena));
     int pos = 0;
     BhFreValue *v0 = dopamine_decode_fre_arg(&arena, wire, n, &pos);
     BhFreValue *v1 = dopamine_decode_fre_arg(&arena, wire, n, &pos);
@@ -159,6 +178,9 @@ static void test_ipc_codec(void) {
     assert(v0 && v0->type == BHFRE_UINT && v0->u == 291550);
     assert(v1 && v1->type == BHFRE_STRING && v1->length == 8 && strcmp((const char *)v1->s, "Init.bnk") == 0);
     assert(v2 && v2->type == NCFRE_BOOL && v2->u == 1);
+    /* Exercise overflow chunk path > 4 KiB slab */
+    void *big = dopamine_arena_alloc(&arena, 8192);
+    assert(big != NULL && arena.overflow != NULL);
     dopamine_arena_free(&arena);
 
     /* Negative bounds tests: signed int wrap on length (0xFFFFFFFF) and recursion depth > 16 */
@@ -731,6 +753,40 @@ static int run_bench_json(void) {
     return 0;
 }
 
+static void test_fast_crypto_and_swz(void) {
+    char hex[65];
+    /* NIST FIPS-180-4 SHA-256 test vectors */
+    dopamine_sha256_bytes_hex((const uint8_t *)"", 0, hex);
+    assert(strcmp(hex, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") == 0);
+    dopamine_sha256_bytes_hex((const uint8_t *)"abc", 3, hex);
+    assert(strcmp(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == 0);
+    const char *two_block = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+    dopamine_sha256_bytes_hex((const uint8_t *)two_block, strlen(two_block), hex);
+    assert(strcmp(hex, "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1") == 0);
+
+    /* Pre-padded big-endian word block ("abc" padded to 16 words) must match SHA-256("abc") */
+    uint32_t abc_words[16];
+    memset(abc_words, 0, sizeof(abc_words));
+    abc_words[0] = 0x61626380u;
+    abc_words[15] = 24u;
+    dopamine_sha256_words_hex(abc_words, 16, hex);
+    assert(strcmp(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == 0);
+
+    /* WELL512 SWZ XOR roundtrip (self-inverse with identical initial state) */
+    uint32_t st1[16], st2[16];
+    st1[0] = 0x12345678u;
+    for (int i = 1; i < 16; i++) st1[i] = 0x6C078965u * (st1[i - 1] ^ (st1[i - 1] >> 30)) + (uint32_t)i;
+    memcpy(st2, st1, sizeof(st1));
+    uint8_t msg[37];
+    uint8_t orig[37];
+    for (int i = 0; i < 37; i++) msg[i] = orig[i] = (uint8_t)(i * 7 + 3);
+    int idx1 = dopamine_swz_xor_bytes(msg, 37, st1, 0);
+    assert(memcmp(msg, orig, 37) != 0);
+    int idx2 = dopamine_swz_xor_bytes(msg, 37, st2, 0);
+    assert(idx1 == idx2 && memcmp(msg, orig, 37) == 0);
+    printf("[PASS] Native C SHA-256 (bytes + words) & WELL512 SWZ XOR\n");
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "--bench-json") == 0) {
         return run_bench_json();
@@ -741,6 +797,7 @@ int main(int argc, char **argv) {
     test_frame_pacer_120hz();
     test_udp_ringbuffer();
     test_discord_ipc();
+    test_fast_crypto_and_swz();
 #ifdef __APPLE__
     test_metal_driver();
 #endif

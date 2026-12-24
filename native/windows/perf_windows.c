@@ -14,6 +14,28 @@
 #endif
 
 static LARGE_INTEGER g_qpc_freq = {0};
+static volatile LONG g_timer_period_set = 0;
+static DWORD g_timer_fls = FLS_OUT_OF_INDEXES;
+
+static void WINAPI win_fls_close_timer(PVOID ptr) {
+    if (ptr) CloseHandle((HANDLE)ptr);
+}
+
+static void win_atexit_timer_period(void) {
+    if (InterlockedExchange(&g_timer_period_set, 0) == 1) {
+        timeEndPeriod(1);
+    }
+}
+
+static inline void win_cpu_relax(void) {
+#if defined(_M_ARM64) || defined(__aarch64__)
+    __asm__ __volatile__("yield");
+#elif defined(_MSC_VER)
+    _mm_pause();
+#else
+    __asm__ __volatile__("pause");
+#endif
+}
 
 uint64_t dopamine_platform_now_ns(void) {
     LARGE_INTEGER now;
@@ -25,10 +47,21 @@ uint64_t dopamine_platform_now_ns(void) {
 }
 
 void dopamine_platform_sleep_until_ns(uint64_t sleep_target_ns, uint64_t now_ns) {
-    static _Thread_local HANDLE timer = NULL;
+    if (g_timer_fls == FLS_OUT_OF_INDEXES) {
+        DWORD idx = FlsAlloc(win_fls_close_timer);
+        if (idx != FLS_OUT_OF_INDEXES) {
+            if (InterlockedCompareExchange((volatile LONG *)&g_timer_fls, (LONG)idx, (LONG)FLS_OUT_OF_INDEXES) != (LONG)FLS_OUT_OF_INDEXES) {
+                FlsFree(idx);
+            }
+        }
+    }
+    HANDLE timer = (g_timer_fls != FLS_OUT_OF_INDEXES) ? (HANDLE)FlsGetValue(g_timer_fls) : NULL;
     if (!timer) {
         timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
         if (!timer) timer = CreateWaitableTimerW(NULL, TRUE, NULL);
+        if (timer && g_timer_fls != FLS_OUT_OF_INDEXES) {
+            FlsSetValue(g_timer_fls, timer);
+        }
     }
     if (timer && sleep_target_ns > now_ns) {
         LARGE_INTEGER due;
@@ -38,21 +71,53 @@ void dopamine_platform_sleep_until_ns(uint64_t sleep_target_ns, uint64_t now_ns)
             SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE);
             WaitForSingleObject(timer, INFINITE);
         }
+        if (g_timer_fls == FLS_OUT_OF_INDEXES) CloseHandle(timer);
+    }
+}
+
+void dopamine_platform_spin_until_ns(uint64_t deadline_ns) {
+    if (g_qpc_freq.QuadPart == 0) QueryPerformanceFrequency(&g_qpc_freq);
+    uint64_t freq = (uint64_t)g_qpc_freq.QuadPart;
+    uint64_t target_qpc = (deadline_ns / 1000000000ULL) * freq + ((deadline_ns % 1000000000ULL) * freq) / 1000000000ULL;
+    LARGE_INTEGER cur;
+    for (;;) {
+        QueryPerformanceCounter(&cur);
+        if ((uint64_t)cur.QuadPart >= target_qpc) break;
+        win_cpu_relax();
     }
 }
 
 double dopamine_platform_default_overshoot_ns(void) {
-    /* Windows waitable timers (even with timeBeginPeriod(1) / HIGH_RESOLUTION) can overshoot
-     * by 1-2ms under scheduler/VM contention; a 2.0ms initial EMA gives a 2.4ms spin cushion. */
-    return 2000000.0;
+    return 700000.0;
+}
+
+double dopamine_platform_min_tail_ns(void) {
+    return 250000.0;
+}
+
+double dopamine_platform_max_tail_ns(void) {
+    return 1800000.0;
 }
 
 int dopamine_platform_boost_thread(int realtime_hint) {
     if (!realtime_hint) {
         return 1;
     }
-    timeBeginPeriod(1);
+    if (InterlockedCompareExchange(&g_timer_period_set, 1, 0) == 0) {
+        timeBeginPeriod(1);
+        atexit(win_atexit_timer_period);
+    }
     return SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) ? 1 : 0;
+}
+
+void dopamine_platform_set_low_priority(void) {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+}
+
+int dopamine_platform_cpu_count(void) {
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    return si.dwNumberOfProcessors > 0 ? (int)si.dwNumberOfProcessors : 4;
 }
 
 int dopamine_platform_tune_socket_extra(int fd) {
@@ -169,22 +234,31 @@ double dopamine_platform_gpu_percent(void) {
 
     if (p_collect(query) != 0) return -1.0;
 
-    DWORD buf_sz = 0, item_cnt = 0;
-    PDH_STATUS_T st = p_get_arr(counter, DOPAMINE_PDH_FMT_DOUBLE, &buf_sz, &item_cnt, NULL);
-    if (st != DOPAMINE_PDH_MORE_DATA || buf_sz == 0) {
-        return -1.0;
-    }
+    static DOPAMINE_PDH_FMT_COUNTERVALUE_ITEM_W *g_items = NULL;
+    static DWORD g_items_cap = 0;
 
-    DOPAMINE_PDH_FMT_COUNTERVALUE_ITEM_W *items = (DOPAMINE_PDH_FMT_COUNTERVALUE_ITEM_W *)malloc(buf_sz);
-    if (!items) return -1.0;
+    DWORD buf_sz = g_items_cap;
+    DWORD item_cnt = 0;
+    PDH_STATUS_T st = g_items ? p_get_arr(counter, DOPAMINE_PDH_FMT_DOUBLE, &buf_sz, &item_cnt, g_items)
+                              : DOPAMINE_PDH_MORE_DATA;
+    if (st == DOPAMINE_PDH_MORE_DATA) {
+        if (buf_sz == 0) {
+            st = p_get_arr(counter, DOPAMINE_PDH_FMT_DOUBLE, &buf_sz, &item_cnt, NULL);
+            if (st != DOPAMINE_PDH_MORE_DATA || buf_sz == 0) return -1.0;
+        }
+        DOPAMINE_PDH_FMT_COUNTERVALUE_ITEM_W *grown = (DOPAMINE_PDH_FMT_COUNTERVALUE_ITEM_W *)realloc(g_items, buf_sz);
+        if (!grown) return -1.0;
+        g_items = grown;
+        g_items_cap = buf_sz;
+        st = p_get_arr(counter, DOPAMINE_PDH_FMT_DOUBLE, &buf_sz, &item_cnt, g_items);
+    }
 
     double total = 0.0;
     int valid = 0;
-    st = p_get_arr(counter, DOPAMINE_PDH_FMT_DOUBLE, &buf_sz, &item_cnt, items);
     if (st == 0) {
         for (DWORD i = 0; i < item_cnt; i++) {
-            if (items[i].FmtValue.CStatus == 0 || items[i].FmtValue.CStatus == 1) {
-                double v = items[i].FmtValue.doubleValue;
+            if (g_items[i].FmtValue.CStatus == 0 || g_items[i].FmtValue.CStatus == 1) {
+                double v = g_items[i].FmtValue.doubleValue;
                 if (v >= 0.0) {
                     total += v;
                     valid++;
@@ -192,7 +266,6 @@ double dopamine_platform_gpu_percent(void) {
             }
         }
     }
-    free(items);
     if (valid == 0) return -1.0;
     return total > 100.0 ? 100.0 : total;
 }

@@ -32,14 +32,37 @@ uint64_t dopamine_platform_now_ns(void) {
     return (uint64_t)(((__uint128_t)t * g_timebase.numer) / g_timebase.denom);
 }
 
+static inline void macos_cpu_relax(void) {
+#if defined(__aarch64__)
+    __asm__ __volatile__("yield");
+#elif defined(__x86_64__) || defined(__i386__)
+    __asm__ __volatile__("pause");
+#endif
+}
+
 void dopamine_platform_sleep_until_ns(uint64_t sleep_target_ns, uint64_t now_ns) {
     (void)now_ns;
     mach_wait_until(ns_to_mach(sleep_target_ns));
 }
 
+void dopamine_platform_spin_until_ns(uint64_t deadline_ns) {
+    uint64_t target_mach = ns_to_mach(deadline_ns);
+    while (mach_absolute_time() < target_mach) {
+        macos_cpu_relax();
+    }
+}
+
 double dopamine_platform_default_overshoot_ns(void) {
-    /* macOS timer coalescing adds ~1.2-1.8ms slack on normal QoS threads */
-    return 1800000.0;
+    /* Interactive QoS / time-constraint threads wake tightly via mach_wait_until */
+    return 450000.0;
+}
+
+double dopamine_platform_min_tail_ns(void) {
+    return 200000.0;
+}
+
+double dopamine_platform_max_tail_ns(void) {
+    return 1500000.0;
 }
 
 static void macos_crash_handler(int sig) {
@@ -80,6 +103,15 @@ int dopamine_platform_boost_thread(int realtime_hint) {
         if (kr == KERN_SUCCESS) return 1;
     }
     return rc == 0 ? 1 : 0;
+}
+
+void dopamine_platform_set_low_priority(void) {
+    pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0);
+}
+
+int dopamine_platform_cpu_count(void) {
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return n > 0 ? (int)n : 4;
 }
 
 int dopamine_platform_tune_socket_extra(int fd) {
@@ -130,32 +162,55 @@ double dopamine_platform_cpu_percent(void) {
 }
 
 double dopamine_platform_gpu_percent(void) {
-    CFMutableDictionaryRef matching = IOServiceMatching("IOAccelerator");
-    if (!matching) return -1.0;
-    io_iterator_t iter = 0;
-    if (IOServiceGetMatchingServices(0, matching, &iter) != KERN_SUCCESS) {
-        return -1.0;
-    }
-    double result = -1.0;
-    io_service_t svc;
-    while ((svc = IOIteratorNext(iter)) != 0) {
-        CFTypeRef stats = IORegistryEntryCreateCFProperty(svc, CFSTR("PerformanceStatistics"), kCFAllocatorDefault, 0);
-        if (stats && CFGetTypeID(stats) == CFDictionaryGetTypeID()) {
-            CFDictionaryRef dict = (CFDictionaryRef)stats;
-            CFTypeRef val = CFDictionaryGetValue(dict, CFSTR("Device Utilization %"));
-            if (!val) val = CFDictionaryGetValue(dict, CFSTR("Renderer Utilization %"));
-            if (val && CFGetTypeID(val) == CFNumberGetTypeID()) {
-                double pct = -1.0;
-                if (CFNumberGetValue((CFNumberRef)val, kCFNumberDoubleType, &pct) && pct >= 0.0) {
-                    result = pct > 100.0 ? 100.0 : pct;
+    static io_service_t g_accel = 0;
+    static int g_probed = 0;
+
+    if (!g_probed) {
+        g_probed = 1;
+        CFMutableDictionaryRef matching = IOServiceMatching("IOAccelerator");
+        if (matching) {
+            io_iterator_t iter = 0;
+            if (IOServiceGetMatchingServices(0, matching, &iter) == KERN_SUCCESS) {
+                io_service_t svc;
+                while ((svc = IOIteratorNext(iter)) != 0) {
+                    CFTypeRef stats = IORegistryEntryCreateCFProperty(svc, CFSTR("PerformanceStatistics"), kCFAllocatorDefault, 0);
+                    if (stats) {
+                        int has_util = 0;
+                        if (CFGetTypeID(stats) == CFDictionaryGetTypeID()) {
+                            CFDictionaryRef dict = (CFDictionaryRef)stats;
+                            if (CFDictionaryGetValue(dict, CFSTR("Device Utilization %")) ||
+                                CFDictionaryGetValue(dict, CFSTR("Renderer Utilization %"))) {
+                                has_util = 1;
+                            }
+                        }
+                        CFRelease(stats);
+                        if (has_util) {
+                            g_accel = svc;
+                            break;
+                        }
+                    }
+                    IOObjectRelease(svc);
                 }
+                IOObjectRelease(iter);
             }
         }
-        if (stats) CFRelease(stats);
-        IOObjectRelease(svc);
-        if (result >= 0.0) break;
     }
-    IOObjectRelease(iter);
+    if (!g_accel) return -1.0;
+
+    double result = -1.0;
+    CFTypeRef stats = IORegistryEntryCreateCFProperty(g_accel, CFSTR("PerformanceStatistics"), kCFAllocatorDefault, 0);
+    if (stats && CFGetTypeID(stats) == CFDictionaryGetTypeID()) {
+        CFDictionaryRef dict = (CFDictionaryRef)stats;
+        CFTypeRef val = CFDictionaryGetValue(dict, CFSTR("Device Utilization %"));
+        if (!val) val = CFDictionaryGetValue(dict, CFSTR("Renderer Utilization %"));
+        if (val && CFGetTypeID(val) == CFNumberGetTypeID()) {
+            double pct = -1.0;
+            if (CFNumberGetValue((CFNumberRef)val, kCFNumberDoubleType, &pct) && pct >= 0.0) {
+                result = pct > 100.0 ? 100.0 : pct;
+            }
+        }
+    }
+    if (stats) CFRelease(stats);
     return result;
 }
 

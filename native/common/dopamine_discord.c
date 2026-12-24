@@ -227,7 +227,20 @@ static void discord_worker_main(void) {
             }
         }
 
-        dopamine_platform_discord_sleep_ms(DISCORD_TICK_MS);
+        /* Event-driven idle: sleep indefinitely when nothing is pending, or only until next reconnect retry. */
+        int wait_ms = -1;
+        if (dirty && pipe_h == (intptr_t)-1 && client_id[0]) {
+            uint64_t now = dopamine_now_ns();
+            if (now >= next_retry_ns) {
+                wait_ms = 0;
+            } else {
+                uint64_t rem = (next_retry_ns - now) / 1000000ULL;
+                wait_ms = rem > 5000ULL ? 5000 : (int)(rem > 0 ? rem : 1);
+            }
+        }
+        if (wait_ms != 0) {
+            dopamine_platform_discord_wait(wait_ms);
+        }
     }
 
     if (pipe_h != (intptr_t)-1) {
@@ -273,6 +286,8 @@ void dopamine_discord_update(const char *client_id, const char *activity_json) {
             g_thread_started = 0;
             dopamine_platform_discord_unlock();
         }
+    } else {
+        dopamine_platform_discord_wake();
     }
 }
 
@@ -284,6 +299,7 @@ void dopamine_discord_shutdown(void) {
     dopamine_platform_discord_unlock();
 
     if (started) {
+        dopamine_platform_discord_wake();
         dopamine_platform_discord_join_thread();
         dopamine_platform_discord_lock();
         g_thread_started = 0;

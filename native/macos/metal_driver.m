@@ -45,6 +45,8 @@
 #define DMTL_MAX_UBO_SLOTS     8
 #define DMTL_INLINE_BYTES_MAX  4096
 #define DMTL_UBO_BASE_SLOT     10   /* buffer(0..7)=VB, buffer(8)=globals, buffer(9)=params, buffer(10+)=UBO/SSBO */
+#define DMTL_RING_CAPACITY     (4u * 1024u * 1024u)
+#define DMTL_RING_MAX_ALLOC    (512u * 1024u)
 
 #define DMTL_CLEAR_COLOR       1
 #define DMTL_CLEAR_DEPTH       2
@@ -56,6 +58,9 @@
 
 typedef struct {
     id<MTLBuffer> buf;
+    id<MTLBuffer> active_buf;
+    uint32_t active_offset;
+    uint32_t valid_len;
     uint32_t size;
     uint32_t flags; /* bit 0: dynamic, bit 1: index */
     uint64_t last_used_serial;
@@ -82,6 +87,8 @@ typedef struct {
     int is_array;
     int is_3d;
     int is_compressed;
+    int is_target;
+    int is_private;
     uint64_t last_used_serial;
     int alive;
 } DmtlTexture;
@@ -142,6 +149,31 @@ typedef struct {
     id<MTLDepthStencilState> dss;
 } DmtlDssEntry;
 
+typedef struct {
+    id<MTLRenderPipelineState> pso;
+    id<MTLDepthStencilState> dss;
+    uint32_t stencil_ref;
+    int winding;
+    int fill_mode;
+    int cull_mode;
+    int depth_clip;
+    float depth_bias;
+    float depth_slope_bias;
+    int raster_valid;
+    id<MTLBuffer> vb_buf[DMTL_MAX_VBUFFERS];
+    uint32_t vb_off[DMTL_MAX_VBUFFERS];
+    id<MTLBuffer> v_ubo[DMTL_MAX_UBO_SLOTS];
+    id<MTLBuffer> f_ubo[DMTL_MAX_UBO_SLOTS];
+    id<MTLTexture> v_tex[DMTL_MAX_TEX_SLOTS];
+    int v_samp[DMTL_MAX_TEX_SLOTS];
+    id<MTLTexture> f_tex[DMTL_MAX_TEX_SLOTS];
+    int f_samp[DMTL_MAX_TEX_SLOTS];
+    int dirty_v_globals;
+    int dirty_v_params;
+    int dirty_f_globals;
+    int dirty_f_params;
+} DmtlEncShadow;
+
 /* ========================================================================= */
 /* Global Driver State                                                       */
 /* ========================================================================= */
@@ -149,6 +181,7 @@ typedef struct {
 typedef struct {
     int initialized;
     int disposed;
+    int is_apple_gpu;
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
 #ifdef DOPAMINE_HL_NATIVE
@@ -162,10 +195,28 @@ typedef struct {
     int height;
     int vsync;
 
-    /* Default backbuffer depth+stencil */
+    /* Deferred offscreen Private backbuffer + lazy depth/stencil */
+    id<MTLTexture> bb_color;
+    int bb_color_w;
+    int bb_color_h;
+    int bb_has_drawn;
+    int bb_needs_depth;
+    int bb_pending_clear_mask;
+    float bb_clear_r, bb_clear_g, bb_clear_b, bb_clear_a;
+    double bb_clear_depth;
+    uint32_t bb_clear_stencil;
+    id<MTLRenderPipelineState> present_pso;
+
+    /* Default backbuffer depth+stencil (lazy-allocated only when actually used) */
     id<MTLTexture> default_depth;
     int default_depth_w;
     int default_depth_h;
+    int default_depth_memoryless;
+
+    /* Triple-buffered dynamic upload ring buffers */
+    id<MTLBuffer> ring_bufs[DMTL_MAX_IN_FLIGHT];
+    int ring_slice;
+    uint32_t ring_offset;
 
     /* Frame / command buffer lifecycle */
     dispatch_semaphore_t in_flight_sem;
@@ -176,6 +227,17 @@ typedef struct {
     id<MTLCommandBuffer> cmd_buf;
     id<MTLRenderCommandEncoder> encoder;
     id<CAMetalDrawable> drawable;
+
+    /* Active render pass attachment metadata (authoritative for PSO/DSS) */
+    int pass_num_targets;
+    uint16_t pass_color_fmts[DMTL_MAX_TARGETS];
+    uint16_t pass_depth_fmt;
+    uint16_t pass_stencil_fmt;
+    int pass_has_depth;
+    int pass_has_stencil;
+
+    /* Encoder state shadow (reset on each render pass open) */
+    DmtlEncShadow enc;
 
     /* Active render target state */
     int is_backbuffer;
@@ -212,6 +274,12 @@ typedef struct {
     uint8_t cur_stencil_read_mask;
     uint8_t cur_stencil_write_mask;
     uint32_t cur_stencil_ref;
+
+    /* PSO fast-path dirty bit + MRU cache */
+    int pso_dirty;
+    id<MTLRenderPipelineState> last_pso;
+    int dss_dirty;
+    id<MTLDepthStencilState> last_dss;
 
     /* Bound vertex layout & buffers */
     DmtlVertexLayout cur_vlayout;
@@ -257,13 +325,65 @@ typedef struct {
     id<MTLSamplerState> samplers[12];
     id<MTLDepthStencilState> no_depth_dss;
     DmtlPsoEntry *pso_cache; int pso_count; int pso_cap;
+    int *pso_ht; int pso_ht_cap;
     DmtlDssEntry *dss_cache; int dss_count; int dss_cap;
+
+    /* Disk-persisted MTLBinaryArchive (macOS 11+) */
+    id binary_archive; /* id<MTLBinaryArchive> stored untyped for macOS 10.15 header compat */
+    char archive_path[1024];
+    int archive_dirty;
+    int archive_hits;
+    int archive_compiled;
 
     /* Last error message (UTF-8) */
     char last_error[2048];
 } DmtlState;
 
 static DmtlState G = {0};
+static char g_pending_archive_path[1024] = {0};
+
+static void dmtl_open_binary_archive(const char *path) {
+    if (!path || !path[0]) return;
+    snprintf(g_pending_archive_path, sizeof(g_pending_archive_path), "%s", path);
+    if (!G.initialized || !G.device) return;
+    if (@available(macOS 11.0, *)) {
+        @autoreleasepool {
+            snprintf(G.archive_path, sizeof(G.archive_path), "%s", path);
+            NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
+            MTLBinaryArchiveDescriptor *adesc = [MTLBinaryArchiveDescriptor new];
+            NSError *err = nil;
+            id<MTLBinaryArchive> arch = nil;
+            if ([[NSFileManager defaultManager] fileExistsAtPath:url.path]) {
+                adesc.url = url;
+                arch = [G.device newBinaryArchiveWithDescriptor:adesc error:&err];
+            }
+            if (!arch) {
+                adesc.url = nil;
+                err = nil;
+                arch = [G.device newBinaryArchiveWithDescriptor:adesc error:&err];
+            }
+            G.binary_archive = arch;
+            G.archive_dirty = 0;
+        }
+    }
+}
+
+static void dmtl_flush_binary_archive(void) {
+    if (!G.initialized || !G.binary_archive || !G.archive_dirty || !G.archive_path[0]) return;
+    if (@available(macOS 11.0, *)) {
+        @autoreleasepool {
+            id<MTLBinaryArchive> arch = (id<MTLBinaryArchive>)G.binary_archive;
+            char tmp_path[1040];
+            snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", G.archive_path);
+            NSURL *tmpUrl = [NSURL fileURLWithPath:[NSString stringWithUTF8String:tmp_path]];
+            NSError *err = nil;
+            if ([arch serializeToURL:tmpUrl error:&err]) {
+                rename(tmp_path, G.archive_path);
+                G.archive_dirty = 0;
+            }
+        }
+    }
+}
 
 /* ========================================================================= */
 /* Helpers: Format & Enum Mapping                                            */
@@ -501,19 +621,61 @@ static void dmtl_prune_retired(void) {
 /* Command Buffer & Render Pass Management                                   */
 /* ========================================================================= */
 
+static void dmtl_reset_enc_shadow(void) {
+    G.enc.pso = nil;
+    G.enc.dss = nil;
+    G.enc.stencil_ref = 0xFFFFFFFFu;
+    G.enc.raster_valid = 0;
+    for (int i = 0; i < DMTL_MAX_VBUFFERS; i++) { G.enc.vb_buf[i] = nil; G.enc.vb_off[i] = 0xFFFFFFFFu; }
+    for (int i = 0; i < DMTL_MAX_UBO_SLOTS; i++) { G.enc.v_ubo[i] = nil; G.enc.f_ubo[i] = nil; }
+    for (int i = 0; i < DMTL_MAX_TEX_SLOTS; i++) {
+        G.enc.v_tex[i] = nil; G.enc.v_samp[i] = -1;
+        G.enc.f_tex[i] = nil; G.enc.f_samp[i] = -1;
+    }
+    G.enc.dirty_v_globals = 1;
+    G.enc.dirty_v_params  = 1;
+    G.enc.dirty_f_globals = 1;
+    G.enc.dirty_f_params  = 1;
+}
+
+static void dmtl_ensure_bb_color(int w, int h) {
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    if (G.bb_color && G.bb_color_w == w && G.bb_color_h == h) return;
+    @autoreleasepool {
+        MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                        width:(NSUInteger)w
+                                                                                       height:(NSUInteger)h
+                                                                                    mipmapped:NO];
+        desc.storageMode = MTLStorageModePrivate;
+        desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        G.bb_color = [G.device newTextureWithDescriptor:desc];
+        G.bb_color_w = w;
+        G.bb_color_h = h;
+    }
+}
+
 static void dmtl_ensure_default_depth(int w, int h) {
     if (w < 1) w = 1;
     if (h < 1) h = 1;
     if (G.default_depth && G.default_depth_w == w && G.default_depth_h == h) return;
-    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float_Stencil8
-                                                                                    width:(NSUInteger)w
-                                                                                   height:(NSUInteger)h
-                                                                                mipmapped:NO];
-    desc.storageMode = MTLStorageModePrivate;
-    desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-    G.default_depth = [G.device newTextureWithDescriptor:desc];
-    G.default_depth_w = w;
-    G.default_depth_h = h;
+    @autoreleasepool {
+        MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float_Stencil8
+                                                                                        width:(NSUInteger)w
+                                                                                       height:(NSUInteger)h
+                                                                                    mipmapped:NO];
+        if (G.is_apple_gpu) {
+            desc.storageMode = MTLStorageModeMemoryless;
+            G.default_depth_memoryless = 1;
+        } else {
+            desc.storageMode = MTLStorageModePrivate;
+            G.default_depth_memoryless = 0;
+        }
+        desc.usage = MTLTextureUsageRenderTarget;
+        G.default_depth = [G.device newTextureWithDescriptor:desc];
+        G.default_depth_w = w;
+        G.default_depth_h = h;
+    }
 }
 
 static void dmtl_ensure_cmdbuf(void) {
@@ -525,6 +687,37 @@ static void dmtl_end_encoder(void) {
     if (G.encoder) {
         [G.encoder endEncoding];
         G.encoder = nil;
+        dmtl_reset_enc_shadow();
+    }
+}
+
+static void dmtl_promote_texture_rt(DmtlTexture *t) {
+    if (!t || !t->tex || t->is_target || t->is_compressed || t->is_depth) return;
+    @autoreleasepool {
+        MTLTextureDescriptor *desc = [MTLTextureDescriptor new];
+        desc.pixelFormat = t->mtl_fmt;
+        desc.width = (NSUInteger)t->width;
+        desc.height = (NSUInteger)t->height;
+        desc.mipmapLevelCount = (NSUInteger)t->mip_levels;
+        if (t->is_3d) { desc.textureType = MTLTextureType3D; desc.depth = (NSUInteger)t->layers; }
+        else if (t->is_cube && t->is_array) { desc.textureType = MTLTextureTypeCubeArray; desc.arrayLength = (NSUInteger)(t->layers / 6 > 0 ? t->layers / 6 : 1); }
+        else if (t->is_cube) { desc.textureType = MTLTextureTypeCube; }
+        else if (t->is_array) { desc.textureType = MTLTextureType2DArray; desc.arrayLength = (NSUInteger)t->layers; }
+        else { desc.textureType = MTLTextureType2D; }
+        desc.storageMode = MTLStorageModePrivate;
+        desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+        id<MTLTexture> nt = [G.device newTextureWithDescriptor:desc];
+        if (!nt) return;
+        dmtl_end_encoder();
+        dmtl_ensure_cmdbuf();
+        if (G.cmd_buf) {
+            id<MTLBlitCommandEncoder> blit = [G.cmd_buf blitCommandEncoder];
+            [blit copyFromTexture:t->tex toTexture:nt];
+            [blit endEncoding];
+        }
+        t->tex = nt;
+        t->is_target = 1;
+        t->is_private = 1;
     }
 }
 
@@ -549,53 +742,55 @@ static id<MTLDepthStencilState> dmtl_get_dss(int has_depth_att, int has_stencil_
         }
     }
 
-    MTLDepthStencilDescriptor *desc = [MTLDepthStencilDescriptor new];
-    desc.depthWriteEnabled = key.depth_write ? YES : NO;
-    desc.depthCompareFunction = dmtl_compare(key.depth_cmp);
-    if (key.stencil_en) {
-        /*
-         * Match Heaps Stencil.hx @:bits(opBits) packing order:
-         *   frontTest(3), frontPass(3), frontSTfail(3), frontDPfail(3),
-         *   backTest(3),  backPass(3),  backSTfail(3),  backDPfail(3)
-         */
-        uint32_t op = key.stencil_op_bits;
-        MTLStencilDescriptor *front = [MTLStencilDescriptor new];
-        front.stencilCompareFunction    = dmtl_compare((op >> 0) & 7);
-        front.depthStencilPassOperation = dmtl_stencil_op((op >> 3) & 7);
-        front.stencilFailureOperation   = dmtl_stencil_op((op >> 6) & 7);
-        front.depthFailureOperation     = dmtl_stencil_op((op >> 9) & 7);
-        front.readMask  = key.read_mask;
-        front.writeMask = key.write_mask;
-        desc.frontFaceStencil = front;
+    @autoreleasepool {
+        MTLDepthStencilDescriptor *desc = [MTLDepthStencilDescriptor new];
+        desc.depthWriteEnabled = key.depth_write ? YES : NO;
+        desc.depthCompareFunction = dmtl_compare(key.depth_cmp);
+        if (key.stencil_en) {
+            /*
+             * Match Heaps Stencil.hx @:bits(opBits) packing order:
+             *   frontTest(3), frontPass(3), frontSTfail(3), frontDPfail(3),
+             *   backTest(3),  backPass(3),  backSTfail(3),  backDPfail(3)
+             */
+            uint32_t op = key.stencil_op_bits;
+            MTLStencilDescriptor *front = [MTLStencilDescriptor new];
+            front.stencilCompareFunction    = dmtl_compare((op >> 0) & 7);
+            front.depthStencilPassOperation = dmtl_stencil_op((op >> 3) & 7);
+            front.stencilFailureOperation   = dmtl_stencil_op((op >> 6) & 7);
+            front.depthFailureOperation     = dmtl_stencil_op((op >> 9) & 7);
+            front.readMask  = key.read_mask;
+            front.writeMask = key.write_mask;
+            desc.frontFaceStencil = front;
 
-        MTLStencilDescriptor *back = [MTLStencilDescriptor new];
-        back.stencilCompareFunction    = dmtl_compare((op >> 12) & 7);
-        back.depthStencilPassOperation = dmtl_stencil_op((op >> 15) & 7);
-        back.stencilFailureOperation   = dmtl_stencil_op((op >> 18) & 7);
-        back.depthFailureOperation     = dmtl_stencil_op((op >> 21) & 7);
-        back.readMask  = key.read_mask;
-        back.writeMask = key.write_mask;
-        desc.backFaceStencil = back;
-    }
-
-    id<MTLDepthStencilState> dss = [G.device newDepthStencilStateWithDescriptor:desc];
-    if (G.dss_count >= G.dss_cap) {
-        int ncap = G.dss_cap ? G.dss_cap * 2 : 32;
-        DmtlDssEntry *n = (DmtlDssEntry *)calloc((size_t)ncap, sizeof(DmtlDssEntry));
-        if (G.dss_cache) {
-            for (int i = 0; i < G.dss_count; i++) {
-                n[i] = G.dss_cache[i];
-                G.dss_cache[i].dss = nil;
-            }
-            free(G.dss_cache);
+            MTLStencilDescriptor *back = [MTLStencilDescriptor new];
+            back.stencilCompareFunction    = dmtl_compare((op >> 12) & 7);
+            back.depthStencilPassOperation = dmtl_stencil_op((op >> 15) & 7);
+            back.stencilFailureOperation   = dmtl_stencil_op((op >> 18) & 7);
+            back.depthFailureOperation     = dmtl_stencil_op((op >> 21) & 7);
+            back.readMask  = key.read_mask;
+            back.writeMask = key.write_mask;
+            desc.backFaceStencil = back;
         }
-        G.dss_cache = n;
-        G.dss_cap = ncap;
+
+        id<MTLDepthStencilState> dss = [G.device newDepthStencilStateWithDescriptor:desc];
+        if (G.dss_count >= G.dss_cap) {
+            int ncap = G.dss_cap ? G.dss_cap * 2 : 32;
+            DmtlDssEntry *n = (DmtlDssEntry *)calloc((size_t)ncap, sizeof(DmtlDssEntry));
+            if (G.dss_cache) {
+                for (int i = 0; i < G.dss_count; i++) {
+                    n[i] = G.dss_cache[i];
+                    G.dss_cache[i].dss = nil;
+                }
+                free(G.dss_cache);
+            }
+            G.dss_cache = n;
+            G.dss_cap = ncap;
+        }
+        G.dss_cache[G.dss_count].key = key;
+        G.dss_cache[G.dss_count].dss = dss;
+        G.dss_count++;
+        return dss;
     }
-    G.dss_cache[G.dss_count].key = key;
-    G.dss_cache[G.dss_count].dss = dss;
-    G.dss_count++;
-    return dss;
 }
 
 static id<MTLSamplerState> dmtl_get_sampler(int key) {
@@ -605,126 +800,176 @@ static id<MTLSamplerState> dmtl_get_sampler(int key) {
     int filter = (key / 3) & 1;   /* 0=Nearest, 1=Linear */
     int mip    = key % 3;         /* 0=None, 1=Nearest, 2=Linear */
 
-    MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new];
-    sd.minFilter = filter ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
-    sd.magFilter = filter ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
-    sd.mipFilter = (mip == 0) ? MTLSamplerMipFilterNotMipmapped
-                 : (mip == 1) ? MTLSamplerMipFilterNearest
-                              : MTLSamplerMipFilterLinear;
-    MTLSamplerAddressMode am = wrap ? MTLSamplerAddressModeRepeat : MTLSamplerAddressModeClampToEdge;
-    sd.sAddressMode = am;
-    sd.tAddressMode = am;
-    sd.rAddressMode = am;
-    sd.lodMinClamp = 0.0f;
-    sd.lodMaxClamp = (mip == 0) ? 0.0f : FLT_MAX;
-    G.samplers[key] = [G.device newSamplerStateWithDescriptor:sd];
+    @autoreleasepool {
+        MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new];
+        sd.minFilter = filter ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+        sd.magFilter = filter ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+        sd.mipFilter = (mip == 0) ? MTLSamplerMipFilterNotMipmapped
+                     : (mip == 1) ? MTLSamplerMipFilterNearest
+                                  : MTLSamplerMipFilterLinear;
+        MTLSamplerAddressMode am = wrap ? MTLSamplerAddressModeRepeat : MTLSamplerAddressModeClampToEdge;
+        sd.sAddressMode = am;
+        sd.tAddressMode = am;
+        sd.rAddressMode = am;
+        sd.lodMinClamp = 0.0f;
+        sd.lodMaxClamp = (mip == 0) ? 0.0f : FLT_MAX;
+        G.samplers[key] = [G.device newSamplerStateWithDescriptor:sd];
+    }
     return G.samplers[key];
 }
 
 static int dmtl_open_render_pass(void) {
     if (G.encoder) return 1;
-    dmtl_ensure_cmdbuf();
-    if (!G.cmd_buf) return 0;
+    @autoreleasepool {
+        dmtl_ensure_cmdbuf();
+        if (!G.cmd_buf) return 0;
 
-    MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
-    int rt_w = G.width > 0 ? G.width : 1;
-    int rt_h = G.height > 0 ? G.height : 1;
+        MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
+        int rt_w = G.width > 0 ? G.width : 1;
+        int rt_h = G.height > 0 ? G.height : 1;
 
-    if (G.is_backbuffer) {
-        if (!G.layer) return 0;
-        if (!G.drawable) {
-            G.drawable = [G.layer nextDrawable];
-            if (!G.drawable) return 0;
-        }
-        id<MTLTexture> dt = G.drawable.texture;
-        rt_w = (int)dt.width;
-        rt_h = (int)dt.height;
-        dmtl_ensure_default_depth(rt_w, rt_h);
+        G.pass_num_targets = 0;
+        memset(G.pass_color_fmts, 0, sizeof(G.pass_color_fmts));
+        G.pass_depth_fmt = 0;
+        G.pass_stencil_fmt = 0;
+        G.pass_has_depth = 0;
+        G.pass_has_stencil = 0;
 
-        rpd.colorAttachments[0].texture = dt;
-        rpd.colorAttachments[0].loadAction = (G.pending_clear_mask & DMTL_CLEAR_COLOR) ? MTLLoadActionClear : MTLLoadActionLoad;
-        rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
-        rpd.colorAttachments[0].clearColor = MTLClearColorMake(G.clear_r, G.clear_g, G.clear_b, G.clear_a);
+        if (G.is_backbuffer) {
+            if (G.bb_pending_clear_mask != 0) {
+                if ((G.bb_pending_clear_mask & DMTL_CLEAR_COLOR) && !(G.pending_clear_mask & DMTL_CLEAR_COLOR)) {
+                    G.clear_r = G.bb_clear_r; G.clear_g = G.bb_clear_g;
+                    G.clear_b = G.bb_clear_b; G.clear_a = G.bb_clear_a;
+                }
+                if ((G.bb_pending_clear_mask & DMTL_CLEAR_DEPTH) && !(G.pending_clear_mask & DMTL_CLEAR_DEPTH)) {
+                    G.clear_depth = G.bb_clear_depth;
+                }
+                if ((G.bb_pending_clear_mask & DMTL_CLEAR_STENCIL) && !(G.pending_clear_mask & DMTL_CLEAR_STENCIL)) {
+                    G.clear_stencil = G.bb_clear_stencil;
+                }
+                G.pending_clear_mask |= G.bb_pending_clear_mask;
+                G.bb_pending_clear_mask = 0;
+            }
+            dmtl_ensure_bb_color(rt_w, rt_h);
+            if (!G.bb_color) return 0;
+            rt_w = G.bb_color_w;
+            rt_h = G.bb_color_h;
 
-        if (G.cur_depth_binding != 3 /* NotBound */ && G.default_depth) {
-            rpd.depthAttachment.texture = G.default_depth;
-            rpd.depthAttachment.loadAction = (G.pending_clear_mask & DMTL_CLEAR_DEPTH) ? MTLLoadActionClear : MTLLoadActionLoad;
-            rpd.depthAttachment.storeAction = MTLStoreActionStore;
-            rpd.depthAttachment.clearDepth = G.clear_depth;
+            rpd.colorAttachments[0].texture = G.bb_color;
+            rpd.colorAttachments[0].loadAction = (G.pending_clear_mask & DMTL_CLEAR_COLOR)
+                ? MTLLoadActionClear
+                : (G.bb_has_drawn ? MTLLoadActionLoad : MTLLoadActionClear);
+            rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+            rpd.colorAttachments[0].clearColor = MTLClearColorMake(G.clear_r, G.clear_g, G.clear_b, G.clear_a);
+            G.bb_has_drawn = 1;
 
-            rpd.stencilAttachment.texture = G.default_depth;
-            rpd.stencilAttachment.loadAction = (G.pending_clear_mask & DMTL_CLEAR_STENCIL) ? MTLLoadActionClear : MTLLoadActionLoad;
-            rpd.stencilAttachment.storeAction = MTLStoreActionStore;
-            rpd.stencilAttachment.clearStencil = G.clear_stencil;
-        }
-    } else {
-        int got_size = 0;
-        for (int i = 0; i < G.cur_target_count && i < DMTL_MAX_TARGETS; i++) {
-            int tid = G.cur_target_ids[i];
-            if (tid <= 0 || tid >= G.textures_cap || !G.textures[tid].alive) continue;
-            DmtlTexture *t = &G.textures[tid];
-            t->last_used_serial = G.next_serial;
-            rpd.colorAttachments[i].texture = t->tex;
-            rpd.colorAttachments[i].level = (NSUInteger)G.cur_target_mip;
-            rpd.colorAttachments[i].slice = (NSUInteger)G.cur_target_layer;
-            rpd.colorAttachments[i].loadAction = (G.pending_clear_mask & DMTL_CLEAR_COLOR) ? MTLLoadActionClear : MTLLoadActionLoad;
-            rpd.colorAttachments[i].storeAction = MTLStoreActionStore;
-            rpd.colorAttachments[i].clearColor = MTLClearColorMake(G.clear_r, G.clear_g, G.clear_b, G.clear_a);
-            if (!got_size) {
-                rt_w = t->width >> G.cur_target_mip;  if (rt_w < 1) rt_w = 1;
-                rt_h = t->height >> G.cur_target_mip; if (rt_h < 1) rt_h = 1;
-                got_size = 1;
+            G.pass_num_targets = 1;
+            G.pass_color_fmts[0] = (uint16_t)MTLPixelFormatBGRA8Unorm;
+
+            int need_ds = (G.cur_depth_binding != 3)
+                && (G.bb_needs_depth || G.cur_depth_write != 0 || G.cur_depth_cmp != 0 || G.cur_stencil_en != 0);
+            if (need_ds) {
+                G.bb_needs_depth = 1;
+                dmtl_ensure_default_depth(rt_w, rt_h);
+                if (G.default_depth) {
+                    rpd.depthAttachment.texture = G.default_depth;
+                    rpd.depthAttachment.loadAction = (G.default_depth_memoryless || (G.pending_clear_mask & DMTL_CLEAR_DEPTH))
+                        ? MTLLoadActionClear : MTLLoadActionLoad;
+                    rpd.depthAttachment.storeAction = G.default_depth_memoryless ? MTLStoreActionDontCare : MTLStoreActionStore;
+                    rpd.depthAttachment.clearDepth = G.clear_depth;
+
+                    rpd.stencilAttachment.texture = G.default_depth;
+                    rpd.stencilAttachment.loadAction = (G.default_depth_memoryless || (G.pending_clear_mask & DMTL_CLEAR_STENCIL))
+                        ? MTLLoadActionClear : MTLLoadActionLoad;
+                    rpd.stencilAttachment.storeAction = G.default_depth_memoryless ? MTLStoreActionDontCare : MTLStoreActionStore;
+                    rpd.stencilAttachment.clearStencil = G.clear_stencil;
+
+                    G.pass_depth_fmt = (uint16_t)MTLPixelFormatDepth32Float_Stencil8;
+                    G.pass_stencil_fmt = (uint16_t)MTLPixelFormatDepth32Float_Stencil8;
+                    G.pass_has_depth = 1;
+                    G.pass_has_stencil = 1;
+                }
+            }
+        } else {
+            int got_size = 0;
+            G.pass_num_targets = G.cur_target_count;
+            for (int i = 0; i < G.cur_target_count && i < DMTL_MAX_TARGETS; i++) {
+                int tid = G.cur_target_ids[i];
+                if (tid <= 0 || tid >= G.textures_cap || !G.textures[tid].alive) continue;
+                DmtlTexture *t = &G.textures[tid];
+                if (!t->is_target) dmtl_promote_texture_rt(t);
+                t->last_used_serial = G.next_serial;
+                rpd.colorAttachments[i].texture = t->tex;
+                rpd.colorAttachments[i].level = (NSUInteger)G.cur_target_mip;
+                rpd.colorAttachments[i].slice = (NSUInteger)G.cur_target_layer;
+                rpd.colorAttachments[i].loadAction = (G.pending_clear_mask & DMTL_CLEAR_COLOR) ? MTLLoadActionClear : MTLLoadActionLoad;
+                rpd.colorAttachments[i].storeAction = MTLStoreActionStore;
+                rpd.colorAttachments[i].clearColor = MTLClearColorMake(G.clear_r, G.clear_g, G.clear_b, G.clear_a);
+                G.pass_color_fmts[i] = (uint16_t)t->mtl_fmt;
+                if (!got_size) {
+                    rt_w = t->width >> G.cur_target_mip;  if (rt_w < 1) rt_w = 1;
+                    rt_h = t->height >> G.cur_target_mip; if (rt_h < 1) rt_h = 1;
+                    got_size = 1;
+                }
+            }
+            if (G.cur_depth_id > 0 && G.cur_depth_id < G.textures_cap && G.textures[G.cur_depth_id].alive && G.cur_depth_binding != 3) {
+                DmtlTexture *dt = &G.textures[G.cur_depth_id];
+                dt->last_used_serial = G.next_serial;
+                rpd.depthAttachment.texture = dt->tex;
+                rpd.depthAttachment.loadAction = (G.pending_clear_mask & DMTL_CLEAR_DEPTH) ? MTLLoadActionClear : MTLLoadActionLoad;
+                rpd.depthAttachment.storeAction = MTLStoreActionStore;
+                rpd.depthAttachment.clearDepth = G.clear_depth;
+                G.pass_depth_fmt = (uint16_t)dt->mtl_fmt;
+                G.pass_has_depth = 1;
+                if (dt->has_stencil) {
+                    rpd.stencilAttachment.texture = dt->tex;
+                    rpd.stencilAttachment.loadAction = (G.pending_clear_mask & DMTL_CLEAR_STENCIL) ? MTLLoadActionClear : MTLLoadActionLoad;
+                    rpd.stencilAttachment.storeAction = MTLStoreActionStore;
+                    rpd.stencilAttachment.clearStencil = G.clear_stencil;
+                    G.pass_stencil_fmt = (uint16_t)dt->mtl_fmt;
+                    G.pass_has_stencil = 1;
+                }
+                if (!got_size) {
+                    rt_w = dt->width > 0 ? dt->width : 1;
+                    rt_h = dt->height > 0 ? dt->height : 1;
+                }
             }
         }
-        if (G.cur_depth_id > 0 && G.cur_depth_id < G.textures_cap && G.textures[G.cur_depth_id].alive && G.cur_depth_binding != 3) {
-            DmtlTexture *dt = &G.textures[G.cur_depth_id];
-            dt->last_used_serial = G.next_serial;
-            rpd.depthAttachment.texture = dt->tex;
-            rpd.depthAttachment.loadAction = (G.pending_clear_mask & DMTL_CLEAR_DEPTH) ? MTLLoadActionClear : MTLLoadActionLoad;
-            rpd.depthAttachment.storeAction = MTLStoreActionStore;
-            rpd.depthAttachment.clearDepth = G.clear_depth;
-            if (dt->has_stencil) {
-                rpd.stencilAttachment.texture = dt->tex;
-                rpd.stencilAttachment.loadAction = (G.pending_clear_mask & DMTL_CLEAR_STENCIL) ? MTLLoadActionClear : MTLLoadActionLoad;
-                rpd.stencilAttachment.storeAction = MTLStoreActionStore;
-                rpd.stencilAttachment.clearStencil = G.clear_stencil;
-            }
-            if (!got_size) {
-                rt_w = dt->width > 0 ? dt->width : 1;
-                rt_h = dt->height > 0 ? dt->height : 1;
-            }
+
+        G.cur_rt_w = rt_w;
+        G.cur_rt_h = rt_h;
+        G.pending_clear_mask = 0;
+
+        G.encoder = [G.cmd_buf renderCommandEncoderWithDescriptor:rpd];
+        if (!G.encoder) return 0;
+
+        dmtl_reset_enc_shadow();
+        G.pso_dirty = 1;
+        G.dss_dirty = 1;
+
+        MTLViewport vp = { 0.0, 0.0, (double)rt_w, (double)rt_h, 0.0, 1.0 };
+        [G.encoder setViewport:vp];
+
+        MTLScissorRect sc;
+        if (G.scissor_enabled) {
+            int sx = G.scissor_x < 0 ? 0 : G.scissor_x;
+            int sy = G.scissor_y < 0 ? 0 : G.scissor_y;
+            int sw = G.scissor_w;
+            int sh = G.scissor_h;
+            if (sx + sw > rt_w) sw = rt_w - sx;
+            if (sy + sh > rt_h) sh = rt_h - sy;
+            if (sw < 0) sw = 0;
+            if (sh < 0) sh = 0;
+            if (sx >= rt_w) { sx = 0; sw = 0; }
+            if (sy >= rt_h) { sy = 0; sh = 0; }
+            sc.x = (NSUInteger)sx; sc.y = (NSUInteger)sy;
+            sc.width = (NSUInteger)sw; sc.height = (NSUInteger)sh;
+        } else {
+            sc.x = 0; sc.y = 0; sc.width = (NSUInteger)rt_w; sc.height = (NSUInteger)rt_h;
         }
+        [G.encoder setScissorRect:sc];
+        return 1;
     }
-
-    G.cur_rt_w = rt_w;
-    G.cur_rt_h = rt_h;
-    G.pending_clear_mask = 0;
-
-    G.encoder = [G.cmd_buf renderCommandEncoderWithDescriptor:rpd];
-    if (!G.encoder) return 0;
-
-    MTLViewport vp = { 0.0, 0.0, (double)rt_w, (double)rt_h, 0.0, 1.0 };
-    [G.encoder setViewport:vp];
-
-    MTLScissorRect sc;
-    if (G.scissor_enabled) {
-        int sx = G.scissor_x < 0 ? 0 : G.scissor_x;
-        int sy = G.scissor_y < 0 ? 0 : G.scissor_y;
-        int sw = G.scissor_w;
-        int sh = G.scissor_h;
-        if (sx + sw > rt_w) sw = rt_w - sx;
-        if (sy + sh > rt_h) sh = rt_h - sy;
-        if (sw < 0) sw = 0;
-        if (sh < 0) sh = 0;
-        if (sx >= rt_w) { sx = 0; sw = 0; }
-        if (sy >= rt_h) { sy = 0; sh = 0; }
-        sc.x = (NSUInteger)sx; sc.y = (NSUInteger)sy;
-        sc.width = (NSUInteger)sw; sc.height = (NSUInteger)sh;
-    } else {
-        sc.x = 0; sc.y = 0; sc.width = (NSUInteger)rt_w; sc.height = (NSUInteger)rt_h;
-    }
-    [G.encoder setScissorRect:sc];
-    return 1;
 }
 
 static void dmtl_flush_pending_clear(void) {
@@ -751,142 +996,184 @@ static void dmtl_flush_and_wait(void) {
     dmtl_prune_retired();
 }
 
+static void dmtl_pso_ht_rehash(int new_cap) {
+    int *ht = (int *)malloc((size_t)new_cap * sizeof(int));
+    if (!ht) return;
+    for (int i = 0; i < new_cap; i++) ht[i] = -1;
+    int mask = new_cap - 1;
+    for (int i = 0; i < G.pso_count; i++) {
+        int slot = (int)(G.pso_cache[i].hash & (uint64_t)mask);
+        while (ht[slot] >= 0) slot = (slot + 1) & mask;
+        ht[slot] = i;
+    }
+    free(G.pso_ht);
+    G.pso_ht = ht;
+    G.pso_ht_cap = new_cap;
+}
+
 static id<MTLRenderPipelineState> dmtl_get_pso(int *out_has_depth, int *out_has_stencil) {
+    *out_has_depth = G.pass_has_depth;
+    *out_has_stencil = G.pass_has_stencil;
+    if (!G.pso_dirty && G.last_pso) {
+        return G.last_pso;
+    }
     if (G.cur_shader_id <= 0 || G.cur_shader_id >= G.shaders_cap || !G.shaders[G.cur_shader_id].alive) {
         return nil;
     }
     DmtlPsoKey key;
     memset(&key, 0, sizeof(key));
-    key.shader_id  = G.cur_shader_id;
-    key.blend_bits = G.cur_blend_bits;
-    key.color_mask = G.cur_color_mask;
-    key.vlayout    = G.cur_vlayout;
-
-    int has_depth = 0, has_stencil = 0;
-    if (G.is_backbuffer) {
-        key.num_targets = 1;
-        key.color_fmts[0] = (uint16_t)(G.drawable ? G.drawable.texture.pixelFormat : MTLPixelFormatBGRA8Unorm);
-        if (G.cur_depth_binding != 3) {
-            key.depth_fmt   = (uint16_t)MTLPixelFormatDepth32Float_Stencil8;
-            key.stencil_fmt = (uint16_t)MTLPixelFormatDepth32Float_Stencil8;
-            has_depth = 1;
-            has_stencil = 1;
-        }
-    } else {
-        key.num_targets = (uint8_t)G.cur_target_count;
-        for (int i = 0; i < G.cur_target_count && i < DMTL_MAX_TARGETS; i++) {
-            int tid = G.cur_target_ids[i];
-            if (tid > 0 && tid < G.textures_cap && G.textures[tid].alive) {
-                key.color_fmts[i] = (uint16_t)G.textures[tid].mtl_fmt;
-            }
-        }
-        if (G.cur_depth_id > 0 && G.cur_depth_id < G.textures_cap && G.textures[G.cur_depth_id].alive && G.cur_depth_binding != 3) {
-            DmtlTexture *dt = &G.textures[G.cur_depth_id];
-            key.depth_fmt = (uint16_t)dt->mtl_fmt;
-            has_depth = 1;
-            if (dt->has_stencil) {
-                key.stencil_fmt = (uint16_t)dt->mtl_fmt;
-                has_stencil = 1;
-            }
-        }
-    }
-    *out_has_depth = has_depth;
-    *out_has_stencil = has_stencil;
+    key.shader_id   = G.cur_shader_id;
+    key.blend_bits  = G.cur_blend_bits;
+    key.color_mask  = G.cur_color_mask;
+    key.num_targets = (uint8_t)G.pass_num_targets;
+    memcpy(key.color_fmts, G.pass_color_fmts, sizeof(key.color_fmts));
+    key.depth_fmt   = G.pass_depth_fmt;
+    key.stencil_fmt = G.pass_stencil_fmt;
+    key.vlayout     = G.cur_vlayout;
 
     uint64_t h = dmtl_fnv1a(&key, sizeof(key));
-    for (int i = 0; i < G.pso_count; i++) {
-        if (G.pso_cache[i].hash == h && memcmp(&G.pso_cache[i].key, &key, sizeof(key)) == 0) {
-            return G.pso_cache[i].pso;
+    if (G.pso_ht && G.pso_ht_cap > 0) {
+        int mask = G.pso_ht_cap - 1;
+        int slot = (int)(h & (uint64_t)mask);
+        while (G.pso_ht[slot] >= 0) {
+            int idx = G.pso_ht[slot];
+            if (G.pso_cache[idx].hash == h && memcmp(&G.pso_cache[idx].key, &key, sizeof(key)) == 0) {
+                G.last_pso = G.pso_cache[idx].pso;
+                G.pso_dirty = 0;
+                return G.last_pso;
+            }
+            slot = (slot + 1) & mask;
         }
     }
 
-    DmtlShader *sh = &G.shaders[G.cur_shader_id];
-    MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
-    desc.vertexFunction = sh->vert_fn;
-    desc.fragmentFunction = sh->frag_fn;
+    @autoreleasepool {
+        DmtlShader *sh = &G.shaders[G.cur_shader_id];
+        MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
+        desc.vertexFunction = sh->vert_fn;
+        desc.fragmentFunction = sh->frag_fn;
 
-    if (key.vlayout.num_attrs > 0) {
-        MTLVertexDescriptor *vd = [MTLVertexDescriptor vertexDescriptor];
-        for (int i = 0; i < key.vlayout.num_attrs; i++) {
-            DmtlAttrDesc *a = &key.vlayout.attrs[i];
-            vd.attributes[a->attr_index].format = dmtl_vertex_format(a->fmt_code);
-            vd.attributes[a->attr_index].offset = a->offset;
-            vd.attributes[a->attr_index].bufferIndex = a->buf_index;
+        if (key.vlayout.num_attrs > 0) {
+            MTLVertexDescriptor *vd = [MTLVertexDescriptor vertexDescriptor];
+            for (int i = 0; i < key.vlayout.num_attrs; i++) {
+                DmtlAttrDesc *a = &key.vlayout.attrs[i];
+                vd.attributes[a->attr_index].format = dmtl_vertex_format(a->fmt_code);
+                vd.attributes[a->attr_index].offset = a->offset;
+                vd.attributes[a->attr_index].bufferIndex = a->buf_index;
+            }
+            for (int b = 0; b < key.vlayout.num_bufs; b++) {
+                if (key.vlayout.buf_strides[b] == 0) continue;
+                vd.layouts[b].stride = key.vlayout.buf_strides[b];
+                if (key.vlayout.buf_step_rate[b] > 0) {
+                    vd.layouts[b].stepFunction = MTLVertexStepFunctionPerInstance;
+                    vd.layouts[b].stepRate = key.vlayout.buf_step_rate[b];
+                } else {
+                    vd.layouts[b].stepFunction = MTLVertexStepFunctionPerVertex;
+                    vd.layouts[b].stepRate = 1;
+                }
+            }
+            desc.vertexDescriptor = vd;
         }
-        for (int b = 0; b < key.vlayout.num_bufs; b++) {
-            if (key.vlayout.buf_strides[b] == 0) continue;
-            vd.layouts[b].stride = key.vlayout.buf_strides[b];
-            if (key.vlayout.buf_step_rate[b] > 0) {
-                vd.layouts[b].stepFunction = MTLVertexStepFunctionPerInstance;
-                vd.layouts[b].stepRate = key.vlayout.buf_step_rate[b];
-            } else {
-                vd.layouts[b].stepFunction = MTLVertexStepFunctionPerVertex;
-                vd.layouts[b].stepRate = 1;
+
+        /* Decode blend bits packed by MetalDriver.hx:
+         * bits 0..3: csrc, 4..7: cdst, 8..11: asrc, 12..15: adst, 16..18: cop, 19..21: aop */
+        int csrc = (key.blend_bits >> 0) & 0xF;
+        int cdst = (key.blend_bits >> 4) & 0xF;
+        int asrc = (key.blend_bits >> 8) & 0xF;
+        int adst = (key.blend_bits >> 12) & 0xF;
+        int cop  = (key.blend_bits >> 16) & 0x7;
+        int aop  = (key.blend_bits >> 19) & 0x7;
+        BOOL blend_en = !(csrc == 0 && cdst == 1 && asrc == 0 && adst == 1 && cop == 0 && aop == 0);
+
+        for (int i = 0; i < key.num_targets; i++) {
+            MTLRenderPipelineColorAttachmentDescriptor *ca = desc.colorAttachments[i];
+            ca.pixelFormat = (MTLPixelFormat)key.color_fmts[i];
+            uint32_t m = (i == 0) ? (key.color_mask & 0xF) : ((key.color_mask >> (i * 4)) & 0xF);
+            if (i > 0 && (key.color_mask >> 4) == 0) m = key.color_mask & 0xF;
+            MTLColorWriteMask wm = MTLColorWriteMaskNone;
+            if (m & 1) wm |= MTLColorWriteMaskRed;
+            if (m & 2) wm |= MTLColorWriteMaskGreen;
+            if (m & 4) wm |= MTLColorWriteMaskBlue;
+            if (m & 8) wm |= MTLColorWriteMaskAlpha;
+            ca.writeMask = wm;
+            ca.blendingEnabled = blend_en;
+            if (blend_en) {
+                ca.sourceRGBBlendFactor        = dmtl_blend_factor(csrc, 0);
+                ca.destinationRGBBlendFactor   = dmtl_blend_factor(cdst, 0);
+                ca.rgbBlendOperation           = dmtl_blend_op(cop);
+                ca.sourceAlphaBlendFactor      = dmtl_blend_factor(asrc, 1);
+                ca.destinationAlphaBlendFactor = dmtl_blend_factor(adst, 1);
+                ca.alphaBlendOperation         = dmtl_blend_op(aop);
             }
         }
-        desc.vertexDescriptor = vd;
-    }
+        if (key.depth_fmt)   desc.depthAttachmentPixelFormat   = (MTLPixelFormat)key.depth_fmt;
+        if (key.stencil_fmt) desc.stencilAttachmentPixelFormat = (MTLPixelFormat)key.stencil_fmt;
 
-    /* Decode blend bits packed by MetalDriver.hx:
-     * bits 0..3: csrc, 4..7: cdst, 8..11: asrc, 12..15: adst, 16..18: cop, 19..21: aop */
-    int csrc = (key.blend_bits >> 0) & 0xF;
-    int cdst = (key.blend_bits >> 4) & 0xF;
-    int asrc = (key.blend_bits >> 8) & 0xF;
-    int adst = (key.blend_bits >> 12) & 0xF;
-    int cop  = (key.blend_bits >> 16) & 0x7;
-    int aop  = (key.blend_bits >> 19) & 0x7;
-    BOOL blend_en = !(csrc == 0 && cdst == 1 && asrc == 0 && adst == 1 && cop == 0 && aop == 0);
-
-    for (int i = 0; i < key.num_targets; i++) {
-        MTLRenderPipelineColorAttachmentDescriptor *ca = desc.colorAttachments[i];
-        ca.pixelFormat = (MTLPixelFormat)key.color_fmts[i];
-        uint32_t m = (i == 0) ? (key.color_mask & 0xF) : ((key.color_mask >> (i * 4)) & 0xF);
-        if (i > 0 && (key.color_mask >> 4) == 0) m = key.color_mask & 0xF;
-        MTLColorWriteMask wm = MTLColorWriteMaskNone;
-        if (m & 1) wm |= MTLColorWriteMaskRed;
-        if (m & 2) wm |= MTLColorWriteMaskGreen;
-        if (m & 4) wm |= MTLColorWriteMaskBlue;
-        if (m & 8) wm |= MTLColorWriteMaskAlpha;
-        ca.writeMask = wm;
-        ca.blendingEnabled = blend_en;
-        if (blend_en) {
-            ca.sourceRGBBlendFactor        = dmtl_blend_factor(csrc, 0);
-            ca.destinationRGBBlendFactor   = dmtl_blend_factor(cdst, 0);
-            ca.rgbBlendOperation           = dmtl_blend_op(cop);
-            ca.sourceAlphaBlendFactor      = dmtl_blend_factor(asrc, 1);
-            ca.destinationAlphaBlendFactor = dmtl_blend_factor(adst, 1);
-            ca.alphaBlendOperation         = dmtl_blend_op(aop);
-        }
-    }
-    if (key.depth_fmt)   desc.depthAttachmentPixelFormat   = (MTLPixelFormat)key.depth_fmt;
-    if (key.stencil_fmt) desc.stencilAttachmentPixelFormat = (MTLPixelFormat)key.stencil_fmt;
-
-    NSError *err = nil;
-    id<MTLRenderPipelineState> pso = [G.device newRenderPipelineStateWithDescriptor:desc error:&err];
-    if (!pso) {
-        dmtl_set_error(err ? err.localizedDescription.UTF8String : "failed to create MTLRenderPipelineState");
-        fprintf(stderr, "[dopamine-metal] PSO error: %s\n", G.last_error);
-        return nil;
-    }
-
-    if (G.pso_count >= G.pso_cap) {
-        int ncap = G.pso_cap ? G.pso_cap * 2 : 64;
-        DmtlPsoEntry *n = (DmtlPsoEntry *)calloc((size_t)ncap, sizeof(DmtlPsoEntry));
-        if (G.pso_cache) {
-            for (int i = 0; i < G.pso_count; i++) {
-                n[i] = G.pso_cache[i];
-                G.pso_cache[i].pso = nil;
+        NSError *err = nil;
+        id<MTLRenderPipelineState> pso = nil;
+        if (@available(macOS 11.0, *)) {
+            if (G.binary_archive) {
+                id<MTLBinaryArchive> arch = (id<MTLBinaryArchive>)G.binary_archive;
+                desc.binaryArchives = @[arch];
+                pso = [G.device newRenderPipelineStateWithDescriptor:desc
+                                                             options:MTLPipelineOptionFailOnBinaryArchiveMiss
+                                                          reflection:nil
+                                                               error:&err];
+                if (pso) {
+                    G.archive_hits++;
+                } else {
+                    err = nil;
+                    pso = [G.device newRenderPipelineStateWithDescriptor:desc error:&err];
+                    if (pso) {
+                        NSError *aerr = nil;
+                        if ([arch addRenderPipelineFunctionsWithDescriptor:desc error:&aerr]) {
+                            G.archive_dirty = 1;
+                        }
+                        G.archive_compiled++;
+                    }
+                }
             }
-            free(G.pso_cache);
         }
-        G.pso_cache = n;
-        G.pso_cap = ncap;
+        if (!pso) {
+            err = nil;
+            pso = [G.device newRenderPipelineStateWithDescriptor:desc error:&err];
+        }
+        if (!pso) {
+            dmtl_set_error(err ? err.localizedDescription.UTF8String : "failed to create MTLRenderPipelineState");
+            fprintf(stderr, "[dopamine-metal] PSO error: %s\n", G.last_error);
+            return nil;
+        }
+
+        if (G.pso_count >= G.pso_cap) {
+            int ncap = G.pso_cap ? G.pso_cap * 2 : 64;
+            DmtlPsoEntry *n = (DmtlPsoEntry *)calloc((size_t)ncap, sizeof(DmtlPsoEntry));
+            if (G.pso_cache) {
+                for (int i = 0; i < G.pso_count; i++) {
+                    n[i] = G.pso_cache[i];
+                    G.pso_cache[i].pso = nil;
+                }
+                free(G.pso_cache);
+            }
+            G.pso_cache = n;
+            G.pso_cap = ncap;
+        }
+        int new_idx = G.pso_count++;
+        G.pso_cache[new_idx].key = key;
+        G.pso_cache[new_idx].hash = h;
+        G.pso_cache[new_idx].pso = pso;
+
+        if (!G.pso_ht || G.pso_count * 2 >= G.pso_ht_cap) {
+            dmtl_pso_ht_rehash(G.pso_ht_cap ? G.pso_ht_cap * 2 : 128);
+        } else {
+            int mask = G.pso_ht_cap - 1;
+            int slot = (int)(h & (uint64_t)mask);
+            while (G.pso_ht[slot] >= 0) slot = (slot + 1) & mask;
+            G.pso_ht[slot] = new_idx;
+        }
+
+        G.last_pso = pso;
+        G.pso_dirty = 0;
+        return pso;
     }
-    G.pso_cache[G.pso_count].key = key;
-    G.pso_cache[G.pso_count].hash = h;
-    G.pso_cache[G.pso_count].pso = pso;
-    G.pso_count++;
-    return pso;
 }
 
 static void dmtl_bind_uniform_bytes(int is_frag, int slot, const uint8_t *data, uint32_t len) {
@@ -923,6 +1210,9 @@ static int dmtl_core_init_device(void) {
             return 0;
         }
         snprintf(G.device_name, sizeof(G.device_name), "%s", G.device.name.UTF8String);
+        if (@available(macOS 10.15, *)) {
+            G.is_apple_gpu = [G.device supportsFamily:MTLGPUFamilyApple1] ? 1 : 0;
+        }
         G.in_flight_sem = dispatch_semaphore_create(DMTL_MAX_IN_FLIGHT);
         G.next_serial = 1;
         atomic_store(&G.completed_serial, 0);
@@ -930,14 +1220,41 @@ static int dmtl_core_init_device(void) {
         G.cur_color_mask = 15;
         G.cur_depth_cmp = 0;
         G.cur_depth_write = 0;
+        G.pso_dirty = 1;
+        G.dss_dirty = 1;
 
         MTLDepthStencilDescriptor *nd = [MTLDepthStencilDescriptor new];
         nd.depthWriteEnabled = NO;
         nd.depthCompareFunction = MTLCompareFunctionAlways;
         G.no_depth_dss = [G.device newDepthStencilStateWithDescriptor:nd];
 
+        /* Compile tiny fullscreen-triangle present shader to copy Private bb_color onto framebufferOnly drawable */
+        NSString *presentSrc =
+            @"#include <metal_stdlib>\n"
+            @"using namespace metal;\n"
+            @"struct POut { float4 pos [[position]]; float2 uv; };\n"
+            @"vertex POut dmtl_present_vs(uint vid [[vertex_id]]) {\n"
+            @"  float2 p = float2((vid == 1) ? 3.0f : -1.0f, (vid == 2) ? -3.0f : 1.0f);\n"
+            @"  POut o; o.pos = float4(p, 0.0f, 1.0f); o.uv = float2(p.x * 0.5f + 0.5f, 0.5f - p.y * 0.5f); return o;\n"
+            @"}\n"
+            @"fragment float4 dmtl_present_fs(POut in [[stage_in]], texture2d<float> tex [[texture(0)]], sampler samp [[sampler(0)]]) {\n"
+            @"  return tex.sample(samp, in.uv);\n"
+            @"}\n";
+        NSError *perr = nil;
+        id<MTLLibrary> plib = [G.device newLibraryWithSource:presentSrc options:nil error:&perr];
+        if (plib) {
+            MTLRenderPipelineDescriptor *pdesc = [MTLRenderPipelineDescriptor new];
+            pdesc.vertexFunction = [plib newFunctionWithName:@"dmtl_present_vs"];
+            pdesc.fragmentFunction = [plib newFunctionWithName:@"dmtl_present_fs"];
+            pdesc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+            G.present_pso = [G.device newRenderPipelineStateWithDescriptor:pdesc error:&perr];
+        }
+
         G.initialized = 1;
         G.disposed = 0;
+        if (g_pending_archive_path[0]) {
+            dmtl_open_binary_archive(g_pending_archive_path);
+        }
         return 1;
     }
 }
@@ -945,6 +1262,7 @@ static int dmtl_core_init_device(void) {
 static void dmtl_core_dispose(void) {
     @autoreleasepool {
         if (!G.initialized) return;
+        dmtl_flush_binary_archive();
         dmtl_flush_and_wait();
         if (G.queue) {
             id<MTLCommandBuffer> fence = [G.queue commandBuffer];
@@ -958,7 +1276,10 @@ static void dmtl_core_dispose(void) {
             G.sem_acquired = 0;
         }
         if (G.buffers) {
-            for (int i = 0; i < G.buffers_cap; i++) G.buffers[i].buf = nil;
+            for (int i = 0; i < G.buffers_cap; i++) {
+                G.buffers[i].buf = nil;
+                G.buffers[i].active_buf = nil;
+            }
             free(G.buffers);
             G.buffers = NULL;
         }
@@ -985,14 +1306,24 @@ static void dmtl_core_dispose(void) {
             free(G.pso_cache);
             G.pso_cache = NULL;
         }
+        free(G.pso_ht);
+        G.pso_ht = NULL;
+        G.pso_ht_cap = 0;
         if (G.dss_cache) {
             for (int i = 0; i < G.dss_count; i++) G.dss_cache[i].dss = nil;
             free(G.dss_cache);
             G.dss_cache = NULL;
         }
+        for (int i = 0; i < DMTL_MAX_IN_FLIGHT; i++) G.ring_bufs[i] = nil;
         for (int i = 0; i < 12; i++) G.samplers[i] = nil;
+        G.last_pso = nil;
+        G.last_dss = nil;
+        G.binary_archive = nil;
+        G.present_pso = nil;
+        G.bb_color = nil;
         G.no_depth_dss = nil;
         G.default_depth = nil;
+        dmtl_reset_enc_shadow();
         G.drawable = nil;
         G.encoder = nil;
         G.cmd_buf = nil;
@@ -1027,6 +1358,7 @@ static int dmtl_alloc_buffer(int size, int flags) {
                 for (int i = 0; i < G.buffers_cap; i++) {
                     n[i] = G.buffers[i];
                     G.buffers[i].buf = nil;
+                    G.buffers[i].active_buf = nil;
                 }
                 free(G.buffers);
             }
@@ -1037,6 +1369,9 @@ static int dmtl_alloc_buffer(int size, int flags) {
         id<MTLBuffer> mb = [G.device newBufferWithLength:(NSUInteger)size options:MTLResourceStorageModeShared];
         if (!mb) return 0;
         G.buffers[hid].buf = mb;
+        G.buffers[hid].active_buf = mb;
+        G.buffers[hid].active_offset = 0;
+        G.buffers[hid].valid_len = 0;
         G.buffers[hid].size = (uint32_t)size;
         G.buffers[hid].flags = (uint32_t)flags;
         G.buffers[hid].last_used_serial = 0;
@@ -1046,44 +1381,86 @@ static int dmtl_alloc_buffer(int size, int flags) {
 }
 
 static void dmtl_dispose_buffer(int hid) {
-    @autoreleasepool {
-        if (hid <= 0 || hid >= G.buffers_cap || !G.buffers[hid].alive) return;
-        DmtlBuffer *b = &G.buffers[hid];
-        uint64_t done = atomic_load_explicit(&G.completed_serial, memory_order_acquire);
-        if (b->last_used_serial > done && b->buf) {
-            dmtl_retire_buffer(b->buf, b->size, b->last_used_serial);
-        }
-        b->buf = nil;
-        b->alive = 0;
+    if (hid <= 0 || hid >= G.buffers_cap || !G.buffers[hid].alive) return;
+    DmtlBuffer *b = &G.buffers[hid];
+    uint64_t done = atomic_load_explicit(&G.completed_serial, memory_order_acquire);
+    if (b->last_used_serial > done && b->buf) {
+        dmtl_retire_buffer(b->buf, b->size, b->last_used_serial);
     }
+    b->buf = nil;
+    b->active_buf = nil;
+    b->active_offset = 0;
+    b->valid_len = 0;
+    b->alive = 0;
 }
 
 static void dmtl_upload_buffer(int hid, int offset, const void *src, int len) {
-    @autoreleasepool {
-        if (hid <= 0 || hid >= G.buffers_cap || !G.buffers[hid].alive || !src || len <= 0) return;
-        DmtlBuffer *b = &G.buffers[hid];
-        if ((uint32_t)offset + (uint32_t)len > b->size) return;
-        uint64_t done = atomic_load_explicit(&G.completed_serial, memory_order_acquire);
+    if (hid <= 0 || hid >= G.buffers_cap || !G.buffers[hid].alive || !src || len <= 0) return;
+    DmtlBuffer *b = &G.buffers[hid];
+    if ((uint32_t)offset + (uint32_t)len > b->size) return;
+
+    /* Fast path: sub-allocate full-overwrite Dynamic uploads from triple-buffered linear ring */
+    if ((b->flags & 1u) && offset == 0 && (uint32_t)len <= DMTL_RING_MAX_ALLOC) {
+        uint32_t aligned_off = (G.ring_offset + 255u) & ~255u;
+        if (aligned_off + (uint32_t)len <= DMTL_RING_CAPACITY) {
+            if (!G.ring_bufs[G.ring_slice]) {
+                G.ring_bufs[G.ring_slice] = [G.device newBufferWithLength:DMTL_RING_CAPACITY options:MTLResourceStorageModeShared];
+            }
+            if (G.ring_bufs[G.ring_slice]) {
+                memcpy((uint8_t *)G.ring_bufs[G.ring_slice].contents + aligned_off, src, (size_t)len);
+                b->active_buf = G.ring_bufs[G.ring_slice];
+                b->active_offset = aligned_off;
+                b->valid_len = (uint32_t)len;
+                G.ring_offset = aligned_off + (uint32_t)len;
+                return;
+            }
+        }
+    }
+
+    uint64_t done = atomic_load_explicit(&G.completed_serial, memory_order_acquire);
+    if (b->active_buf != b->buf) {
+        /* Switching from ring slice back to dedicated buffer for a partial update */
+        id<MTLBuffer> old_ring = b->active_buf;
+        uint32_t old_off = b->active_offset;
+        uint32_t copy_n = b->valid_len < (uint32_t)offset ? b->valid_len : (uint32_t)offset;
         if (b->last_used_serial > done) {
-            /* Buffer is referenced by an in-flight/open command buffer: orphan & copy to prevent CPU/GPU race */
             id<MTLBuffer> nb = dmtl_acquire_mtl_buffer(b->size);
             if (!nb) return;
-            if (offset > 0) {
-                memcpy(nb.contents, b->buf.contents, (size_t)offset);
-            }
-            memcpy((uint8_t *)nb.contents + offset, src, (size_t)len);
-            if ((uint32_t)(offset + len) < b->size) {
-                memcpy((uint8_t *)nb.contents + offset + len,
-                       (uint8_t *)b->buf.contents + offset + len,
-                       (size_t)(b->size - (uint32_t)(offset + len)));
-            }
             dmtl_retire_buffer(b->buf, b->size, b->last_used_serial);
             b->buf = nb;
             b->last_used_serial = 0;
-        } else {
-            memcpy((uint8_t *)b->buf.contents + offset, src, (size_t)len);
         }
+        if (copy_n > 0 && old_ring) {
+            memcpy(b->buf.contents, (uint8_t *)old_ring.contents + old_off, copy_n);
+        }
+        b->active_buf = b->buf;
+        b->active_offset = 0;
     }
+
+    if (b->last_used_serial > done) {
+        id<MTLBuffer> nb = dmtl_acquire_mtl_buffer(b->size);
+        if (!nb) return;
+        if (offset > 0) {
+            memcpy(nb.contents, b->buf.contents, (size_t)offset);
+        }
+        memcpy((uint8_t *)nb.contents + offset, src, (size_t)len);
+        /* Skip untouched tail copy on full-start dynamic overwrites */
+        if (!(offset == 0 && (b->flags & 1u)) && (uint32_t)(offset + len) < b->size) {
+            memcpy((uint8_t *)nb.contents + offset + len,
+                   (uint8_t *)b->buf.contents + offset + len,
+                   (size_t)(b->size - (uint32_t)(offset + len)));
+        }
+        dmtl_retire_buffer(b->buf, b->size, b->last_used_serial);
+        b->buf = nb;
+        b->active_buf = nb;
+        b->active_offset = 0;
+        b->last_used_serial = 0;
+    } else {
+        memcpy((uint8_t *)b->buf.contents + offset, src, (size_t)len);
+        b->active_buf = b->buf;
+        b->active_offset = 0;
+    }
+    if ((uint32_t)(offset + len) > b->valid_len) b->valid_len = (uint32_t)(offset + len);
 }
 
 static int dmtl_alloc_texture(int w, int h, int layers, int mips, int fmt_id, int tex_flags) {
@@ -1110,11 +1487,12 @@ static int dmtl_alloc_texture(int w, int h, int layers, int mips, int fmt_id, in
             G.textures_cap = ncap;
         }
 
-        int is_cube  = (tex_flags & 1) != 0;
-        int is_array = (tex_flags & 2) != 0;
-        int is_3d    = (tex_flags & 4) != 0;
-        int is_depth = (fmt_id >= DMTL_FMT_DEPTH16);
-        int is_comp  = dmtl_format_is_compressed(fmt_id);
+        int is_cube   = (tex_flags & 1) != 0;
+        int is_array  = (tex_flags & 2) != 0;
+        int is_3d     = (tex_flags & 4) != 0;
+        int is_target = (tex_flags & 8) != 0;
+        int is_depth  = (fmt_id >= DMTL_FMT_DEPTH16);
+        int is_comp   = dmtl_format_is_compressed(fmt_id);
         MTLPixelFormat pfmt = dmtl_to_mtl_format(fmt_id);
 
         MTLTextureDescriptor *desc = [MTLTextureDescriptor new];
@@ -1138,16 +1516,22 @@ static int dmtl_alloc_texture(int w, int h, int layers, int mips, int fmt_id, in
             desc.textureType = MTLTextureType2D;
         }
 
+        int is_private = 0;
         if (is_depth) {
             desc.storageMode = MTLStorageModePrivate;
             desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+            is_private = 1;
+        } else if (is_target) {
+            desc.storageMode = MTLStorageModePrivate;
+            desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+            is_private = 1;
         } else if (is_comp) {
             desc.storageMode = MTLStorageModeShared;
             desc.usage = MTLTextureUsageShaderRead;
         } else {
-            desc.storageMode = MTLStorageModeShared;
-            /* Always allow RenderTarget on uncompressed color textures so Heaps Texture.clear() works everywhere */
-            desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+            desc.storageMode = MTLStorageModePrivate;
+            desc.usage = MTLTextureUsageShaderRead;
+            is_private = 1;
         }
 
         id<MTLTexture> mt = [G.device newTextureWithDescriptor:desc];
@@ -1170,6 +1554,8 @@ static int dmtl_alloc_texture(int w, int h, int layers, int mips, int fmt_id, in
         t->is_array = is_array;
         t->is_3d = is_3d;
         t->is_compressed = is_comp;
+        t->is_target = is_target;
+        t->is_private = is_private;
         t->last_used_serial = 0;
         t->alive = 1;
         return hid;
@@ -1193,8 +1579,8 @@ static void dmtl_upload_texture(int hid, int mip, int slice, int w, int h, const
         if (total_bytes <= 0) total_bytes = bytes_per_row * h;
 
         uint64_t done = atomic_load_explicit(&G.completed_serial, memory_order_acquire);
-        if (t->last_used_serial > done) {
-            /* Texture was already used in the active/in-flight command buffer: order upload on GPU via blit */
+        if (t->is_private || t->last_used_serial > done) {
+            /* Private or in-flight texture: order upload on GPU via staging blit */
             dmtl_end_encoder();
             dmtl_ensure_cmdbuf();
             id<MTLBuffer> stage = dmtl_acquire_mtl_buffer((uint32_t)total_bytes);
@@ -1264,8 +1650,31 @@ static int dmtl_capture_pixels(int hid, int layer, int mip, int x, int y, int w,
         if (hid <= 0 || hid >= G.textures_cap || !G.textures[hid].alive || !dst) return 0;
         DmtlTexture *t = &G.textures[hid];
         if (t->is_depth) return 0;
-        dmtl_flush_and_wait();
         if (bytes_per_row <= 0) bytes_per_row = w * dmtl_format_bpp(t->fmt_id);
+        if (t->is_private) {
+            dmtl_flush_pending_clear();
+            dmtl_end_encoder();
+            dmtl_ensure_cmdbuf();
+            uint32_t total = (uint32_t)bytes_per_row * (uint32_t)h;
+            id<MTLBuffer> stage = dmtl_acquire_mtl_buffer(total);
+            if (!stage) return 0;
+            id<MTLBlitCommandEncoder> blit = [G.cmd_buf blitCommandEncoder];
+            [blit copyFromTexture:t->tex
+                      sourceSlice:(NSUInteger)(t->is_3d ? 0 : layer)
+                      sourceLevel:(NSUInteger)mip
+                     sourceOrigin:MTLOriginMake((NSUInteger)x, (NSUInteger)y, (NSUInteger)(t->is_3d ? layer : 0))
+                       sourceSize:MTLSizeMake((NSUInteger)w, (NSUInteger)h, 1)
+                         toBuffer:stage
+                destinationOffset:0
+           destinationBytesPerRow:(NSUInteger)bytes_per_row
+         destinationBytesPerImage:(NSUInteger)total];
+            [blit endEncoding];
+            dmtl_flush_and_wait();
+            memcpy(dst, stage.contents, total);
+            dmtl_retire_buffer(stage, (uint32_t)stage.length, atomic_load_explicit(&G.completed_serial, memory_order_relaxed));
+            return 1;
+        }
+        dmtl_flush_and_wait();
         MTLRegion reg = MTLRegionMake2D((NSUInteger)x, (NSUInteger)y, (NSUInteger)w, (NSUInteger)h);
         [t->tex getBytes:dst
              bytesPerRow:(NSUInteger)bytes_per_row
@@ -1350,73 +1759,81 @@ static int dmtl_compile_shader(const char *vert_src, const char *frag_src) {
 }
 
 static void dmtl_set_render_target_internal(int is_bb, int count, const int *tids, int layer, int mip, int depth_id, int depth_binding) {
-    @autoreleasepool {
-        dmtl_flush_pending_clear();
-        dmtl_end_encoder();
-        G.is_backbuffer = is_bb;
-        G.cur_target_count = is_bb ? 1 : count;
-        for (int i = 0; i < DMTL_MAX_TARGETS; i++) {
-            G.cur_target_ids[i] = (!is_bb && i < count && tids) ? tids[i] : 0;
+    if (G.is_backbuffer && !is_bb && G.pending_clear_mask != 0 && !G.encoder && !G.bb_has_drawn) {
+        /* Keep backbuffer clear lazy across offscreen RT passes instead of splitting passes early */
+        G.bb_pending_clear_mask |= G.pending_clear_mask;
+        if (G.pending_clear_mask & DMTL_CLEAR_COLOR) {
+            G.bb_clear_r = G.clear_r; G.bb_clear_g = G.clear_g;
+            G.bb_clear_b = G.clear_b; G.bb_clear_a = G.clear_a;
         }
-        G.cur_target_layer = layer;
-        G.cur_target_mip = mip;
-        G.cur_depth_id = depth_id;
-        G.cur_depth_binding = depth_binding;
+        if (G.pending_clear_mask & DMTL_CLEAR_DEPTH) G.bb_clear_depth = G.clear_depth;
+        if (G.pending_clear_mask & DMTL_CLEAR_STENCIL) G.bb_clear_stencil = G.clear_stencil;
         G.pending_clear_mask = 0;
-        G.scissor_enabled = 0;
+    } else {
+        dmtl_flush_pending_clear();
     }
+    dmtl_end_encoder();
+    G.is_backbuffer = is_bb;
+    G.cur_target_count = is_bb ? 1 : count;
+    for (int i = 0; i < DMTL_MAX_TARGETS; i++) {
+        G.cur_target_ids[i] = (!is_bb && i < count && tids) ? tids[i] : 0;
+    }
+    G.cur_target_layer = layer;
+    G.cur_target_mip = mip;
+    G.cur_depth_id = depth_id;
+    G.cur_depth_binding = depth_binding;
+    G.pending_clear_mask = 0;
+    G.scissor_enabled = 0;
+    G.pso_dirty = 1;
+    G.dss_dirty = 1;
 }
 
 static void dmtl_clear_internal(int mask, float r, float g, float b, float a, double depth, uint32_t stencil) {
-    @autoreleasepool {
-        if (mask == 0) return;
-        if (G.encoder) {
-            /* Mid-pass clear: end current pass so next pass uses MTLLoadActionClear on cleared attachments and Load on the rest */
-            dmtl_end_encoder();
-        }
-        if (mask & DMTL_CLEAR_COLOR) {
-            G.clear_r = r; G.clear_g = g; G.clear_b = b; G.clear_a = a;
-        }
-        if (mask & DMTL_CLEAR_DEPTH) {
-            G.clear_depth = depth;
-        }
-        if (mask & DMTL_CLEAR_STENCIL) {
-            G.clear_stencil = stencil;
-        }
-        G.pending_clear_mask |= mask;
+    if (mask == 0) return;
+    if (G.encoder) {
+        /* Mid-pass clear: end current pass so next pass uses MTLLoadActionClear on cleared attachments and Load on the rest */
+        dmtl_end_encoder();
     }
+    if (mask & DMTL_CLEAR_COLOR) {
+        G.clear_r = r; G.clear_g = g; G.clear_b = b; G.clear_a = a;
+    }
+    if (mask & DMTL_CLEAR_DEPTH) {
+        G.clear_depth = depth;
+    }
+    if (mask & DMTL_CLEAR_STENCIL) {
+        G.clear_stencil = stencil;
+    }
+    G.pending_clear_mask |= mask;
 }
 
 static void dmtl_set_scissor_internal(int enabled, int x, int y, int w, int h) {
-    @autoreleasepool {
-        G.scissor_enabled = enabled;
-        G.scissor_x = x; G.scissor_y = y; G.scissor_w = w; G.scissor_h = h;
-        if (G.encoder) {
-            int rt_w = G.cur_rt_w > 0 ? G.cur_rt_w : 1;
-            int rt_h = G.cur_rt_h > 0 ? G.cur_rt_h : 1;
-            MTLScissorRect sc;
-            if (enabled) {
-                int sx = x < 0 ? 0 : x;
-                int sy = y < 0 ? 0 : y;
-                int sw = w, sh = h;
-                if (sx + sw > rt_w) sw = rt_w - sx;
-                if (sy + sh > rt_h) sh = rt_h - sy;
-                if (sw < 0) sw = 0;
-                if (sh < 0) sh = 0;
-                if (sx >= rt_w) { sx = 0; sw = 0; }
-                if (sy >= rt_h) { sy = 0; sh = 0; }
-                sc.x = (NSUInteger)sx; sc.y = (NSUInteger)sy;
-                sc.width = (NSUInteger)sw; sc.height = (NSUInteger)sh;
-            } else {
-                sc.x = 0; sc.y = 0; sc.width = (NSUInteger)rt_w; sc.height = (NSUInteger)rt_h;
-            }
-            [G.encoder setScissorRect:sc];
+    G.scissor_enabled = enabled;
+    G.scissor_x = x; G.scissor_y = y; G.scissor_w = w; G.scissor_h = h;
+    if (G.encoder) {
+        int rt_w = G.cur_rt_w > 0 ? G.cur_rt_w : 1;
+        int rt_h = G.cur_rt_h > 0 ? G.cur_rt_h : 1;
+        MTLScissorRect sc;
+        if (enabled) {
+            int sx = x < 0 ? 0 : x;
+            int sy = y < 0 ? 0 : y;
+            int sw = w, sh = h;
+            if (sx + sw > rt_w) sw = rt_w - sx;
+            if (sy + sh > rt_h) sh = rt_h - sy;
+            if (sw < 0) sw = 0;
+            if (sh < 0) sh = 0;
+            if (sx >= rt_w) { sx = 0; sw = 0; }
+            if (sy >= rt_h) { sy = 0; sh = 0; }
+            sc.x = (NSUInteger)sx; sc.y = (NSUInteger)sy;
+            sc.width = (NSUInteger)sw; sc.height = (NSUInteger)sh;
+        } else {
+            sc.x = 0; sc.y = 0; sc.width = (NSUInteger)rt_w; sc.height = (NSUInteger)rt_h;
         }
+        [G.encoder setScissorRect:sc];
     }
 }
 
-static void dmtl_copy_uniform(uint8_t **dst, uint32_t *len_out, uint32_t *cap_out, const void *src, uint32_t len) {
-    if (!src || len == 0) { *len_out = 0; return; }
+static void dmtl_copy_uniform(uint8_t **dst, uint32_t *len_out, uint32_t *cap_out, const void *src, uint32_t len, int *dirty_flag) {
+    if (!src || len == 0) { *len_out = 0; if (dirty_flag) *dirty_flag = 1; return; }
     if (len > *cap_out) {
         uint32_t ncap = len < 256 ? 256 : len * 2;
         uint8_t *nb = (uint8_t *)realloc(*dst, ncap);
@@ -1426,109 +1843,180 @@ static void dmtl_copy_uniform(uint8_t **dst, uint32_t *len_out, uint32_t *cap_ou
     }
     memcpy(*dst, src, len);
     *len_out = len;
+    if (dirty_flag) *dirty_flag = 1;
 }
 
 static void dmtl_draw_indexed_internal(int ibuf_id, int index_is_32, int start_index, int num_triangles, int instance_count) {
-    @autoreleasepool {
-        if (!G.initialized || num_triangles <= 0 || instance_count <= 0) return;
-        if (G.cur_cull_mode == 3 /* Both */) return;
-        if (ibuf_id <= 0 || ibuf_id >= G.buffers_cap || !G.buffers[ibuf_id].alive) return;
+    if (!G.initialized || num_triangles <= 0 || instance_count <= 0) return;
+    if (G.cur_cull_mode == 3 /* Both */) return;
+    if (ibuf_id <= 0 || ibuf_id >= G.buffers_cap || !G.buffers[ibuf_id].alive) return;
 
-        if (!dmtl_open_render_pass()) return;
+    /* If a backbuffer pass was opened without depth/stencil and a draw now requests it, reopen with depth attached */
+    if (G.is_backbuffer && G.encoder && !G.pass_has_depth && G.cur_depth_binding != 3
+        && (G.cur_depth_write != 0 || G.cur_depth_cmp != 0 || G.cur_stencil_en != 0)) {
+        G.bb_needs_depth = 1;
+        dmtl_end_encoder();
+    }
 
-        int has_depth = 0, has_stencil = 0;
-        id<MTLRenderPipelineState> pso = dmtl_get_pso(&has_depth, &has_stencil);
-        if (!pso) return;
+    if (!dmtl_open_render_pass()) return;
 
+    int has_depth = 0, has_stencil = 0;
+    id<MTLRenderPipelineState> pso = dmtl_get_pso(&has_depth, &has_stencil);
+    if (!pso) return;
+
+    if (G.enc.pso != pso) {
         [G.encoder setRenderPipelineState:pso];
-        [G.encoder setDepthStencilState:dmtl_get_dss(has_depth, has_stencil)];
+        G.enc.pso = pso;
+    }
+
+    id<MTLDepthStencilState> dss = (!G.dss_dirty && G.last_dss) ? G.last_dss : dmtl_get_dss(has_depth, has_stencil);
+    G.last_dss = dss;
+    G.dss_dirty = 0;
+    if (G.enc.dss != dss) {
+        [G.encoder setDepthStencilState:dss];
+        G.enc.dss = dss;
+    }
+    if (has_stencil && G.enc.stencil_ref != G.cur_stencil_ref) {
         [G.encoder setStencilReferenceValue:G.cur_stencil_ref];
+        G.enc.stencil_ref = G.cur_stencil_ref;
+    }
 
-        /* Match DirectX/Heaps clockwise front winding when left-handed */
-        [G.encoder setFrontFacingWinding:G.cur_right_handed ? MTLWindingCounterClockwise : MTLWindingClockwise];
-        if (G.cur_wireframe) {
-            [G.encoder setTriangleFillMode:MTLTriangleFillModeLines];
-            [G.encoder setCullMode:MTLCullModeNone];
-        } else {
-            [G.encoder setTriangleFillMode:MTLTriangleFillModeFill];
-            MTLCullMode cm = MTLCullModeNone;
-            if (G.cur_cull_mode == 1) cm = MTLCullModeBack;
-            else if (G.cur_cull_mode == 2) cm = MTLCullModeFront;
-            [G.encoder setCullMode:cm];
-        }
-
+    int want_winding = G.cur_right_handed ? 1 : 0;
+    int want_fill = G.cur_wireframe ? 1 : 0;
+    int want_cull = G.cur_wireframe ? 0 : G.cur_cull_mode;
+    if (!G.enc.raster_valid || G.enc.winding != want_winding) {
+        [G.encoder setFrontFacingWinding:want_winding ? MTLWindingCounterClockwise : MTLWindingClockwise];
+        G.enc.winding = want_winding;
+    }
+    if (!G.enc.raster_valid || G.enc.fill_mode != want_fill) {
+        [G.encoder setTriangleFillMode:want_fill ? MTLTriangleFillModeLines : MTLTriangleFillModeFill];
+        G.enc.fill_mode = want_fill;
+    }
+    if (!G.enc.raster_valid || G.enc.cull_mode != want_cull) {
+        MTLCullMode cm = MTLCullModeNone;
+        if (want_cull == 1) cm = MTLCullModeBack;
+        else if (want_cull == 2) cm = MTLCullModeFront;
+        [G.encoder setCullMode:cm];
+        G.enc.cull_mode = want_cull;
+    }
+    if (!G.enc.raster_valid || G.enc.depth_clip != G.depth_clamp) {
         [G.encoder setDepthClipMode:G.depth_clamp ? MTLDepthClipModeClamp : MTLDepthClipModeClip];
+        G.enc.depth_clip = G.depth_clamp;
+    }
+    if (!G.enc.raster_valid || G.enc.depth_bias != G.depth_bias || G.enc.depth_slope_bias != G.depth_slope_bias) {
         [G.encoder setDepthBias:G.depth_bias slopeScale:G.depth_slope_bias clamp:0.0f];
+        G.enc.depth_bias = G.depth_bias;
+        G.enc.depth_slope_bias = G.depth_slope_bias;
+    }
+    G.enc.raster_valid = 1;
 
-        /* Bind vertex buffers */
-        for (int b = 0; b < G.cur_vb_count && b < DMTL_MAX_VBUFFERS; b++) {
-            int vid = G.cur_vb_ids[b];
-            if (vid > 0 && vid < G.buffers_cap && G.buffers[vid].alive) {
-                G.buffers[vid].last_used_serial = G.next_serial;
-                [G.encoder setVertexBuffer:G.buffers[vid].buf offset:0 atIndex:(NSUInteger)b];
+    /* Bind vertex buffers (shadowed) */
+    for (int b = 0; b < G.cur_vb_count && b < DMTL_MAX_VBUFFERS; b++) {
+        int vid = G.cur_vb_ids[b];
+        if (vid > 0 && vid < G.buffers_cap && G.buffers[vid].alive) {
+            DmtlBuffer *vb = &G.buffers[vid];
+            if (vb->active_buf == vb->buf) vb->last_used_serial = G.next_serial;
+            if (G.enc.vb_buf[b] != vb->active_buf || G.enc.vb_off[b] != vb->active_offset) {
+                [G.encoder setVertexBuffer:vb->active_buf offset:(NSUInteger)vb->active_offset atIndex:(NSUInteger)b];
+                G.enc.vb_buf[b] = vb->active_buf;
+                G.enc.vb_off[b] = vb->active_offset;
             }
         }
+    }
 
-        /* Bind uniforms */
+    /* Bind uniforms (only when dirty) */
+    if (G.enc.dirty_v_globals && G.v_globals_len > 0) {
         dmtl_bind_uniform_bytes(0, 8, G.v_globals, G.v_globals_len);
-        dmtl_bind_uniform_bytes(0, 9, G.v_params,  G.v_params_len);
+        G.enc.dirty_v_globals = 0;
+    }
+    if (G.enc.dirty_v_params && G.v_params_len > 0) {
+        dmtl_bind_uniform_bytes(0, 9, G.v_params, G.v_params_len);
+        G.enc.dirty_v_params = 0;
+    }
+    if (G.enc.dirty_f_globals && G.f_globals_len > 0) {
         dmtl_bind_uniform_bytes(1, 8, G.f_globals, G.f_globals_len);
-        dmtl_bind_uniform_bytes(1, 9, G.f_params,  G.f_params_len);
+        G.enc.dirty_f_globals = 0;
+    }
+    if (G.enc.dirty_f_params && G.f_params_len > 0) {
+        dmtl_bind_uniform_bytes(1, 9, G.f_params, G.f_params_len);
+        G.enc.dirty_f_params = 0;
+    }
 
-        /* Bind UBO/SSBOs */
-        for (int i = 0; i < G.v_ubo_count && i < DMTL_MAX_UBO_SLOTS; i++) {
-            int bid = G.v_ubo_ids[i];
-            if (bid > 0 && bid < G.buffers_cap && G.buffers[bid].alive) {
-                G.buffers[bid].last_used_serial = G.next_serial;
-                [G.encoder setVertexBuffer:G.buffers[bid].buf offset:0 atIndex:(NSUInteger)(DMTL_UBO_BASE_SLOT + i)];
+    /* Bind UBO/SSBOs (shadowed) */
+    for (int i = 0; i < G.v_ubo_count && i < DMTL_MAX_UBO_SLOTS; i++) {
+        int bid = G.v_ubo_ids[i];
+        if (bid > 0 && bid < G.buffers_cap && G.buffers[bid].alive) {
+            DmtlBuffer *ub = &G.buffers[bid];
+            if (ub->active_buf == ub->buf) ub->last_used_serial = G.next_serial;
+            if (G.enc.v_ubo[i] != ub->active_buf) {
+                [G.encoder setVertexBuffer:ub->active_buf offset:(NSUInteger)ub->active_offset atIndex:(NSUInteger)(DMTL_UBO_BASE_SLOT + i)];
+                G.enc.v_ubo[i] = ub->active_buf;
             }
         }
-        for (int i = 0; i < G.f_ubo_count && i < DMTL_MAX_UBO_SLOTS; i++) {
-            int bid = G.f_ubo_ids[i];
-            if (bid > 0 && bid < G.buffers_cap && G.buffers[bid].alive) {
-                G.buffers[bid].last_used_serial = G.next_serial;
-                [G.encoder setFragmentBuffer:G.buffers[bid].buf offset:0 atIndex:(NSUInteger)(DMTL_UBO_BASE_SLOT + i)];
+    }
+    for (int i = 0; i < G.f_ubo_count && i < DMTL_MAX_UBO_SLOTS; i++) {
+        int bid = G.f_ubo_ids[i];
+        if (bid > 0 && bid < G.buffers_cap && G.buffers[bid].alive) {
+            DmtlBuffer *ub = &G.buffers[bid];
+            if (ub->active_buf == ub->buf) ub->last_used_serial = G.next_serial;
+            if (G.enc.f_ubo[i] != ub->active_buf) {
+                [G.encoder setFragmentBuffer:ub->active_buf offset:(NSUInteger)ub->active_offset atIndex:(NSUInteger)(DMTL_UBO_BASE_SLOT + i)];
+                G.enc.f_ubo[i] = ub->active_buf;
             }
         }
+    }
 
-        /* Bind textures & samplers */
-        for (int i = 0; i < G.v_tex_count && i < DMTL_MAX_TEX_SLOTS; i++) {
-            int tid = G.v_tex_ids[i];
-            if (tid > 0 && tid < G.textures_cap && G.textures[tid].alive) {
-                G.textures[tid].last_used_serial = G.next_serial;
-                [G.encoder setVertexTexture:G.textures[tid].tex atIndex:(NSUInteger)i];
+    /* Bind textures & samplers (shadowed) */
+    for (int i = 0; i < G.v_tex_count && i < DMTL_MAX_TEX_SLOTS; i++) {
+        int tid = G.v_tex_ids[i];
+        if (tid > 0 && tid < G.textures_cap && G.textures[tid].alive) {
+            DmtlTexture *tx = &G.textures[tid];
+            tx->last_used_serial = G.next_serial;
+            if (G.enc.v_tex[i] != tx->tex) {
+                [G.encoder setVertexTexture:tx->tex atIndex:(NSUInteger)i];
+                G.enc.v_tex[i] = tx->tex;
+            }
+            if (G.enc.v_samp[i] != G.v_samp_keys[i]) {
                 [G.encoder setVertexSamplerState:dmtl_get_sampler(G.v_samp_keys[i]) atIndex:(NSUInteger)i];
+                G.enc.v_samp[i] = G.v_samp_keys[i];
             }
         }
-        for (int i = 0; i < G.f_tex_count && i < DMTL_MAX_TEX_SLOTS; i++) {
-            int tid = G.f_tex_ids[i];
-            if (tid > 0 && tid < G.textures_cap && G.textures[tid].alive) {
-                G.textures[tid].last_used_serial = G.next_serial;
-                [G.encoder setFragmentTexture:G.textures[tid].tex atIndex:(NSUInteger)i];
+    }
+    for (int i = 0; i < G.f_tex_count && i < DMTL_MAX_TEX_SLOTS; i++) {
+        int tid = G.f_tex_ids[i];
+        if (tid > 0 && tid < G.textures_cap && G.textures[tid].alive) {
+            DmtlTexture *tx = &G.textures[tid];
+            tx->last_used_serial = G.next_serial;
+            if (G.enc.f_tex[i] != tx->tex) {
+                [G.encoder setFragmentTexture:tx->tex atIndex:(NSUInteger)i];
+                G.enc.f_tex[i] = tx->tex;
+            }
+            if (G.enc.f_samp[i] != G.f_samp_keys[i]) {
                 [G.encoder setFragmentSamplerState:dmtl_get_sampler(G.f_samp_keys[i]) atIndex:(NSUInteger)i];
+                G.enc.f_samp[i] = G.f_samp_keys[i];
             }
         }
+    }
 
-        DmtlBuffer *ib = &G.buffers[ibuf_id];
-        ib->last_used_serial = G.next_serial;
-        MTLIndexType itype = index_is_32 ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16;
-        NSUInteger ioff = (NSUInteger)start_index * (index_is_32 ? 4u : 2u);
-        NSUInteger icount = (NSUInteger)num_triangles * 3u;
+    DmtlBuffer *ib = &G.buffers[ibuf_id];
+    if (ib->active_buf == ib->buf) ib->last_used_serial = G.next_serial;
+    MTLIndexType itype = index_is_32 ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16;
+    NSUInteger ioff = (NSUInteger)ib->active_offset + (NSUInteger)start_index * (index_is_32 ? 4u : 2u);
+    NSUInteger icount = (NSUInteger)num_triangles * 3u;
 
-        if (instance_count == 1) {
-            [G.encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
-                                  indexCount:icount
-                                   indexType:itype
-                                 indexBuffer:ib->buf
-                           indexBufferOffset:ioff];
-        } else {
-            [G.encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
-                                  indexCount:icount
-                                   indexType:itype
-                                 indexBuffer:ib->buf
-                           indexBufferOffset:ioff
-                               instanceCount:(NSUInteger)instance_count];
-        }
+    if (instance_count == 1) {
+        [G.encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                              indexCount:icount
+                               indexType:itype
+                             indexBuffer:ib->active_buf
+                       indexBufferOffset:ioff];
+    } else {
+        [G.encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                              indexCount:icount
+                               indexType:itype
+                             indexBuffer:ib->active_buf
+                       indexBufferOffset:ioff
+                           instanceCount:(NSUInteger)instance_count];
     }
 }
 
@@ -1564,7 +2052,7 @@ HL_PRIM bool HL_NAME(mtl_init)(SDL_Window *win, int width, int height, bool vsyn
         G.layer.displaySyncEnabled = vsync ? YES : NO;
         G.layer.maximumDrawableCount = DMTL_MAX_IN_FLIGHT;
         G.layer.drawableSize = CGSizeMake((CGFloat)G.width, (CGFloat)G.height);
-        dmtl_ensure_default_depth(G.width, G.height);
+        dmtl_ensure_bb_color(G.width, G.height);
         return true;
     }
 }
@@ -1610,7 +2098,9 @@ HL_PRIM void HL_NAME(mtl_resize)(int width, int height) {
         if (G.layer) {
             G.layer.drawableSize = CGSizeMake((CGFloat)width, (CGFloat)height);
         }
-        dmtl_ensure_default_depth(width, height);
+        G.bb_color = nil;
+        G.default_depth = nil;
+        dmtl_ensure_bb_color(width, height);
     }
 }
 
@@ -1624,34 +2114,69 @@ HL_PRIM void HL_NAME(mtl_begin_frame)(void) {
             G.sem_acquired = 1;
         }
         dmtl_prune_retired();
+        G.ring_offset = 0;
+        G.bb_has_drawn = 0;
+        G.bb_needs_depth = 0;
+        G.bb_pending_clear_mask = 0;
         G.v_tex_count = 0;
         G.f_tex_count = 0;
         G.v_ubo_count = 0;
         G.f_ubo_count = 0;
         G.cur_vb_count = 0;
+        G.v_globals_len = 0;
+        G.v_params_len = 0;
+        G.f_globals_len = 0;
+        G.f_params_len = 0;
+        G.pso_dirty = 1;
+        G.dss_dirty = 1;
     }
 }
 
 HL_PRIM void HL_NAME(mtl_end_frame)(void) {
-    @autoreleasepool {
-        if (!G.initialized) return;
-        dmtl_flush_pending_clear();
-        dmtl_end_encoder();
-    }
+    if (!G.initialized) return;
+    dmtl_flush_pending_clear();
+    dmtl_end_encoder();
 }
 
 HL_PRIM void HL_NAME(mtl_present)(void) {
     @autoreleasepool {
         if (!G.initialized) return;
+        if (G.bb_pending_clear_mask != 0 && !G.bb_has_drawn) {
+            G.is_backbuffer = 1;
+            if (dmtl_open_render_pass()) dmtl_end_encoder();
+        }
         dmtl_flush_pending_clear();
         dmtl_end_encoder();
+
+        id<CAMetalDrawable> drawable = nil;
+        if (G.layer && G.bb_color && (G.bb_has_drawn || G.cmd_buf)) {
+            hl_blocking(true);
+            drawable = [G.layer nextDrawable];
+            hl_blocking(false);
+            if (drawable && G.present_pso) {
+                dmtl_ensure_cmdbuf();
+                if (G.cmd_buf) {
+                    MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
+                    rpd.colorAttachments[0].texture = drawable.texture;
+                    rpd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+                    rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+                    id<MTLRenderCommandEncoder> enc = [G.cmd_buf renderCommandEncoderWithDescriptor:rpd];
+                    if (enc) {
+                        [enc setRenderPipelineState:G.present_pso];
+                        [enc setFragmentTexture:G.bb_color atIndex:0];
+                        [enc setFragmentSamplerState:dmtl_get_sampler(0) atIndex:0];
+                        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                        [enc endEncoding];
+                    }
+                }
+            }
+        }
 
         if (G.cmd_buf) {
             id<MTLCommandBuffer> cb = G.cmd_buf;
             G.cmd_buf = nil;
-            if (G.drawable) {
-                [cb presentDrawable:G.drawable];
-                G.drawable = nil;
+            if (drawable) {
+                [cb presentDrawable:drawable];
             }
             uint64_t serial = G.next_serial++;
             int release_sem = G.sem_acquired;
@@ -1669,12 +2194,14 @@ HL_PRIM void HL_NAME(mtl_present)(void) {
             }];
             [cb commit];
         } else {
-            G.drawable = nil;
             if (G.sem_acquired) {
                 G.sem_acquired = 0;
                 dispatch_semaphore_signal(G.in_flight_sem);
             }
         }
+        G.drawable = nil;
+        G.ring_slice = (G.ring_slice + 1) % DMTL_MAX_IN_FLIGHT;
+        G.ring_offset = 0;
     }
 }
 
@@ -1697,7 +2224,7 @@ HL_PRIM void HL_NAME(mtl_read_buffer)(int hid, int offset, vbyte *dst, int dst_o
         dmtl_flush_and_wait();
         DmtlBuffer *b = &G.buffers[hid];
         if ((uint32_t)offset + (uint32_t)len > b->size) return;
-        memcpy(dst + dst_off, (uint8_t *)b->buf.contents + offset, (size_t)len);
+        memcpy(dst + dst_off, (uint8_t *)b->active_buf.contents + b->active_offset + offset, (size_t)len);
     }
 }
 
@@ -1732,11 +2259,22 @@ HL_PRIM int HL_NAME(mtl_compile_shader)(vbyte *vert_utf8, vbyte *frag_utf8) {
 }
 
 HL_PRIM void HL_NAME(mtl_select_shader)(int shader_id) {
-    G.cur_shader_id = shader_id;
+    if (G.cur_shader_id != shader_id) {
+        G.cur_shader_id = shader_id;
+        G.pso_dirty = 1;
+    }
     G.v_tex_count = 0;
     G.f_tex_count = 0;
     G.v_ubo_count = 0;
     G.f_ubo_count = 0;
+    G.v_globals_len = 0;
+    G.v_params_len = 0;
+    G.f_globals_len = 0;
+    G.f_params_len = 0;
+    G.enc.dirty_v_globals = 1;
+    G.enc.dirty_v_params = 1;
+    G.enc.dirty_f_globals = 1;
+    G.enc.dirty_f_params = 1;
 }
 
 HL_PRIM void HL_NAME(mtl_set_material)(
@@ -1744,6 +2282,14 @@ HL_PRIM void HL_NAME(mtl_set_material)(
     int depth_write, int depth_cmp,
     int stencil_en, int stencil_op_bits, int stencil_read_mask, int stencil_write_mask, int stencil_ref
 ) {
+    if (G.cur_blend_bits != (uint32_t)blend_bits || G.cur_color_mask != (uint32_t)color_mask) {
+        G.pso_dirty = 1;
+    }
+    if (G.cur_depth_write != depth_write || G.cur_depth_cmp != depth_cmp ||
+        G.cur_stencil_en != stencil_en || G.cur_stencil_op_bits != (uint32_t)stencil_op_bits ||
+        G.cur_stencil_read_mask != (uint8_t)stencil_read_mask || G.cur_stencil_write_mask != (uint8_t)stencil_write_mask) {
+        G.dss_dirty = 1;
+    }
     G.cur_blend_bits         = (uint32_t)blend_bits;
     G.cur_color_mask         = (uint32_t)color_mask;
     G.cur_cull_mode          = cull_mode;
@@ -1796,11 +2342,11 @@ HL_PRIM void HL_NAME(mtl_set_scissor)(bool enabled, int x, int y, int w, int h) 
 
 HL_PRIM void HL_NAME(mtl_set_uniforms)(int is_frag, int is_params, vbyte *data, int len) {
     if (is_frag) {
-        if (is_params) dmtl_copy_uniform(&G.f_params,  &G.f_params_len,  &G.f_params_cap,  data, (uint32_t)len);
-        else           dmtl_copy_uniform(&G.f_globals, &G.f_globals_len, &G.f_globals_cap, data, (uint32_t)len);
+        if (is_params) dmtl_copy_uniform(&G.f_params,  &G.f_params_len,  &G.f_params_cap,  data, (uint32_t)len, &G.enc.dirty_f_params);
+        else           dmtl_copy_uniform(&G.f_globals, &G.f_globals_len, &G.f_globals_cap, data, (uint32_t)len, &G.enc.dirty_f_globals);
     } else {
-        if (is_params) dmtl_copy_uniform(&G.v_params,  &G.v_params_len,  &G.v_params_cap,  data, (uint32_t)len);
-        else           dmtl_copy_uniform(&G.v_globals, &G.v_globals_len, &G.v_globals_cap, data, (uint32_t)len);
+        if (is_params) dmtl_copy_uniform(&G.v_params,  &G.v_params_len,  &G.v_params_cap,  data, (uint32_t)len, &G.enc.dirty_v_params);
+        else           dmtl_copy_uniform(&G.v_globals, &G.v_globals_len, &G.v_globals_cap, data, (uint32_t)len, &G.enc.dirty_v_globals);
     }
 }
 
@@ -1858,11 +2404,24 @@ HL_PRIM void HL_NAME(mtl_set_vertex_layout)(vbyte *packed_i32) {
         G.cur_vlayout.buf_strides[b]    = (uint16_t)p[k++];
         G.cur_vlayout.buf_step_rate[b]  = (uint8_t)p[k++];
     }
+    G.pso_dirty = 1;
 }
 
 HL_PRIM void HL_NAME(mtl_draw_indexed)(int ibuf_id, bool is_32, int start_index, int num_triangles, int instances) {
     dmtl_draw_indexed_internal(ibuf_id, is_32 ? 1 : 0, start_index, num_triangles, instances);
 }
+
+HL_PRIM void HL_NAME(mtl_set_cache_path)(vbyte *path_utf8) {
+    if (!path_utf8) return;
+    dmtl_open_binary_archive((const char *)path_utf8);
+}
+
+HL_PRIM void HL_NAME(mtl_flush_cache)(void) {
+    dmtl_flush_binary_archive();
+}
+
+HL_PRIM int HL_NAME(mtl_cache_hits)(void) { return G.archive_hits; }
+HL_PRIM int HL_NAME(mtl_cache_compiled)(void) { return G.archive_compiled; }
 
 #define TWIN _ABSTRACT(sdl_window)
 DEFINE_PRIM(_BOOL,  mtl_init,              TWIN _I32 _I32 _BOOL);
@@ -1899,6 +2458,10 @@ DEFINE_PRIM(_VOID,  mtl_set_texture,       _I32 _I32 _I32 _I32);
 DEFINE_PRIM(_VOID,  mtl_set_ubo,           _I32 _I32 _I32);
 DEFINE_PRIM(_VOID,  mtl_set_vertex_layout, _BYTES);
 DEFINE_PRIM(_VOID,  mtl_draw_indexed,      _I32 _BOOL _I32 _I32 _I32);
+DEFINE_PRIM(_VOID,  mtl_set_cache_path,    _BYTES);
+DEFINE_PRIM(_VOID,  mtl_flush_cache,       _NO_ARG);
+DEFINE_PRIM(_I32,   mtl_cache_hits,        _NO_ARG);
+DEFINE_PRIM(_I32,   mtl_cache_compiled,    _NO_ARG);
 
 #endif /* DOPAMINE_HL_NATIVE */
 
@@ -1931,7 +2494,7 @@ int dopamine_metal_self_test(void) {
         int sh = dmtl_compile_shader(vs, fs);
         if (sh <= 0) { dmtl_core_dispose(); return -2; }
 
-        int rt = dmtl_alloc_texture(16, 16, 1, 1, DMTL_FMT_RGBA8, 0);
+        int rt = dmtl_alloc_texture(16, 16, 1, 1, DMTL_FMT_RGBA8, 8);
         int ds = dmtl_alloc_texture(16, 16, 1, 1, DMTL_FMT_DEPTH32F_S8, 0);
         int src_tex = dmtl_alloc_texture(4, 4, 1, 1, DMTL_FMT_RGBA8, 0);
         if (rt <= 0 || ds <= 0 || src_tex <= 0) { dmtl_core_dispose(); return -3; }
@@ -1977,8 +2540,8 @@ int dopamine_metal_self_test(void) {
 
         float vp[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
         float fp[4] = { 0.25f, 0.50f, 1.0f, 1.0f };
-        dmtl_copy_uniform(&G.v_params, &G.v_params_len, &G.v_params_cap, vp, sizeof(vp));
-        dmtl_copy_uniform(&G.f_params, &G.f_params_len, &G.f_params_cap, fp, sizeof(fp));
+        dmtl_copy_uniform(&G.v_params, &G.v_params_len, &G.v_params_cap, vp, sizeof(vp), &G.enc.dirty_v_params);
+        dmtl_copy_uniform(&G.f_params, &G.f_params_len, &G.f_params_cap, fp, sizeof(fp), &G.enc.dirty_f_params);
         G.f_tex_ids[0] = src_tex;
         G.f_samp_keys[0] = 0;
         G.f_tex_count = 1;
@@ -1989,7 +2552,7 @@ int dopamine_metal_self_test(void) {
         /* Test 2: overwrite same dynamic buffer mid-command-buffer (orphan versioning check) with scissor */
         dmtl_set_scissor_internal(1, 0, 0, 4, 4);
         float fp2[4] = { 1.0f, 0.0f, 0.0f, 1.0f };
-        dmtl_copy_uniform(&G.f_params, &G.f_params_len, &G.f_params_cap, fp2, sizeof(fp2));
+        dmtl_copy_uniform(&G.f_params, &G.f_params_len, &G.f_params_cap, fp2, sizeof(fp2), &G.enc.dirty_f_params);
         dmtl_upload_buffer(vb, 0, verts, sizeof(verts));
         dmtl_draw_indexed_internal(ib, 0, 0, 2, 1);
 

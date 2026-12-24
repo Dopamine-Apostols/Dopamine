@@ -11,6 +11,7 @@
 
 static INIT_ONCE g_lock_once = INIT_ONCE_STATIC_INIT;
 static CRITICAL_SECTION g_discord_cs;
+static HANDLE g_discord_wake_event = NULL;
 static HANDLE g_discord_thread = NULL;
 static void (*g_discord_entry)(void) = NULL;
 
@@ -19,6 +20,7 @@ static BOOL CALLBACK init_discord_cs(PINIT_ONCE once, PVOID param, PVOID *ctx) {
     (void)param;
     (void)ctx;
     InitializeCriticalSection(&g_discord_cs);
+    g_discord_wake_event = CreateEventW(NULL, FALSE, FALSE, NULL);
     return TRUE;
 }
 
@@ -79,6 +81,20 @@ uint32_t dopamine_platform_discord_pid(void) {
 
 void dopamine_platform_discord_sleep_ms(int ms) {
     if (ms > 0) Sleep((DWORD)ms);
+}
+
+void dopamine_platform_discord_wait(int timeout_ms) {
+    InitOnceExecuteOnce(&g_lock_once, init_discord_cs, NULL, NULL);
+    if (g_discord_wake_event) {
+        WaitForSingleObject(g_discord_wake_event, timeout_ms < 0 ? INFINITE : (DWORD)timeout_ms);
+    } else if (timeout_ms > 0) {
+        Sleep((DWORD)timeout_ms);
+    }
+}
+
+void dopamine_platform_discord_wake(void) {
+    InitOnceExecuteOnce(&g_lock_once, init_discord_cs, NULL, NULL);
+    if (g_discord_wake_event) SetEvent(g_discord_wake_event);
 }
 
 void dopamine_platform_discord_lock(void) {

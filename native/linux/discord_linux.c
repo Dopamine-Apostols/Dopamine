@@ -20,8 +20,23 @@
 #include "../common/dopamine_discord.h"
 
 static pthread_mutex_t g_discord_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_discord_wait_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_discord_wait_cond;
+static int g_discord_cond_init = 0;
+static int g_discord_woken = 0;
 static pthread_t g_discord_thread;
 static void (*g_discord_entry)(void) = NULL;
+
+static void ensure_discord_cond(void) {
+    if (!g_discord_cond_init) {
+        pthread_condattr_t attr;
+        pthread_condattr_init(&attr);
+        pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+        pthread_cond_init(&g_discord_wait_cond, &attr);
+        pthread_condattr_destroy(&attr);
+        g_discord_cond_init = 1;
+    }
+}
 
 static int try_connect_unix(const char *path) {
     struct sockaddr_un addr;
@@ -135,6 +150,36 @@ void dopamine_platform_discord_sleep_ms(int ms) {
     ts.tv_sec = ms / 1000;
     ts.tv_nsec = (long)(ms % 1000) * 1000000L;
     nanosleep(&ts, NULL);
+}
+
+void dopamine_platform_discord_wait(int timeout_ms) {
+    pthread_mutex_lock(&g_discord_wait_mutex);
+    ensure_discord_cond();
+    if (!g_discord_woken) {
+        if (timeout_ms < 0) {
+            pthread_cond_wait(&g_discord_wait_cond, &g_discord_wait_mutex);
+        } else if (timeout_ms > 0) {
+            struct timespec ts;
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            ts.tv_sec += timeout_ms / 1000;
+            ts.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+            if (ts.tv_nsec >= 1000000000L) {
+                ts.tv_sec += 1;
+                ts.tv_nsec -= 1000000000L;
+            }
+            pthread_cond_timedwait(&g_discord_wait_cond, &g_discord_wait_mutex, &ts);
+        }
+    }
+    g_discord_woken = 0;
+    pthread_mutex_unlock(&g_discord_wait_mutex);
+}
+
+void dopamine_platform_discord_wake(void) {
+    pthread_mutex_lock(&g_discord_wait_mutex);
+    ensure_discord_cond();
+    g_discord_woken = 1;
+    pthread_cond_signal(&g_discord_wait_cond);
+    pthread_mutex_unlock(&g_discord_wait_mutex);
 }
 
 void dopamine_platform_discord_lock(void) {

@@ -1651,6 +1651,12 @@ int dopamine_steam_request(void) {
 int dopamine_steam_pump(void) {
 #if !defined(DOPAMINE_STEAM_HELPER_MAIN)
     if (ds_using_helper()) {
+        static uint64_t last_idle_rpc_ms = 0;
+        if (g_state != 1 && g_p2p_state != 1) {
+            uint64_t now = ds_now_ms();
+            if (now - last_idle_rpc_ms < 200u) return g_state == 2;
+            last_idle_rpc_ms = now;
+        }
         ds_ipc_rep rep;
         if (!ds_helper_rpc(DS_IPC_PUMP, 0, 0, NULL, 0, &rep, NULL)) return 0;
         g_state = rep.aux1;
@@ -1658,6 +1664,14 @@ int dopamine_steam_pump(void) {
     }
 #endif
     if (!g_inited) return 0;
+    {
+        static uint64_t last_idle_pump_ms = 0;
+        if (g_state != 1 && g_p2p_state != 1) {
+            uint64_t now = ds_now_ms();
+            if (now - last_idle_pump_ms < 200u) return g_state == 2;
+            last_idle_pump_ms = now;
+        }
+    }
     int call_ok = 0;
     ds_cb_msg cb;
     while (g_sc.get_cb(g_sc.pipe, &cb)) {
