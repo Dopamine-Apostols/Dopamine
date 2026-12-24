@@ -73,7 +73,9 @@ class MacOSPlatform(PlatformBackend):
     def hashlink_base_flags(self, staged: Path, arch: str) -> list[str]:
         brew = _brew_root()
         return [
-            "-O3", "-std=c11", "-fPIC", "-DLIBHL_EXPORTS", "-DHL_STATIC",
+            "-O3", "-DNDEBUG", "-std=c11", "-fPIC", "-fno-strict-aliasing",
+            "-fvisibility=hidden", "-ffunction-sections", "-fdata-sections",
+            "-DLIBHL_STATIC", "-DHL_STATIC",
             f"-I{staged / 'src'}", f"-I{staged / 'include'}",
             "-arch", arch, f"-I{brew}/include", "-DGL_SILENCE_DEPRECATION",
         ]
@@ -84,7 +86,9 @@ class MacOSPlatform(PlatformBackend):
     def native_compile_flags(self, hl_src_patched: Path, native_dir: Path) -> list[str]:
         return [
             "-arch", self.clang_arch,
-            "-O3", "-fPIC",
+            "-O3", "-DNDEBUG", "-fPIC", "-fno-strict-aliasing",
+            "-fvisibility=hidden", "-ffunction-sections", "-fdata-sections",
+            "-DLIBHL_STATIC",
             f"-I{hl_src_patched / 'src'}",
             f"-I{native_dir / 'common'}",
             f"-I{native_dir}",
@@ -93,14 +97,23 @@ class MacOSPlatform(PlatformBackend):
         ]
 
     def hlc_compile_flags(self, hlc_dir: Path, hl_src_patched: Path, cc: str) -> list[str]:
-        return [
+        flags = [
             "-arch", self.clang_arch,
-            "-O2",
+            "-O3",
+            "-DNDEBUG",
+            "-fno-strict-aliasing",
+            "-fvisibility=hidden",
+            "-ffunction-sections",
+            "-fdata-sections",
             "-Wno-everything",
             "-DHL_THREADS",
+            "-DLIBHL_STATIC",
             f"-I{hlc_dir}",
             f"-I{hl_src_patched / 'src'}",
         ]
+        if os.environ.get("DOPAMINE_PORTABLE_BUILD") != "1" and self.clang_arch == "arm64":
+            flags.append("-mcpu=native")
+        return flags
 
     def build_native_helpers(self, out_dir: Path, native_dir: Path, run_cmd: RunCmdFn, cwd: Path) -> dict[str, Path]:
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -152,6 +165,7 @@ class MacOSPlatform(PlatformBackend):
             if p and (p / "lib").is_dir():
                 flags += [f"-L{p / 'lib'}", f"-Wl,-rpath,{p / 'lib'}"]
         flags += [
+            "-Wl,-dead_strip",
             "-Wl,-rpath,@executable_path",
             "-lSDL2", "-lpng", "-ljpeg", "-lturbojpeg", "-luv", "-lz", "-lm", "-lpthread", "-ldl", "-lc++",
             "-framework", "OpenGL",

@@ -58,6 +58,13 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
         "#if defined(HL_WIN)",
         "hl_win_llvm_uchar",
     )
+    # 0a. Compile out HL_TRACK_ENABLE in release builds unless DOPAMINE_ENABLE_TRACK is explicitly defined
+    _replace_once(
+        hl_h,
+        "#ifndef HL_CONSOLE\n#\tdefine HL_TRACK_ENABLE\n#endif",
+        "#if !defined(HL_CONSOLE) && defined(DOPAMINE_ENABLE_TRACK)\n#\tdefine HL_TRACK_ENABLE\n#endif",
+        "hl_disable_track_release",
+    )
     _replace_once(
         hl_h,
         "#ifdef HL_64\n"
@@ -157,6 +164,17 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
         "#include <time.h>\n"
         "#include <unistd.h>\n"
         "#endif\n"
+        "static inline void dopamine_gc_cpu_relax(void) {\n"
+        "#if defined(__aarch64__) || defined(_M_ARM64)\n"
+        "    __asm__ __volatile__(\"yield\");\n"
+        "#elif defined(__x86_64__) || defined(_M_X64) || defined(__i386__)\n"
+        "#ifdef _MSC_VER\n"
+        "    _mm_pause();\n"
+        "#else\n"
+        "    __asm__ __volatile__(\"pause\");\n"
+        "#endif\n"
+        "#endif\n"
+        "}\n"
         "static double dopamine_gc_now_sec(void) {\n"
         "#if defined(HL_WIN)\n"
         "    LARGE_INTEGER q, f; QueryPerformanceCounter(&q); QueryPerformanceFrequency(&f);\n"
@@ -251,15 +269,151 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
         "gc_mark_prim",
     )
 
-    # 6. Allocator page cap (default 64 KiB) + first-open fill
+    # 5b. GC mark contention & per-allocation overhead fixes:
+    #   - Defer gc_save_context() to contended slow path + gc_stop_world(true) / hl_gc_dump_memory
+    #   - Pause/yield in gc_stop_world spinwait
+    #   - Tune REGULAR_BITS 16 -> 12 for finer parallel mark load balancing
+    #   - Test-and-test-and-set before atomic_bit_set in gc_flush_mark
+    #   - Linux MADV_DONTNEED freed-page cache to eliminate munmap/mmap VMA churn & TLB shootdowns
+    _replace_once(
+        gc_c,
+        "\tif( lock ) {\n"
+        "\t\tif( !t )\n"
+        "\t\t\thl_fatal(\"Can't lock GC in unregistered thread\");\n"
+        "\t\tif( mt ) gc_save_context(t,&lock);\n"
+        "\t\tt->gc_blocking++;\n"
+        "\t\tif( mt ) hl_mutex_acquire(gc_threads.global_lock);\n"
+        "\t} else {\n"
+        "\t\tt->gc_blocking--;\n"
+        "\t\tif( mt ) hl_mutex_release(gc_threads.global_lock);\n"
+        "\t}",
+        "\tif( lock ) {\n"
+        "\t\tif( !t )\n"
+        "\t\t\thl_fatal(\"Can't lock GC in unregistered thread\");\n"
+        "\t\tif( mt ) {\n"
+        "\t\t\tif( !hl_mutex_try_acquire(gc_threads.global_lock) ) {\n"
+        "\t\t\t\tgc_save_context(t,&lock);\n"
+        "#if !defined(HL_VCC)\n"
+        "\t\t\t\t__atomic_thread_fence(__ATOMIC_RELEASE);\n"
+        "#endif\n"
+        "\t\t\t\tt->gc_blocking++;\n"
+        "\t\t\t\thl_mutex_acquire(gc_threads.global_lock);\n"
+        "\t\t\t\treturn;\n"
+        "\t\t\t}\n"
+        "\t\t}\n"
+        "\t\tt->gc_blocking++;\n"
+        "\t} else {\n"
+        "\t\tt->gc_blocking--;\n"
+        "\t\tif( mt ) hl_mutex_release(gc_threads.global_lock);\n"
+        "\t}",
+        "gc_trylock_defer_setjmp",
+    )
+    _replace_once(
+        gc_c,
+        "\t\tgc_threads.stopping_world = true;\n"
+        "\t\tfor(i=0;i<gc_threads.count;i++) {\n"
+        "\t\t\thl_thread_info *t = gc_threads.threads[i];\n"
+        "\t\t\twhile( t->gc_blocking == 0 ) {}; // spinwait\n"
+        "\t\t}",
+        "\t\tgc_save_context(current_thread,&b);\n"
+        "\t\tgc_threads.stopping_world = true;\n"
+        "\t\tfor(i=0;i<gc_threads.count;i++) {\n"
+        "\t\t\thl_thread_info *t = gc_threads.threads[i];\n"
+        "\t\t\twhile( t->gc_blocking == 0 ) { dopamine_gc_cpu_relax(); }; // spinwait\n"
+        "\t\t}\n"
+        "#if !defined(HL_VCC)\n"
+        "\t\t__atomic_thread_fence(__ATOMIC_ACQUIRE);\n"
+        "#endif",
+        "gc_stop_world_save_and_pause",
+    )
+    _replace_once(gc_c, "#define REGULAR_BITS 16", "#define REGULAR_BITS 12", "gc_regular_bits")
+    _replace_once(
+        gc_c,
+        "\t\t\tif( bid >= 0 && atomic_bit_set(&page->bmp[bid>>3],1<<(bid&7)) ) {",
+        "\t\t\tif( bid >= 0 &&\n"
+        "#if defined(HL_VCC)\n"
+        "\t\t\t\t((*(volatile unsigned char*)&page->bmp[bid>>3]) & (1<<(bid&7))) == 0 &&\n"
+        "#else\n"
+        "\t\t\t\t(__atomic_load_n(&page->bmp[bid>>3], __ATOMIC_RELAXED) & (1<<(bid&7))) == 0 &&\n"
+        "#endif\n"
+        "\t\t\t\tatomic_bit_set(&page->bmp[bid>>3],1<<(bid&7)) ) {",
+        "gc_mark_ttas",
+    )
+    _replace_once(
+        gc_c,
+        "static pextra *extra_pages = NULL;\n#define EXTRA_SIZE (GC_PAGE_SIZE + (4<<10))\n#endif",
+        "static pextra *extra_pages = NULL;\n"
+        "#define EXTRA_SIZE (GC_PAGE_SIZE + (4<<10))\n"
+        "#if defined(__linux__) && defined(MADV_DONTNEED)\n"
+        "#define DOPAMINE_PAGE_CACHE_MAX 64\n"
+        "typedef struct { void *ptr; int size; } dopamine_cached_page;\n"
+        "static dopamine_cached_page g_page_cache[DOPAMINE_PAGE_CACHE_MAX];\n"
+        "static int g_page_cache_count = 0;\n"
+        "#endif\n"
+        "#endif",
+        "gc_page_cache_decl",
+    )
+    _replace_once(
+        gc_c,
+        "\tstatic int recursions = 0;\n"
+        "\tint i = 0;\n"
+        "\twhile( gc_will_collide(base_addr,size) ) {",
+        "#if defined(__linux__) && defined(MADV_DONTNEED)\n"
+        "\tfor( int ci = g_page_cache_count - 1; ci >= 0; ci-- ) {\n"
+        "\t\tif( g_page_cache[ci].size == size && !gc_will_collide(g_page_cache[ci].ptr, size) ) {\n"
+        "\t\t\tvoid *cptr = g_page_cache[ci].ptr;\n"
+        "\t\t\tg_page_cache[ci] = g_page_cache[--g_page_cache_count];\n"
+        "\t\t\treturn cptr;\n"
+        "\t\t}\n"
+        "\t}\n"
+        "#endif\n"
+        "\tstatic int recursions = 0;\n"
+        "\tint i = 0;\n"
+        "\twhile( gc_will_collide(base_addr,size) ) {",
+        "gc_page_cache_alloc",
+    )
+    _replace_once(
+        gc_c,
+        "\tmunmap(ptr,size);\n#endif\n}",
+        "#if defined(__linux__) && defined(MADV_DONTNEED)\n"
+        "\tif( size <= 262144 && g_page_cache_count < DOPAMINE_PAGE_CACHE_MAX ) {\n"
+        "\t\tmadvise(ptr, (size_t)size, MADV_DONTNEED);\n"
+        "\t\tg_page_cache[g_page_cache_count].ptr = ptr;\n"
+        "\t\tg_page_cache[g_page_cache_count].size = size;\n"
+        "\t\tg_page_cache_count++;\n"
+        "\t\treturn;\n"
+        "\t}\n"
+        "#endif\n"
+        "\tmunmap(ptr,size);\n#endif\n}",
+        "gc_page_cache_free",
+    )
+
+    # 6. Allocator page cap (default 256 KiB), skip O(N) walk when capped, default HL_GC_FILL=1,
+    #    and fix upstream freelist leak when k > fl->current empties in gc_alloc_var
     _replace_once(
         alloc_c,
+        "\tif( block < 256 ) {\n"
+        "\t\tint num_pages = 0;\n"
+        "\t\tint count = 1;\n"
+        "\t\tgc_pheader *ph = gc_pages[pid];\n"
+        "\t\twhile( ph ) {\n"
+        "\t\t\tnum_pages++;\n"
+        "\t\t\tph = ph->next_page;\n"
+        "\t\t}\n"
         "\t\twhile( num_pages > 8 && (size<<1) / block <= GC_PAGE_SIZE ) {",
-        "\t\tstatic int page_cap = -1;\n"
-        "\t\tif( page_cap < 0 ) {\n"
-        "\t\t\tchar *cap = getenv(\"HL_GC_PAGE_CAP\");\n"
-        "\t\t\tpage_cap = cap ? atoi(cap) : 65536;\n"
-        "\t\t\tif( page_cap < 0 ) page_cap = 0;\n"
+        "\tstatic int page_cap = -1;\n"
+        "\tif( page_cap < 0 ) {\n"
+        "\t\tchar *cap = getenv(\"HL_GC_PAGE_CAP\");\n"
+        "\t\tpage_cap = cap ? atoi(cap) : 262144;\n"
+        "\t\tif( page_cap < 0 ) page_cap = 0;\n"
+        "\t}\n"
+        "\tif( block < 256 && (page_cap == 0 || (size<<1) <= page_cap) ) {\n"
+        "\t\tint num_pages = 0;\n"
+        "\t\tint count = 1;\n"
+        "\t\tgc_pheader *ph = gc_pages[pid];\n"
+        "\t\twhile( ph ) {\n"
+        "\t\t\tnum_pages++;\n"
+        "\t\t\tph = ph->next_page;\n"
         "\t\t}\n"
         "\t\twhile( num_pages > 8 && (size<<1) / block <= GC_PAGE_SIZE && (page_cap == 0 || (size<<1) <= page_cap) ) {",
         "alloc_page_cap",
@@ -277,7 +431,7 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
         "\tfl_cursor nblocks = (fl_cursor)(size >> GC_SBITS[part]);\n"
         "\tint bid = -1;\n"
         "\tstatic int fill = -1;\n"
-        "\tif( fill < 0 ) { char *f = getenv(\"HL_GC_FILL\"); fill = f && atoi(f) > 0 ? 1 : 0; }\n"
+        "\tif( fill < 0 ) { char *f = getenv(\"HL_GC_FILL\"); fill = (!f || atoi(f) != 0) ? 1 : 0; }\n"
         "\tgc_pheader *first_open = NULL;\n"
         "\twhile( ph ) {\n"
         "\t\tp = &ph->alloc;\n"
@@ -287,6 +441,15 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
         "\t\tif( fill && !first_open && fl->current < fl->count ) first_open = ph;\n"
         "\t\tint k;",
         "alloc_fill_decl",
+    )
+    _replace_once(
+        alloc_c,
+        "\t\t\t\tif( c->count == 0 ) fl->current++;",
+        "\t\t\t\tif( c->count == 0 ) {\n"
+        "\t\t\t\t\tif( k != fl->current ) *c = *GET_FL(fl, fl->current);\n"
+        "\t\t\t\t\tfl->current++;\n"
+        "\t\t\t\t}",
+        "alloc_var_freelist_leak",
     )
     _replace_once(
         alloc_c,
@@ -359,12 +522,180 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
 
     # 9. HashLink's Linux libs/sdl/gl.c includes <GL/glu.h> solely for <GL/gl.h> (zero glu* calls).
     # Switching to <GL/gl.h> avoids requiring mesa-libGLU-devel on Fedora/Ubuntu/immutable Linux.
+    # Also expose optional GL_ARB_get_program_binary primitives for Linux/OpenGL shader disk caching.
     if sdl_gl_c.exists():
         _replace_once(
             sdl_gl_c,
             "#\tinclude <GL/glu.h>",
             "#\tinclude <GL/gl.h>",
             "sdl_gl_no_glu",
+        )
+        _replace_once(
+            sdl_gl_c,
+            "DEFINE_PRIM(_BOOL, gl_has_extension, _STRING);",
+            "DEFINE_PRIM(_BOOL, gl_has_extension, _STRING);\n"
+            "\n"
+            "#if !defined(HL_IOS) && !defined(HL_TVOS) && !defined(HL_ANDROID) && !defined(HL_CONSOLE) && !defined(HL_MESA) && !defined(HL_MAC)\n"
+            "typedef void (APIENTRYP DOP_PFNGLPROGRAMPARAMETERIPROC)(GLuint program, GLenum pname, GLint value);\n"
+            "typedef void (APIENTRYP DOP_PFNGLGETPROGRAMBINARYPROC)(GLuint program, GLsizei bufSize, GLsizei *length, GLenum *binaryFormat, void *binary);\n"
+            "typedef void (APIENTRYP DOP_PFNGLPROGRAMBINARYPROC)(GLuint program, GLenum binaryFormat, const void *binary, GLsizei length);\n"
+            "static int g_dop_prog_bin_init = 0;\n"
+            "static DOP_PFNGLPROGRAMPARAMETERIPROC g_dop_glProgramParameteri = NULL;\n"
+            "static DOP_PFNGLGETPROGRAMBINARYPROC g_dop_glGetProgramBinary = NULL;\n"
+            "static DOP_PFNGLPROGRAMBINARYPROC g_dop_glProgramBinary = NULL;\n"
+            "static void dop_init_prog_bin(void) {\n"
+            "\tif( g_dop_prog_bin_init ) return;\n"
+            "\tg_dop_prog_bin_init = 1;\n"
+            "\tGLint num_fmts = 0;\n"
+            "\tglGetIntegerv(0x87FE /* GL_NUM_PROGRAM_BINARY_FORMATS */, &num_fmts);\n"
+            "\tif( glGetError() != GL_NO_ERROR || num_fmts <= 0 ) return;\n"
+            "\tg_dop_glProgramParameteri = (DOP_PFNGLPROGRAMPARAMETERIPROC)SDL_GL_GetProcAddress(\"glProgramParameteri\");\n"
+            "\tg_dop_glGetProgramBinary = (DOP_PFNGLGETPROGRAMBINARYPROC)SDL_GL_GetProcAddress(\"glGetProgramBinary\");\n"
+            "\tg_dop_glProgramBinary = (DOP_PFNGLPROGRAMBINARYPROC)SDL_GL_GetProcAddress(\"glProgramBinary\");\n"
+            "}\n"
+            "#endif\n"
+            "\n"
+            "HL_PRIM void HL_NAME(gl_program_binary_retrievable)( vdynamic *p ) {\n"
+            "#if !defined(HL_IOS) && !defined(HL_TVOS) && !defined(HL_ANDROID) && !defined(HL_CONSOLE) && !defined(HL_MESA) && !defined(HL_MAC)\n"
+            "\tdop_init_prog_bin();\n"
+            "\tif( g_dop_glProgramParameteri && p )\n"
+            "\t\tg_dop_glProgramParameteri((GLuint)ZIDX(p), 0x8257 /* GL_PROGRAM_BINARY_RETRIEVABLE_HINT */, GL_TRUE);\n"
+            "#else\n"
+            "\t(void)p;\n"
+            "#endif\n"
+            "}\n"
+            "\n"
+            "HL_PRIM vbyte *HL_NAME(gl_get_program_binary)( vdynamic *p, int *out_len ) {\n"
+            "\t*out_len = 0;\n"
+            "#if !defined(HL_IOS) && !defined(HL_TVOS) && !defined(HL_ANDROID) && !defined(HL_CONSOLE) && !defined(HL_MESA) && !defined(HL_MAC)\n"
+            "\tdop_init_prog_bin();\n"
+            "\tif( !g_dop_glGetProgramBinary || !p ) return NULL;\n"
+            "\tGLint bin_len = 0;\n"
+            "\tglGetProgramiv((GLuint)ZIDX(p), 0x8741 /* GL_PROGRAM_BINARY_LENGTH */, &bin_len);\n"
+            "\tif( bin_len <= 0 || bin_len > (16 << 20) ) return NULL;\n"
+            "\tvbyte *buf = hl_alloc_bytes(bin_len + 4);\n"
+            "\tGLenum fmt = 0;\n"
+            "\tGLsizei actual = 0;\n"
+            "\tg_dop_glGetProgramBinary((GLuint)ZIDX(p), bin_len, &actual, &fmt, buf + 4);\n"
+            "\tif( actual <= 0 || actual > bin_len ) return NULL;\n"
+            "\tmemcpy(buf, &fmt, 4);\n"
+            "\t*out_len = (int)actual + 4;\n"
+            "\treturn buf;\n"
+            "#else\n"
+            "\t(void)p;\n"
+            "\treturn NULL;\n"
+            "#endif\n"
+            "}\n"
+            "\n"
+            "HL_PRIM bool HL_NAME(gl_load_program_binary)( vdynamic *p, vbyte *data, int len ) {\n"
+            "#if !defined(HL_IOS) && !defined(HL_TVOS) && !defined(HL_ANDROID) && !defined(HL_CONSOLE) && !defined(HL_MESA) && !defined(HL_MAC)\n"
+            "\tdop_init_prog_bin();\n"
+            "\tif( !g_dop_glProgramBinary || !p || !data || len <= 4 ) return false;\n"
+            "\tGLenum fmt = 0;\n"
+            "\tmemcpy(&fmt, data, 4);\n"
+            "\tg_dop_glProgramBinary((GLuint)ZIDX(p), fmt, data + 4, (GLsizei)(len - 4));\n"
+            "\tGLint ok = 0;\n"
+            "\tglGetProgramiv((GLuint)ZIDX(p), GL_LINK_STATUS, &ok);\n"
+            "\treturn ok == GL_TRUE;\n"
+            "#else\n"
+            "\t(void)p; (void)data; (void)len;\n"
+            "\treturn false;\n"
+            "#endif\n"
+            "}\n"
+            "\n"
+            "DEFINE_PRIM(_VOID, gl_program_binary_retrievable, _NULL(_I32));\n"
+            "DEFINE_PRIM(_BYTES, gl_get_program_binary, _NULL(_I32) _REF(_I32));\n"
+            "DEFINE_PRIM(_BOOL, gl_load_program_binary, _NULL(_I32) _BYTES _I32);",
+            "sdl_gl_program_binary",
+        )
+
+    # 10. Windows DX11 swapchain: use DXGI_SWAP_EFFECT_FLIP_DISCARD (BufferCount=2) +
+    #     DXGI_PRESENT_ALLOW_TEARING when vsync is off, falling back to legacy DISCARD on old OS/drivers.
+    dx_cpp = staged / "libs" / "directx" / "directx.cpp"
+    if dx_cpp.exists():
+        _replace_once(
+            dx_cpp,
+            "#ifdef HL_WIN_DESKTOP\n#include <dxgi.h>\n#include <d3dcommon.h>",
+            "#ifdef HL_WIN_DESKTOP\n#include <dxgi.h>\n#include <dxgi1_5.h>\n#include <d3dcommon.h>",
+            "dx_inc_dxgi15",
+        )
+        _replace_once(
+            dx_cpp,
+            "static dx_driver *driver = NULL;\nstatic IDXGIFactory *factory = NULL;",
+            "static dx_driver *driver = NULL;\n"
+            "static IDXGIFactory *factory = NULL;\n"
+            "static bool g_dx_flip_model = false;\n"
+            "static bool g_dx_allow_tearing = false;",
+            "dx_flip_globals",
+        )
+        _replace_once(
+            dx_cpp,
+            "#ifdef HL_WIN_DESKTOP\n"
+            "\tdesc.BufferCount = 1;\n"
+            "\tdesc.Windowed = true;\n"
+            "#else\n"
+            "\tdesc.BufferCount = 2;\n"
+            "\tdesc.Windowed = false;\n"
+            "#endif\n"
+            "\tdesc.OutputWindow = window;\n"
+            "\tif( restrictLevel >= maxLevels ) restrictLevel = maxLevels - 1;\n"
+            "\td->init_flags = flags;\n"
+            "\tresult = D3D11CreateDeviceAndSwapChain(NULL,D3D_DRIVER_TYPE_HARDWARE,NULL,flags,levels + restrictLevel,maxLevels - restrictLevel,D3D11_SDK_VERSION,&desc,&d->swapchain,&d->device,&d->feature,&d->context);",
+            "#ifdef HL_WIN_DESKTOP\n"
+            "\tg_dx_flip_model = false;\n"
+            "\tg_dx_allow_tearing = false;\n"
+            "\t{\n"
+            "\t\tIDXGIFactory5 *f5 = NULL;\n"
+            "\t\tif( GetDXGI()->QueryInterface(__uuidof(IDXGIFactory5), (void**)&f5) == S_OK && f5 ) {\n"
+            "\t\t\tBOOL tearing = FALSE;\n"
+            "\t\t\tif( SUCCEEDED(f5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing, sizeof(tearing))) && tearing )\n"
+            "\t\t\t\tg_dx_allow_tearing = true;\n"
+            "\t\t\tf5->Release();\n"
+            "\t\t}\n"
+            "\t}\n"
+            "\tdesc.BufferCount = 2;\n"
+            "\tdesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;\n"
+            "\tdesc.Flags = g_dx_allow_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;\n"
+            "\tdesc.Windowed = true;\n"
+            "#else\n"
+            "\tdesc.BufferCount = 2;\n"
+            "\tdesc.Windowed = false;\n"
+            "#endif\n"
+            "\tdesc.OutputWindow = window;\n"
+            "\tif( restrictLevel >= maxLevels ) restrictLevel = maxLevels - 1;\n"
+            "\td->init_flags = flags;\n"
+            "\tresult = D3D11CreateDeviceAndSwapChain(NULL,D3D_DRIVER_TYPE_HARDWARE,NULL,flags,levels + restrictLevel,maxLevels - restrictLevel,D3D11_SDK_VERSION,&desc,&d->swapchain,&d->device,&d->feature,&d->context);\n"
+            "#ifdef HL_WIN_DESKTOP\n"
+            "\tif( result == S_OK ) {\n"
+            "\t\tg_dx_flip_model = true;\n"
+            "\t} else if( result != DXGI_ERROR_SDK_COMPONENT_MISSING ) {\n"
+            "\t\t// Fallback to legacy BitBlt DISCARD swapchain if FLIP_DISCARD is unsupported\n"
+            "\t\tdesc.BufferCount = 1;\n"
+            "\t\tdesc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;\n"
+            "\t\tdesc.Flags = 0;\n"
+            "\t\tg_dx_allow_tearing = false;\n"
+            "\t\tresult = D3D11CreateDeviceAndSwapChain(NULL,D3D_DRIVER_TYPE_HARDWARE,NULL,flags,levels + restrictLevel,maxLevels - restrictLevel,D3D11_SDK_VERSION,&desc,&d->swapchain,&d->device,&d->feature,&d->context);\n"
+            "\t}\n"
+            "#endif",
+            "dx_flip_create",
+        )
+        _replace_once(
+            dx_cpp,
+            "\tHRESULT res = driver->swapchain->ResizeBuffers(1, width, height, (DXGI_FORMAT)format, 0); assert(res == S_OK);",
+            "\tHRESULT res = driver->swapchain->ResizeBuffers(g_dx_flip_model ? 2 : 1, width, height, (DXGI_FORMAT)format, (g_dx_flip_model && g_dx_allow_tearing) ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0); assert(res == S_OK);",
+            "dx_flip_resize",
+        )
+        _replace_once(
+            dx_cpp,
+            "HL_PRIM void HL_NAME(present)( int interval, int flags ) {\n"
+            "\tHRESULT ret = driver->swapchain->Present(interval, flags);",
+            "HL_PRIM void HL_NAME(present)( int interval, int flags ) {\n"
+            "#ifdef HL_WIN_DESKTOP\n"
+            "\tif( interval == 0 && g_dx_flip_model && g_dx_allow_tearing && (flags & DXGI_PRESENT_TEST) == 0 )\n"
+            "\t\tflags |= DXGI_PRESENT_ALLOW_TEARING;\n"
+            "#endif\n"
+            "\tHRESULT ret = driver->swapchain->Present(interval, flags);",
+            "dx_flip_present",
         )
 
     return staged
@@ -403,7 +734,15 @@ def build_native_hl_static(src_orig: Path, out_dir: Path, arch: str | None = Non
     obj_dir = out_dir / "obj"
     libhl_a = out_dir / "libhl.a"
     libs_a = out_dir / "libhl_libs.a"
-    patch_stamp = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    plat = platforms.current()
+    arch = arch or platform.machine()
+    cc = plat.c_compiler()
+    cxx = plat.cxx_compiler()
+    base_flags = plat.hashlink_base_flags(staged, arch)
+
+    stamp_hasher = hashlib.sha256(Path(__file__).read_bytes())
+    stamp_hasher.update("\0".join([arch, cc, cxx] + base_flags).encode("utf-8"))
+    patch_stamp = stamp_hasher.hexdigest()
     stamp_file = out_dir / ".patch-stamp"
 
     if (
@@ -417,12 +756,6 @@ def build_native_hl_static(src_orig: Path, out_dir: Path, arch: str | None = Non
 
     patch_hashlink_tree(src_orig, staged)
     obj_dir.mkdir(parents=True, exist_ok=True)
-
-    plat = platforms.current()
-    arch = arch or platform.machine()
-    cc = plat.c_compiler()
-    cxx = plat.cxx_compiler()
-    base_flags = plat.hashlink_base_flags(staged, arch)
 
     # 1. Core libhl sources (exact PCRE2 list from HashLink Makefile + GC + std)
     pcre_names = [

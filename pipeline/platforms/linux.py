@@ -77,14 +77,58 @@ fi
 WINEPREFIX="${DOPAMINE_WINEPREFIX:-${XDG_CACHE_HOME:-$HOME/.cache}/dopaminebh/wineprefix}"
 mkdir -p "$(dirname "$WINEPREFIX")"
 
+# Trim non-audio Windows services in DopamineBH's private prefix so Wine does not spawn
+# PlugPlay/Eventlog/HID/USB/Bluetooth/Spooler daemons (keeping RpcSs, audio & nsiproxy intact).
+trim_private_prefix_services() {
+    if [ -n "${DOPAMINE_WINEPREFIX:-}" ]; then return 0; fi
+    REG="$WINEPREFIX/system.reg"
+    STAMP="$WINEPREFIX/.dopamine-services-trimmed-v1"
+    if [ ! -f "$REG" ] || [ -f "$STAMP" ]; then return 0; fi
+    if command -v awk >/dev/null 2>&1; then
+        TMP="$REG.dopamine.tmp.$$"
+        if awk '
+            BEGIN { disable = 0 }
+            /^\\[/ {
+                low = tolower($0)
+                disable = (low ~ /^\\[system\\\\\\\\currentcontrolset\\\\\\\\services\\\\\\\\(eventlog|plugplay|lanmanserver|lanmanworkstation|spooler|winebus|winehid|winebth|wineusb|mountmgr|ndis|termservice|fontcache|w32time|themes)\\]/)
+            }
+            disable && /^"Start"=dword:[0-9a-fA-F]+/ {
+                print "\\"Start\\"=dword:00000004"
+                next
+            }
+            { print }
+        ' "$REG" > "$TMP" 2>/dev/null && [ -s "$TMP" ]; then
+            mv -f "$TMP" "$REG" && : > "$STAMP"
+        else
+            rm -f "$TMP"
+        fi
+    fi
+}
+
 export WINEPREFIX
 export WINEARCH="${WINEARCH:-win64}"
 export WINEDLLPATH="$WINE_DIR${WINEDLLPATH:+:$WINEDLLPATH}"
 export WINEDEBUG="${WINEDEBUG:--all}"
-export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-mscoree,mshtml=}"
+export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-mscoree,mshtml,winemenubuilder.exe,winebrowser.exe,winebus.sys,winehid.sys,winebth.sys,wineusb.sys,ndis.sys,spoolsv.exe,wined3d,d3d9,d3d11,dxgi=}"
 # Keep Wine 100% headless so no X11/Wayland dialogs or focus steals ever occur; PipeWire/PulseAudio uses XDG_RUNTIME_DIR.
 unset DISPLAY
 unset WAYLAND_DISPLAY
+
+if [ "${1:-}" = "--shutdown-server" ]; then
+    trim_private_prefix_services || true
+    if [ -z "${DOPAMINE_WINEPREFIX:-}" ]; then
+        WS="$WINE_BIN_DIR/wineserver"
+        if [ ! -x "$WS" ] && command -v wineserver >/dev/null 2>&1; then
+            WS="$(command -v wineserver)"
+        fi
+        if [ -x "${WS:-}" ]; then
+            "$WS" -k >/dev/null 2>&1 || true
+        fi
+    fi
+    exit 0
+fi
+
+trim_private_prefix_services || true
 
 if [ -f "$WINE_DIR/DopamineBH-Audio.exe.so" ]; then
     exec "$WINE_BIN" "$WINE_DIR/DopamineBH-Audio.exe.so" "$@"
@@ -652,7 +696,9 @@ class LinuxPlatform(PlatformBackend):
     def hashlink_base_flags(self, staged: Path, arch: str) -> list[str]:
         del arch
         flags = [
-            "-O3", "-std=c11", "-fPIC", "-fno-strict-aliasing", "-DLIBHL_EXPORTS", "-DHL_STATIC",
+            "-O3", "-DNDEBUG", "-std=c11", "-fPIC", "-fno-strict-aliasing",
+            "-fvisibility=hidden", "-ffunction-sections", "-fdata-sections",
+            "-DLIBHL_STATIC", "-DHL_STATIC",
             "-D_GNU_SOURCE",
             f"-I{staged / 'src'}", f"-I{staged / 'include'}",
         ]
@@ -719,7 +765,9 @@ class LinuxPlatform(PlatformBackend):
 
     def native_compile_flags(self, hl_src_patched: Path, native_dir: Path) -> list[str]:
         flags = [
-            "-O3", "-fPIC", "-D_GNU_SOURCE",
+            "-O3", "-DNDEBUG", "-fPIC", "-fno-strict-aliasing",
+            "-fvisibility=hidden", "-ffunction-sections", "-fdata-sections",
+            "-DLIBHL_STATIC", "-D_GNU_SOURCE",
             f"-I{hl_src_patched / 'src'}",
             f"-I{native_dir / 'common'}",
             f"-I{native_dir}",
@@ -735,14 +783,22 @@ class LinuxPlatform(PlatformBackend):
     def hlc_compile_flags(self, hlc_dir: Path, hl_src_patched: Path, cc: str) -> list[str]:
         is_clang = "clang" in Path(cc).name.lower()
         warn_flags = ["-Wno-everything"] if is_clang else ["-w", "-Wno-int-conversion", "-Wno-incompatible-pointer-types"]
-        return [
-            "-O2",
+        flags = [
+            "-O3",
+            "-DNDEBUG",
             "-fno-strict-aliasing",
+            "-fvisibility=hidden",
+            "-ffunction-sections",
+            "-fdata-sections",
             *warn_flags,
             "-DHL_THREADS",
+            "-DLIBHL_STATIC",
             f"-I{hlc_dir}",
             f"-I{hl_src_patched / 'src'}",
         ]
+        if os.environ.get("DOPAMINE_PORTABLE_BUILD") != "1" and not paths.is_flatpak():
+            flags.append("-march=native")
+        return flags
 
     def _build_wine_audio_helper(self, out_dir: Path, native_dir: Path, run_cmd: RunCmdFn, cwd: Path) -> Path | None:
         winegcc = _find_tool("winegcc")
@@ -829,10 +885,11 @@ class LinuxPlatform(PlatformBackend):
                 )
 
                 # 3. Winelib audio helper (loopback TCP IPC + COM/WASAPI + POSIX->Wine path translation)
+                # -mwindows selects the GUI subsystem so Wine does not spawn a headless conhost.exe.
                 run_cmd(
                     [
                         *cmd_prefix,
-                        winegcc, "-m64", "-O2",
+                        winegcc, "-m64", "-mwindows", "-O2",
                         f"-I{common_dir}",
                         str(linux_dir / "audio_helper_linux_wine.c"),
                         "-lole32", "-lws2_32",
@@ -861,7 +918,7 @@ class LinuxPlatform(PlatformBackend):
                 run_cmd(
                     [
                         *cmd_prefix,
-                        mingw_gcc, "-O2", "-static-libgcc",
+                        mingw_gcc, "-O2", "-mwindows", "-static-libgcc",
                         f"-I{common_dir}",
                         str(linux_dir / "audio_helper_linux_wine.c"),
                         "-lole32", "-lws2_32",
@@ -995,7 +1052,8 @@ class LinuxPlatform(PlatformBackend):
             flags += [f"-L{lib_dir}", f"-Wl,-rpath,{lib_dir}"]
 
         flags += [
-            "-Wl,--export-dynamic",
+            "-Wl,--gc-sections",
+            *([] if os.environ.get("DOPAMINE_KEEP_SYMBOLS") == "1" else ["-Wl,--strip-all"]),
             "-lSDL2", "-lGL", "-lpng", "-ljpeg", "-lturbojpeg", "-luv", "-lz", "-lm", "-lpthread", "-ldl", "-lstdc++",
         ]
         return flags

@@ -100,7 +100,8 @@ class WindowsPlatform(PlatformBackend):
     def hashlink_base_flags(self, staged: Path, arch: str) -> list[str]:
         del arch
         flags = [
-            "-O3", "-std=c11",
+            "-O3", "-DNDEBUG", "-std=c11", "-fno-strict-aliasing",
+            "-ffunction-sections", "-fdata-sections",
             "-DLIBHL_STATIC", "-DHL_STATIC",
             "-DUNICODE", "-D_UNICODE", "-D_WIN32_WINNT=0x0A00",
             f"-I{staged / 'src'}", f"-I{staged / 'include'}",
@@ -125,7 +126,8 @@ class WindowsPlatform(PlatformBackend):
 
     def native_compile_flags(self, hl_src_patched: Path, native_dir: Path) -> list[str]:
         return [
-            "-O3",
+            "-O3", "-DNDEBUG", "-fno-strict-aliasing",
+            "-ffunction-sections", "-fdata-sections",
             "-DLIBHL_STATIC",
             "-D_WIN32_WINNT=0x0A00",
             f"-I{hl_src_patched / 'src'}",
@@ -136,8 +138,12 @@ class WindowsPlatform(PlatformBackend):
 
     def hlc_compile_flags(self, hlc_dir: Path, hl_src_patched: Path, cc: str) -> list[str]:
         warn_suppress = "-Wno-everything" if "clang" in Path(cc).name.lower() else "-w"
-        return [
-            "-O2",
+        flags = [
+            "-O3",
+            "-DNDEBUG",
+            "-fno-strict-aliasing",
+            "-ffunction-sections",
+            "-fdata-sections",
             warn_suppress,
             "-DHL_THREADS",
             "-DLIBHL_STATIC",
@@ -149,6 +155,9 @@ class WindowsPlatform(PlatformBackend):
             f"-I{hlc_dir}",
             f"-I{hl_src_patched / 'src'}",
         ]
+        if os.environ.get("DOPAMINE_PORTABLE_BUILD") != "1":
+            flags.append("-march=native")
+        return flags
 
     def build_native_helpers(self, out_dir: Path, native_dir: Path, run_cmd: RunCmdFn, cwd: Path) -> dict[str, Path]:
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -169,7 +178,10 @@ class WindowsPlatform(PlatformBackend):
         return {"fre_shim": fre_dll, "fre_implib": fre_implib}
 
     def link_prefix_flags(self) -> list[str]:
-        return ["-municode"]
+        flags = ["-municode", "-Wl,--gc-sections"]
+        if os.environ.get("DOPAMINE_KEEP_SYMBOLS") != "1":
+            flags.append("-Wl,--strip-all")
+        return flags
 
     def link_flags(self, out_dir: Path) -> list[str]:
         flags: list[str] = []

@@ -666,6 +666,8 @@ def compile_hlc_and_link(
         "-D bh_port_gc_marks",
         "-D openfl_big_endian",
         "-D dopamine_official",
+        "-D analyzer-optimize",
+        "-D no-traces",
         *[f"-D {d}" for d in plat.hxml_extra_defines()],
         f"--class-path {heaps_clean.as_posix()}",
         f"--class-path {format_dir.as_posix()}",
@@ -721,6 +723,10 @@ def compile_hlc_and_link(
     ]
 
     run_cmd(link_cmd, cwd=work, log=log)
+    if plat.name == "macos" and os.environ.get("DOPAMINE_KEEP_SYMBOLS") != "1":
+        strip_bin = shutil.which("strip")
+        if strip_bin:
+            run_cmd([strip_bin, "-x", str(bin_path)], cwd=work, log=log)
     print(f"  | Native binary built in {time.monotonic() - t1:.1f}s -> {bin_path} ({bin_path.stat().st_size / (1024*1024):.1f} MB)", flush=True)
     return bin_path
 
