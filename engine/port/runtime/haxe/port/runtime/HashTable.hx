@@ -81,12 +81,15 @@ class IntTable extends KeyTable {
       super();
    }
 
+   static final EMPTY_VALUES:hl.NativeArray<Dynamic> = new hl.NativeArray<Dynamic>(0);
+
    static function intKey(key:Dynamic):Null<Int> {
       if (Std.isOfType(key, Int)) return (cast key : Int);
       if (Std.isOfType(key, Float)) {
          var f:Float = key;
+         if (Math.isNaN(f) || f < -2147483648.0 || f > 2147483647.0) return null;
          var i = Std.int(f);
-         return i == f && Std.string(i) == Std.string(f) ? i : null;
+         return i == f ? i : null;
       }
       if (Std.isOfType(key, String)) {
          var s:String = key;
@@ -164,6 +167,17 @@ class IntTable extends KeyTable {
    override public function keys():Array<String> {
       var out = [for (k in intKeys()) Std.string(k)];
       if (other != null) for (k in other.keys()) out.push(k);
+      return out;
+   }
+
+   override public function valuesNative():hl.NativeArray<Dynamic> {
+      if (other == null) return m == null ? EMPTY_VALUES : m.valuesArray();
+      if (m == null) return other.valuesNative();
+      var a = m.valuesArray();
+      var b = other.valuesNative();
+      var out = new hl.NativeArray<Dynamic>(a.length + b.length);
+      for (i in 0...a.length) out[i] = a[i];
+      for (i in 0...b.length) out[a.length + i] = b[i];
       return out;
    }
 

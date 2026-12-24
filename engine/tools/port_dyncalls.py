@@ -141,6 +141,7 @@ class Arity(dict):
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.owners: dict[str, str] = {}
+        self.typed_owners: dict[str, tuple[str, int]] = {}
 
 
 def method_owners(texts: dict[Path, str], target: Path) -> dict[str, str]:
@@ -150,6 +151,78 @@ def method_owners(texts: dict[Path, str], target: Path) -> dict[str, str]:
         for match in FUNCTION_RE.finditer(text):
             found.setdefault(match.group(1), set()).add(module)
     return {name: next(iter(mods)) for name, mods in found.items() if len(mods) == 1}
+
+
+def safe_typed_owners(
+    texts: dict[Path, str],
+    target: Path,
+    library_sources: list[str] | None = None,
+    props: set[str] | None = None,
+    expandos: frozenset[str] = frozenset(),
+) -> dict[str, tuple[str, int]]:
+    """Return uniquely-owned public non-static non-override instance methods with their min required arg count."""
+    lib_methods = set(BUILTIN_ARITY.keys())
+    for src in library_sources or ():
+        for m in FUNCTION_RE.finditer(src):
+            lib_methods.add(m.group(1))
+    forbidden = lib_methods | (props or set()) | set(expandos) | {
+        "new", "toString", "valueOf", "hasOwnProperty", "clone", "dispose",
+        "iterator", "keyValueIterator", "keys", "copy", "get", "set", "exists", "remove",
+        "push", "pop", "shift", "unshift", "splice", "slice", "concat", "reverse", "sort",
+        "charAt", "charCodeAt", "split", "replace", "match", "search", "toLowerCase", "toUpperCase",
+        "addChild", "removeChild", "getChildAt", "getChildByName", "dispatchEvent", "hasEventListener",
+        "stop", "play", "nextFrame", "prevFrame", "clear", "close", "load", "unload",
+    }
+    owners: dict[str, set[str]] = {}
+    candidates: dict[str, tuple[str, int] | None] = {}
+    for path, text in texts.items():
+        stem = path.stem
+        module = ".".join(path.relative_to(target).with_suffix("").parts)
+        # Skip interfaces, enums, abstracts, and generic classes (<T>)
+        cls_m = re.search(rf"\bclass\s+{re.escape(stem)}\b(\s*<)?", text)
+        is_plain_class = cls_m is not None and cls_m.group(1) is None
+        for match in FUNCTION_RE.finditer(text):
+            name = match.group(1)
+            owners.setdefault(name, set()).add(module)
+            if name in forbidden or not is_plain_class:
+                candidates[name] = None
+                continue
+            line_start = text.rfind("\n", 0, match.start()) + 1
+            prefix = text[line_start:match.start()]
+            # Must be a public instance non-override method
+            if (
+                "static" in prefix
+                or "private" in prefix
+                or "override" in prefix
+                or "public" not in prefix
+            ):
+                candidates[name] = None
+                continue
+            open_at = match.end() - 1
+            try:
+                close = matching_paren(text, open_at)
+            except ValueError:
+                candidates[name] = None
+                continue
+            params = split_args(text[open_at + 1:close - 1])
+            if any("..." in p for p in params):
+                candidates[name] = None
+                continue
+            req = 0
+            for p in params:
+                s = p.strip()
+                if s.startswith("?") or "=" in s:
+                    break
+                req += 1
+            if name not in candidates:
+                candidates[name] = (module, req)
+            elif candidates[name] != (module, req):
+                candidates[name] = None
+    return {
+        name: info
+        for name, info in candidates.items()
+        if info is not None and len(owners.get(name, ())) == 1
+    }
 
 
 class Counts:
@@ -384,8 +457,19 @@ def _rewrite_chain(text: str, start: int, end: int, arity: dict[str, int], props
             close = matching_paren(text, j)
             args = split_args(text[j + 1:close - 1])
             owner = getattr(arity, "owners", {}).get(name)
+            typed_owner = getattr(arity, "typed_owners", {}).get(name)
             if owner is not None and too_many_args(len(args), arity.get(name, 0)):
                 cur = f"(cast {cur} : {owner}).{name}{text[j:close]}"
+                counts.typed += 1
+                changed = True
+            elif (
+                typed_owner is not None
+                and len(args) < arity.get(name, 0)
+                and len(args) >= typed_owner[1]
+                and name not in expandos
+                and name not in props
+            ):
+                cur = f"(cast {cur} : {typed_owner[0]}).{name}{text[j:close]}"
                 counts.typed += 1
                 changed = True
             elif len(args) < arity.get(name, 0):
@@ -625,6 +709,7 @@ def apply(target: Path, files: list[Path], library_sources: list[str] | None = N
     props = accessor_properties(list(texts.values()) + list(library_sources or []))
     expandos = expando_names([t for path, t in texts.items()
                               if any(path.relative_to(target).as_posix().startswith(p) for p in named_packages)])
+    arity.typed_owners = safe_typed_owners(texts, target, library_sources, props, expandos)
     jobs = []
     for path, text in texts.items():
         relative = path.relative_to(target).as_posix()

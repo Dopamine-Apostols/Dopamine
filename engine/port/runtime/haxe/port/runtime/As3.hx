@@ -125,6 +125,9 @@ class As3 {
     }
 
     #if !flash
+    static final HEX_NUMBER_RE:EReg = ~/^[0-9a-fA-F]+$/;
+    static final DEC_NUMBER_RE:EReg = ~/^[+-]?(Infinity|(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?)$/;
+
     public static function toNumber(value:Dynamic):Float {
         if (value == null) {
             return 0;
@@ -151,7 +154,7 @@ class As3 {
             var lower = text.toLowerCase();
             if (StringTools.startsWith(lower, "0x")) {
                 var hex = text.substr(2);
-                if (!~/^[0-9a-fA-F]+$/.match(hex)) {
+                if (!HEX_NUMBER_RE.match(hex)) {
                     return Math.NaN;
                 }
                 var n = 0.0;
@@ -160,7 +163,7 @@ class As3 {
                 }
                 return n;
             }
-            if (~/^[+-]?(Infinity|(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?)$/.match(text)) {
+            if (DEC_NUMBER_RE.match(text)) {
                 return StringTools.endsWith(text, "Infinity")
                     ? (StringTools.startsWith(text, "-") ? Math.NEGATIVE_INFINITY : Math.POSITIVE_INFINITY)
                     : Std.parseFloat(text);
@@ -318,8 +321,11 @@ class As3 {
         switch (type.kind) {
             case HBool:
                 return cast value;
-            case HUI8, HUI16, HI32, HF64:
-                return value != 0 && !Math.isNaN(value);
+            case HUI8, HUI16, HI32:
+                return (value : Int) != 0;
+            case HF64:
+                var f:Float = value;
+                return f != 0.0 && !Math.isNaN(f);
             case HObj:
                 return Std.isOfType(value, String) ? str(value).length > 0 : true;
             case HDynObj, HFun:
@@ -1620,6 +1626,7 @@ class As3 {
                         var type = try Context.typeof(value) catch (_:Dynamic) null;
                         if (type != null && isBasicAbstract(type, "Float")) return value;
                         if (type != null && isBasicAbstract(type, "Int")) return macro (($value : Int) : Float);
+                        if (type != null && isBasicAbstract(type, "UInt")) return macro port.runtime.As3.uintToFloat($value);
                     }
             }
         }
@@ -1728,6 +1735,14 @@ class As3 {
                     ? (cast __portTable : port.runtime.HashTable.IntTable).get(__portKey)
                     : port.runtime.As3.indexValue(__portTable, __portKey);
             } : Dynamic);
+        if (Context.defined("hl") && stringMapTable(target) && isStringTyped(key))
+            return macro ({
+                var __portTable:Dynamic = $target;
+                var __portKey:String = $key;
+                Std.isOfType(__portTable, port.runtime.HashTable.StringTable)
+                    ? (cast __portTable : port.runtime.HashTable.StringTable).get(__portKey == null ? "null" : __portKey)
+                    : port.runtime.As3.indexValue(__portTable, __portKey);
+            } : Dynamic);
         if (Context.defined("hl") && byteArrayIndex(target, key))
             return macro ({
                 var __portBytes:openfl.utils.ByteArray = $target;
@@ -1805,6 +1820,37 @@ class As3 {
                 if (__portBytes != null) __portBytes[__portKey] = port.runtime.As3.toInt(__portValue);
                 __portValue;
             } : Dynamic);
+        if (Context.defined("hl") && intMapTable(target) && simpleOperand(key)
+            && ["Int", "UInt"].indexOf(nativePrimitive(key)) >= 0)
+            return macro ({
+                var __portTable:Dynamic = $target;
+                var __portKey:Int = cast $key;
+                var __portValue:Dynamic = $value;
+                if (Std.isOfType(__portTable, port.runtime.HashTable.IntTable))
+                    (cast __portTable : port.runtime.HashTable.IntTable).set(__portKey, __portValue);
+                else
+                    port.runtime.As3.setIndexValue(__portTable, __portKey, __portValue);
+                __portValue;
+            } : Dynamic);
+        if (Context.defined("hl") && stringMapTable(target) && isStringTyped(key))
+            return macro ({
+                var __portTable:Dynamic = $target;
+                var __portKey:String = $key;
+                var __portValue:Dynamic = $value;
+                if (Std.isOfType(__portTable, port.runtime.HashTable.StringTable))
+                    (cast __portTable : port.runtime.HashTable.StringTable).set(__portKey == null ? "null" : __portKey, __portValue);
+                else
+                    port.runtime.As3.setIndexValue(__portTable, __portKey, __portValue);
+                __portValue;
+            } : Dynamic);
+        if (Context.defined("hl") && arrayIndexWritable(target, key, value))
+            return macro ({
+                var __portArr = $target;
+                var __portKey:Int = cast $key;
+                var __portValue = $value;
+                if (__portArr != null) __portArr[__portKey] = __portValue;
+                __portValue;
+            });
         return Context.defined("flash") && nativeIndexTarget(target, key)
             ? macro (untyped ($target)[$key] = $value : Dynamic)
             : macro port.runtime.As3.setIndexValue($target, $key, $value);
@@ -1861,7 +1907,7 @@ class As3 {
 #if macro
     static function compare__at(left:Expr, op:Expr, right:Expr):Expr {
         var fallback = macro port.runtime.As3.compareValue($left, $op, $right);
-        if (!Context.defined("flash") || Context.defined("as3_compare_helper")) {
+        if (Context.defined("as3_compare_helper")) {
             return fallback;
         }
         var binop = switch (op.expr) {
@@ -1877,6 +1923,21 @@ class As3 {
             return fallback;
         }
         var pos = Context.currentPos();
+        if (!Context.defined("flash")) {
+            if (!Context.defined("hl")) return fallback;
+            var lp = nativePrimitive(left);
+            var rp = nativePrimitive(right);
+            if (lp == null || rp == null) return fallback;
+            if (lp == "Int" && rp == "Int") {
+                return {expr: EParenthesis({expr: EBinop(binop, macro ($left : Int), macro ($right : Int)), pos: pos}), pos: pos};
+            }
+            if (lp == "UInt" && rp == "UInt") {
+                return {expr: EParenthesis({expr: EBinop(binop, macro ($left : UInt), macro ($right : UInt)), pos: pos}), pos: pos};
+            }
+            var fl = lp == "Float" ? left : (lp == "Int" ? macro (($left : Int) : Float) : macro port.runtime.As3.uintToFloat($left));
+            var fr = rp == "Float" ? right : (rp == "Int" ? macro (($right : Int) : Float) : macro port.runtime.As3.uintToFloat($right));
+            return {expr: EParenthesis({expr: EBinop(binop, fl, fr), pos: pos}), pos: pos};
+        }
         var lt = scalarName(left);
         var rt = scalarName(right);
         if (lt == "Int" && rt == "UInt") {
@@ -1965,6 +2026,9 @@ class As3 {
     }
 
     public static macro function hasKey(target:Expr, key:Expr):Expr {
+        if (Context.defined("hl") && isStringMapReserved(target)) {
+            return simpleOperand(key) ? macro false : macro { $key; false; };
+        }
         return Context.defined("flash") && nativeInTarget(target)
             ? macro (untyped __in__($key, $target) : Bool)
             : macro port.runtime.As3.hasKeyValue($target, $key);
@@ -2077,9 +2141,9 @@ class As3 {
             default: null;
         };
         if (!Context.defined("flash")) {
-            if (Context.defined("hl") && expectsFloat()) {
-                var l = nativeFloatOperand(left), r = nativeFloatOperand(right);
-                if (binop != null && l != null && r != null)
+            if (Context.defined("hl") && binop != null && acceptsFloatResult()) {
+                var l = numericFloatOperand(left), r = numericFloatOperand(right);
+                if (l != null && r != null)
                     return {expr: EBinop(binop, l, r), pos: Context.currentPos()};
             }
             return helper;
@@ -2520,7 +2584,7 @@ class As3 {
             case EConst(CIdent(_) | CInt(_) | CFloat(_)): true;
             case EField(owner, _): simpleOperand(owner);
             case EParenthesis(e): typeableOperand(e, depth + 1);
-            case EBinop(OpAdd | OpSub | OpMult | OpDiv, a, b): typeableOperand(a, depth + 1) && typeableOperand(b, depth + 1);
+            case EBinop(OpAdd | OpSub | OpMult | OpDiv | OpMod, a, b): typeableOperand(a, depth + 1) && typeableOperand(b, depth + 1);
             case EUnop(OpNeg, false, e): typeableOperand(e, depth + 1);
             case ETernary(c, a, b): plainCondition(c, depth + 1) && typeableOperand(a, depth + 1)
                 && typeableOperand(b, depth + 1);
@@ -2528,6 +2592,8 @@ class As3 {
                 Lambda.foreach(args, simpleOperand);
             case ECall({expr: EField(owner, _)}, args):
                 simpleOperand(owner) && Lambda.foreach(args, plainArgument);
+            case ECall({expr: EConst(CIdent(_))}, args):
+                Lambda.foreach(args, plainArgument);
             default: false;
         };
     }
@@ -2555,9 +2621,17 @@ class As3 {
     static function plainArithmetic(value:Expr):Bool {
         return switch (value.expr) {
             case EParenthesis(e): plainArithmetic(e);
-            case EBinop(OpAdd | OpSub | OpMult | OpDiv, a, b): plainArithmetic(a) && plainArithmetic(b);
+            case EBinop(OpAdd | OpSub | OpMult | OpDiv | OpMod, a, b): plainArithmetic(a) && plainArithmetic(b);
             case EUnop(OpNeg, false, e): plainArithmetic(e);
             default: simpleOperand(value);
+        };
+    }
+
+    static function isStringMapReserved(target:Expr):Bool {
+        return switch (unparen(target).expr) {
+            case EField({expr: EConst(CIdent("StringMap"))}, "reserved"): true;
+            case EField({expr: EField({expr: EField({expr: EConst(CIdent("haxe"))}, "ds")}, "StringMap")}, "reserved"): true;
+            default: false;
         };
     }
 
@@ -2565,6 +2639,47 @@ class As3 {
         return switch (target.expr) {
             case EParenthesis(e): intMapTable(e);
             case EField({expr: ECall({expr: EField(owner, "intMap")}, [_])}, "h"): isAs3Path(owner);
+            case EField(owner, "h"):
+                switch (try Context.follow(Context.typeof(owner)) catch (_:Dynamic) null) {
+                    case TInst(_.get() => cls, _) if (cls.name == "IntMap" && cls.pack.join(".") == "haxe.ds"): true;
+                    default: false;
+                }
+            default: false;
+        };
+    }
+
+    static function stringMapTable(target:Expr):Bool {
+        return switch (target.expr) {
+            case EParenthesis(e): stringMapTable(e);
+            case EField({expr: ECall({expr: EField(owner, "stringMap")}, [_])}, "h"): isAs3Path(owner);
+            case EField(owner, "h"):
+                switch (try Context.follow(Context.typeof(owner)) catch (_:Dynamic) null) {
+                    case TInst(_.get() => cls, _) if (cls.name == "StringMap" && cls.pack.join(".") == "haxe.ds"): true;
+                    default: false;
+                }
+            default: false;
+        };
+    }
+
+    static function arrayIndexWritable(target:Expr, key:Expr, value:Expr):Bool {
+        var elemType = switch (try Context.follow(Context.typeof(target)) catch (_:Dynamic) return false) {
+            case TInst(_.get() => cls, [e]) if (cls.pack.length == 0 && cls.name == "Array"): e;
+            default: return false;
+        };
+        switch (try Context.follow(Context.typeof(key)) catch (_:Dynamic) return false) {
+            case TAbstract(_.get() => abs, _) if (abs.pack.length == 0 && (abs.name == "Int" || abs.name == "UInt")):
+            default: return false;
+        }
+        var valType = try Context.typeof(value) catch (_:Dynamic) return false;
+        return try Context.unify(valType, elemType) catch (_:Dynamic) false;
+    }
+
+    static function acceptsFloatResult():Bool {
+        var expected = Context.getExpectedType();
+        if (expected == null) return true;
+        return switch (Context.follow(expected)) {
+            case TDynamic(_): true;
+            case TAbstract(_.get() => abs, _): abs.pack.length == 0 && (abs.name == "Float" || abs.name == "Dynamic" || abs.name == "Any");
             default: false;
         };
     }
@@ -2580,26 +2695,36 @@ class As3 {
     static function numericFloatOperand(value:Expr):Null<Expr> {
         var simple = nativeFloatOperand(value);
         if (simple != null || Context.defined("as3_dynamic_float_conversions")) return simple;
+        var inner = unparen(value);
+        switch (inner.expr) {
+            case ECall({expr: EField(owner, "numeric")}, [{expr: EConst(CString(op, _))}, left, right]) if (isAs3Path(owner)):
+                var nativeOp = arithBinop(op);
+                var l = numericFloatOperand(left), r = numericFloatOperand(right);
+                if (nativeOp != null && l != null && r != null)
+                    return {expr: EBinop(nativeOp, l, r), pos: Context.currentPos()};
+            default:
+        }
         if (!typeableOperand(value, 0) || !floatArithmetic(value)) return null;
         var type = try Context.typeof(value) catch (_:Dynamic) return null;
         if (isBasicAbstract(type, "Float")) return value;
         if (isBasicAbstract(type, "Int")) return macro (($value : Int) : Float);
+        if (isBasicAbstract(type, "UInt")) return macro port.runtime.As3.uintToFloat($value);
         return null;
     }
 
     static function floatArithmetic(value:Expr):Bool {
         return switch (value.expr) {
             case EParenthesis(e): floatArithmetic(e);
-            case EBinop(_, a, b): typedFloat(value) && floatArithmetic(a) && floatArithmetic(b);
-            case EUnop(_, _, e): typedFloat(value) && floatArithmetic(e);
+            case EBinop(_, a, b): typedNumeric(value) && floatArithmetic(a) && floatArithmetic(b);
+            case EUnop(_, _, e): typedNumeric(value) && floatArithmetic(e);
             case ETernary(_, a, b): floatArithmetic(a) && floatArithmetic(b);
             default: true;
         };
     }
 
-    static function typedFloat(value:Expr):Bool {
+    static function typedNumeric(value:Expr):Bool {
         var type = try Context.typeof(value) catch (_:Dynamic) return false;
-        return isBasicAbstract(type, "Float");
+        return isBasicAbstract(type, "Float") || isBasicAbstract(type, "Int") || isBasicAbstract(type, "UInt");
     }
 
     static function isBasicAbstract(type:haxe.macro.Type, name:String):Bool {
@@ -2944,9 +3069,11 @@ class As3 {
 
 #if macro
     static function coerceString__at(value:Expr):Expr {
-        return Context.defined("flash")
-            ? macro (($value : Dynamic) : String)
-            : macro port.runtime.As3.coerceStringValue($value);
+        if (Context.defined("flash"))
+            return macro (($value : Dynamic) : String);
+        if (isStringTyped(value))
+            return value;
+        return macro port.runtime.As3.coerceStringValue($value);
     }
 #end
 }

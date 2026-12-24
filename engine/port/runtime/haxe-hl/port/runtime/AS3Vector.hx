@@ -43,31 +43,62 @@ class AS3Vector {
       this.fill = fill;
       if (fill != null && hl.Type.getDynamic(fill).kind == hl.Type.TypeKind.HF64) {
          floats = [];
-         var zero:Float = fill;
-         for (i in 0...length) {
-            floats.push(zero);
+         if (length > 0) {
+            floats.resize(length);
+            var zero:Float = fill;
+            if (zero != 0.0) {
+               for (i in 0...length) floats[i] = zero;
+            }
          }
       #if !as3_boxed_int_vectors
       } else if (isInt(fill)) {
          ints = [];
-         var zero:Int = fill;
-         for (i in 0...length) {
-            ints.push(zero);
+         if (length > 0) {
+            ints.resize(length);
+            var zero:Int = fill;
+            if (zero != 0) {
+               for (i in 0...length) ints[i] = zero;
+            }
          }
       #end
       } else {
          items = [];
-         for (i in 0...length) {
-            items.push(fill);
+         if (length > 0) {
+            items.resize(length);
+            if (fill != null) {
+               for (i in 0...length) items[i] = fill;
+            }
          }
       }
       this.fixed = fixed;
    }
 
+   public static function fromFloats(values:Array<Float>, fixed:Bool = false):AS3Vector {
+      var out = new AS3Vector(0, fixed, 0.0);
+      out.floats = values;
+      return out;
+   }
+
+   public static function fromInts(values:Array<Int>, fixed:Bool = false):AS3Vector {
+      #if !as3_boxed_int_vectors
+      var out = new AS3Vector(0, fixed, 0);
+      out.ints = values;
+      return out;
+      #else
+      var out = new AS3Vector(0, fixed, 0);
+      out.items = [for (i in 0...values.length) boxInt(values[i])];
+      return out;
+      #end
+   }
+
    public static function wrap(values:Array<Dynamic>, ?fill:Dynamic):AS3Vector {
       var out = new AS3Vector(0, false, fill);
       if (out.floats != null) {
-         for (i in 0...values.length) out.floats.push(number(values[i]));
+         var n = values.length;
+         if (n > 0) {
+            out.floats.resize(n);
+            for (i in 0...n) out.floats[i] = number(values[i]);
+         }
          return out;
       }
       if (out.ints != null) {
@@ -79,7 +110,11 @@ class AS3Vector {
             }
          }
          if (all) {
-            for (i in 0...values.length) out.ints.push(values[i]);
+            var n = values.length;
+            if (n > 0) {
+               out.ints.resize(n);
+               for (i in 0...n) out.ints[i] = values[i];
+            }
             return out;
          }
          out.ints = null;
@@ -217,34 +252,33 @@ class AS3Vector {
 
    public function setLength(value:Int):Int {
       checkFixed();
+      if (value < 0) value = 0;
       if (ints != null) {
-         if (value < ints.length) {
-            ints.resize(value);
-         } else {
+         var oldLen = ints.length;
+         ints.resize(value);
+         if (value > oldLen) {
             var zero:Int = fill;
-            while (ints.length < value) {
-               ints.push(zero);
+            if (zero != 0) {
+               for (i in oldLen...value) ints[i] = zero;
             }
          }
          return value;
       }
       if (floats != null) {
-         if (value < floats.length) {
-            floats.resize(value);
-         } else {
+         var oldLen = floats.length;
+         floats.resize(value);
+         if (value > oldLen) {
             var zero:Float = fill;
-            while (floats.length < value) {
-               floats.push(zero);
+            if (zero != 0.0) {
+               for (i in oldLen...value) floats[i] = zero;
             }
          }
          return value;
       }
-      if (value < data.length) {
-         data.splice(value, data.length - value);
-      } else {
-         while (data.length < value) {
-            data.push(fill);
-         }
+      var oldLen = items.length;
+      items.resize(value);
+      if (value > oldLen && fill != null) {
+         for (i in oldLen...value) items[i] = fill;
       }
       return value;
    }
@@ -327,14 +361,21 @@ class AS3Vector {
 
    public function shift():Dynamic {
       checkFixed();
+      if (floats != null) {
+         return floats.length == 0 ? fill : (floats.shift() : Dynamic);
+      }
       if (ints != null) {
          return ints.length == 0 ? fill : boxInt(ints.shift());
       }
-      return data.length == 0 ? fill : data.shift();
+      return items.length == 0 ? fill : items.shift();
    }
 
    public function unshift(value:Dynamic):Int {
       checkFixed();
+      if (floats != null) {
+         floats.unshift(number(value));
+         return floats.length;
+      }
       if (ints != null && isInt(value)) {
          ints.unshift(value);
          return ints.length;
@@ -345,49 +386,120 @@ class AS3Vector {
 
    public function insertAt(index:Int, value:Dynamic):Void {
       checkFixed();
-      data.insert(clampIndex(index), box(value));
+      var at = clampIndex(index);
+      if (floats != null) {
+         floats.insert(at, number(value));
+         return;
+      }
+      if (ints != null && isInt(value)) {
+         ints.insert(at, value);
+         return;
+      }
+      data.insert(at, box(value));
    }
 
    public function removeAt(index:Int):Dynamic {
       checkFixed();
-      var at = index < 0 ? index + data.length : index;
-      if (at < 0 || at >= data.length) {
+      var len = getLength();
+      var at = index < 0 ? index + len : index;
+      if (at < 0 || at >= len) {
          throw outOfRange(index);
       }
-      return data.splice(at, 1)[0];
+      if (floats != null) return (floats.splice(at, 1)[0] : Dynamic);
+      if (ints != null) return boxInt(ints.splice(at, 1)[0]);
+      return items.splice(at, 1)[0];
    }
 
-   public function splice(start:Int, deleteCount:Int, items:Array<Dynamic>):AS3Vector {
+   public function splice(start:Int, deleteCount:Int, add:Array<Dynamic>):AS3Vector {
+      var len = getLength();
       var at = clampIndex(start);
       var count = deleteCount < 0 ? 0 : deleteCount;
-      if (count > data.length - at) {
-         count = data.length - at;
+      if (count > len - at) {
+         count = len - at;
       }
-      if (fixed && count != items.length) {
+      if (fixed && count != add.length) {
          throw notFixed();
       }
+      if (floats != null) {
+         var removed = floats.splice(at, count);
+         for (i in 0...add.length) floats.insert(at + i, number(add[i]));
+         return fromFloats(removed);
+      }
+      if (ints != null) {
+         var allInts = true;
+         for (i in 0...add.length) {
+            if (!isInt(add[i])) {
+               allInts = false;
+               break;
+            }
+         }
+         if (allInts) {
+            var removed = ints.splice(at, count);
+            for (i in 0...add.length) ints.insert(at + i, add[i]);
+            return fromInts(removed);
+         }
+      }
       var removed = data.splice(at, count);
-      for (i in 0...items.length) {
-         data.insert(at + i, box(items[i]));
+      for (i in 0...add.length) {
+         data.insert(at + i, box(add[i]));
       }
       return wrap(removed, fill);
    }
 
    public function slice(start:Int = 0, end:Int = 0x7fffffff):AS3Vector {
-      return wrap(data.slice(clampIndex(start), clampIndex(end)), fill);
+      var s = clampIndex(start);
+      var e = clampIndex(end);
+      if (floats != null) return fromFloats(floats.slice(s, e));
+      if (ints != null) return fromInts(ints.slice(s, e));
+      return wrap(items.slice(s, e), fill);
    }
 
    public function concat(other:Dynamic):AS3Vector {
-      var out = wrap(data.copy(), fill);
+      if (floats != null) {
+         var out = fromFloats(floats.copy());
+         if (other != null) {
+            if (Std.isOfType(other, AS3Vector)) {
+               var ov:AS3Vector = cast other;
+               if (ov.floats != null) {
+                  for (v in ov.floats) out.floats.push(v);
+               } else {
+                  for (i in 0...ov.getLength()) out.floats.push(ov.getNumber(i));
+               }
+            } else {
+               var values:Array<Dynamic> = other;
+               for (item in values) out.floats.push(number(item));
+            }
+         }
+         return out;
+      }
+      if (ints != null) {
+         var out = fromInts(ints.copy());
+         if (other != null) {
+            if (Std.isOfType(other, AS3Vector)) {
+               var ov:AS3Vector = cast other;
+               if (ov.ints != null) {
+                  for (v in ov.ints) out.ints.push(v);
+               } else {
+                  for (i in 0...ov.getLength()) out.push(ov.get(i));
+               }
+            } else {
+               var values:Array<Dynamic> = other;
+               for (item in values) out.push(item);
+            }
+         }
+         return out;
+      }
+      var out = wrap(items.copy(), fill);
       if (other != null) {
          if (Std.isOfType(other, AS3Vector)) {
-            for (item in (other : AS3Vector).data) {
-               out.data.push(box(item));
+            var ov:AS3Vector = cast other;
+            for (i in 0...ov.getLength()) {
+               out.items.push(box(ov.get(i)));
             }
          } else {
             var values:Array<Dynamic> = other;
             for (item in values) {
-               out.data.push(box(item));
+               out.items.push(box(item));
             }
          }
       }
@@ -395,51 +507,156 @@ class AS3Vector {
    }
 
    public function indexOf(value:Dynamic, from:Int = 0):Int {
-      if (ints != null && isInt(value)) {
-         var wanted:Int = value;
-         var i = from < 0 ? Std.int(Math.max(0, ints.length + from)) : from;
-         while (i < ints.length) {
-            if (ints[i] == wanted) {
-               return i;
-            }
+      if (floats != null) {
+         var wanted = number(value);
+         var i = from < 0 ? Std.int(Math.max(0, floats.length + from)) : from;
+         while (i < floats.length) {
+            if (floats[i] == wanted) return i;
             i++;
          }
          return -1;
       }
-      var i = from < 0 ? Std.int(Math.max(0, data.length + from)) : from;
-      while (i < data.length) {
-         if (data[i] == value) {
-            return i;
+      if (ints != null) {
+         if (!isInt(value)) {
+            if (!Std.isOfType(value, Float)) return -1;
+            var f:Float = value;
+            var wi = Std.int(f);
+            if (wi != f) return -1;
+            var i = from < 0 ? Std.int(Math.max(0, ints.length + from)) : from;
+            while (i < ints.length) {
+               if (ints[i] == wi) return i;
+               i++;
+            }
+            return -1;
          }
+         var wanted:Int = value;
+         var i = from < 0 ? Std.int(Math.max(0, ints.length + from)) : from;
+         while (i < ints.length) {
+            if (ints[i] == wanted) return i;
+            i++;
+         }
+         return -1;
+      }
+      var i = from < 0 ? Std.int(Math.max(0, items.length + from)) : from;
+      while (i < items.length) {
+         if (items[i] == value) return i;
          i++;
       }
       return -1;
    }
 
    public function lastIndexOf(value:Dynamic, from:Int = 0x7fffffff):Int {
-      var i = from < 0 ? data.length + from : (from >= data.length ? data.length - 1 : from);
-      while (i >= 0) {
-         if (data[i] == value) {
-            return i;
+      if (floats != null) {
+         var wanted = number(value);
+         var i = from < 0 ? floats.length + from : (from >= floats.length ? floats.length - 1 : from);
+         while (i >= 0) {
+            if (floats[i] == wanted) return i;
+            i--;
          }
+         return -1;
+      }
+      if (ints != null) {
+         var wanted:Int;
+         if (isInt(value)) {
+            wanted = value;
+         } else if (Std.isOfType(value, Float)) {
+            var f:Float = value;
+            wanted = Std.int(f);
+            if (wanted != f) return -1;
+         } else {
+            return -1;
+         }
+         var i = from < 0 ? ints.length + from : (from >= ints.length ? ints.length - 1 : from);
+         while (i >= 0) {
+            if (ints[i] == wanted) return i;
+            i--;
+         }
+         return -1;
+      }
+      var i = from < 0 ? items.length + from : (from >= items.length ? items.length - 1 : from);
+      while (i >= 0) {
+         if (items[i] == value) return i;
          i--;
       }
       return -1;
    }
 
    public function join(separator:String = ","):String {
-      var parts = [for (item in data) item == null ? "null" : Std.string(item)];
-      return parts.join(separator);
+      var len = getLength();
+      if (len == 0) return "";
+      var buf = new StringBuf();
+      if (floats != null) {
+         for (i in 0...len) {
+            if (i > 0) buf.add(separator);
+            buf.add(floats[i]);
+         }
+         return buf.toString();
+      }
+      if (ints != null) {
+         for (i in 0...len) {
+            if (i > 0) buf.add(separator);
+            buf.add(ints[i]);
+         }
+         return buf.toString();
+      }
+      for (i in 0...len) {
+         if (i > 0) buf.add(separator);
+         var item = items[i];
+         buf.add(item == null ? "null" : Std.string(item));
+      }
+      return buf.toString();
    }
 
    public function reverse():AS3Vector {
-      data.reverse();
+      if (floats != null) floats.reverse();
+      else if (ints != null) ints.reverse();
+      else items.reverse();
       return this;
    }
 
    public function sort(compare:Dynamic):AS3Vector {
+      if (floats != null) {
+         if (Reflect.isFunction(compare)) {
+            floats.sort(function(a:Float, b:Float):Int {
+               var r:Float = compare(a, b);
+               return r < 0 ? -1 : (r > 0 ? 1 : 0);
+            });
+         } else {
+            var options:Int = compare == null ? 0 : Std.int(compare);
+            var numeric = options & 16 != 0;
+            var descending = options & 2 != 0;
+            floats.sort(function(a:Float, b:Float):Int {
+               var r = if (numeric) (a < b ? -1 : (a > b ? 1 : 0)) else {
+                  var x = Std.string(a), y = Std.string(b);
+                  x < y ? -1 : (x > y ? 1 : 0);
+               };
+               return descending ? -r : r;
+            });
+         }
+         return this;
+      }
+      if (ints != null) {
+         if (Reflect.isFunction(compare)) {
+            ints.sort(function(a:Int, b:Int):Int {
+               var r:Float = compare(boxInt(a), boxInt(b));
+               return r < 0 ? -1 : (r > 0 ? 1 : 0);
+            });
+         } else {
+            var options:Int = compare == null ? 0 : Std.int(compare);
+            var numeric = options & 16 != 0;
+            var descending = options & 2 != 0;
+            ints.sort(function(a:Int, b:Int):Int {
+               var r = if (numeric) (a < b ? -1 : (a > b ? 1 : 0)) else {
+                  var x = Std.string(a), y = Std.string(b);
+                  x < y ? -1 : (x > y ? 1 : 0);
+               };
+               return descending ? -r : r;
+            });
+         }
+         return this;
+      }
       if (Reflect.isFunction(compare)) {
-         data.sort(function(a, b) {
+         items.sort(function(a, b) {
             var r:Float = compare(a, b);
             return r < 0 ? -1 : (r > 0 ? 1 : 0);
          });
@@ -448,7 +665,7 @@ class AS3Vector {
          var numeric = options & 16 != 0;
          var caseless = options & 1 != 0;
          var descending = options & 2 != 0;
-         data.sort(function(a, b) {
+         items.sort(function(a, b) {
             var r = 0;
             if (numeric) {
                var x:Float = a;
@@ -469,30 +686,46 @@ class AS3Vector {
       return this;
    }
 
+   public function iterator():Iterator<Dynamic> {
+      return new AS3VectorIterator(this);
+   }
+
+   public function keyValueIterator():KeyValueIterator<Int, Dynamic> {
+      return new AS3VectorKeyValueIterator(this);
+   }
+
    public function filter(callback:Dynamic, ?thisObject:Dynamic):AS3Vector {
-      var out = wrap([], fill);
-      for (i in 0...data.length) {
-         var item = data[i];
+      var len = getLength();
+      var out = new AS3Vector(0, false, fill);
+      for (i in 0...len) {
+         var item = get(i);
          if (As3.toBoolValue(callback(item, i, this))) {
-            out.data.push(item);
+            out.push(item);
          }
       }
       return out;
    }
 
    public function map(callback:Dynamic, ?thisObject:Dynamic):AS3Vector {
-      return wrap([for (i in 0...data.length) callback(data[i], i, this)], fill);
+      var len = getLength();
+      var out = new AS3Vector(0, false, fill);
+      for (i in 0...len) {
+         out.push(callback(get(i), i, this));
+      }
+      return out;
    }
 
    public function forEach(callback:Dynamic, ?thisObject:Dynamic):Void {
-      for (i in 0...data.length) {
-         callback(data[i], i, this);
+      var len = getLength();
+      for (i in 0...len) {
+         callback(get(i), i, this);
       }
    }
 
    public function some(callback:Dynamic, ?thisObject:Dynamic):Bool {
-      for (i in 0...data.length) {
-         if (As3.toBoolValue(callback(data[i], i, this))) {
+      var len = getLength();
+      for (i in 0...len) {
+         if (As3.toBoolValue(callback(get(i), i, this))) {
             return true;
          }
       }
@@ -500,8 +733,9 @@ class AS3Vector {
    }
 
    public function every(callback:Dynamic, ?thisObject:Dynamic):Bool {
-      for (i in 0...data.length) {
-         if (!As3.toBoolValue(callback(data[i], i, this))) {
+      var len = getLength();
+      for (i in 0...len) {
+         if (!As3.toBoolValue(callback(get(i), i, this))) {
             return false;
          }
       }
@@ -513,7 +747,8 @@ class AS3Vector {
    }
 
    inline function clampIndex(index:Int):Int {
-      return index < 0 ? Std.int(Math.max(0, data.length + index)) : (index > data.length ? data.length : index);
+      var len = getLength();
+      return index < 0 ? Std.int(Math.max(0, len + index)) : (index > len ? len : index);
    }
 
    inline function checkFixed():Void {
@@ -529,5 +764,40 @@ class AS3Vector {
 
    function notFixed():Dynamic {
       return new openfl.errors.RangeError("Error #1126: Cannot change the length of a fixed Vector.");
+   }
+}
+
+private class AS3VectorIterator {
+   var vec:AS3Vector;
+   var idx:Int = 0;
+
+   public inline function new(vec:AS3Vector) {
+      this.vec = vec;
+   }
+
+   public inline function hasNext():Bool {
+      return idx < vec.getLength();
+   }
+
+   public inline function next():Dynamic {
+      return vec.get(idx++);
+   }
+}
+
+private class AS3VectorKeyValueIterator {
+   var vec:AS3Vector;
+   var idx:Int = 0;
+
+   public inline function new(vec:AS3Vector) {
+      this.vec = vec;
+   }
+
+   public inline function hasNext():Bool {
+      return idx < vec.getLength();
+   }
+
+   public inline function next():{key:Int, value:Dynamic} {
+      var k = idx++;
+      return {key: k, value: vec.get(k)};
    }
 }

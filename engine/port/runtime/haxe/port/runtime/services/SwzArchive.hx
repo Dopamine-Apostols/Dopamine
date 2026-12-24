@@ -31,10 +31,14 @@ class SwzArchive {
         var buffer = data.sub(offset, compressedSize);
         offset += compressedSize;
         rand.next();
+        #if hl
+        rand.xorBytes(buffer, buffer.length);
+        #else
         for (i in 0...buffer.length) {
             var word = rand.next() >>> (i % 16);
             buffer.set(i, buffer.get(i) ^ (word & 0xFF));
         }
+        #end
         var text = haxe.zip.Uncompress.run(buffer, decompressedSize > 0 ? decompressedSize : null);
         return text.getString(0, text.length, UTF8);
     }
@@ -119,19 +123,53 @@ class SwzArchive {
 
 class SwzRandom {
     var index:Int = 0;
+    #if hl
+    var stateBytes:Bytes;
+    #else
     var state:Array<Int>;
+    #end
 
     public function new(seed:Int) {
+        #if hl
+        stateBytes = Bytes.alloc(64);
+        stateBytes.setInt32(0, seed);
+        for (i in 1...16) {
+            var prev = stateBytes.getInt32((i - 1) * 4);
+            stateBytes.setInt32(i * 4, 0x6C078965 * (prev ^ (prev >>> 30)) + i);
+        }
+        #else
         state = [for (_ in 0...16) 0];
         state[0] = seed;
         for (i in 1...16) {
             var prev = state[i - 1];
             state[i] = 0x6C078965 * (prev ^ (prev >>> 30)) + i;
         }
+        #end
     }
+
+    #if hl
+    public function xorBytes(buf:Bytes, len:Int):Void {
+        index = SwzNative.swz_xor(buf.getData(), len, stateBytes.getData(), index);
+    }
+    #end
 
     public function next():Int {
         var idx = index;
+        #if hl
+        var a = stateBytes.getInt32(idx * 4);
+        var b = stateBytes.getInt32(((idx + 13) & 15) * 4);
+        var c = a ^ (a << 16) ^ b ^ (b << 15);
+        b = stateBytes.getInt32(((idx + 9) & 15) * 4);
+        b ^= b >>> 11;
+        stateBytes.setInt32(idx * 4, b ^ c);
+        a = stateBytes.getInt32(idx * 4);
+        var d = a ^ ((a << 5) & 0xDA442D24);
+        index = (idx + 15) & 15;
+        a = stateBytes.getInt32(index * 4);
+        var w = a ^ (a << 2) ^ (b << 28) ^ c ^ (c << 18) ^ d;
+        stateBytes.setInt32(index * 4, w);
+        return w;
+        #else
         var a = state[idx];
         var b = state[(idx + 13) % 16];
         var c = a ^ (a << 16) ^ b ^ (b << 15);
@@ -144,5 +182,13 @@ class SwzRandom {
         a = state[index];
         state[index] = a ^ (a << 2) ^ (b << 28) ^ c ^ (c << 18) ^ d;
         return state[index];
+        #end
     }
 }
+
+#if hl
+@:hlNative("ncane")
+private extern class SwzNative {
+    static function swz_xor(buf:hl.Bytes, len:Int, state:hl.Bytes, index:Int):Int;
+}
+#end

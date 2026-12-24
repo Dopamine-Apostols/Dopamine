@@ -141,11 +141,11 @@ abstract Vector<T>(AS3Vector) from AS3Vector to AS3Vector {
    }
 
    public inline function iterator():Iterator<T> {
-      return cast this.data.iterator();
+      return cast this.iterator();
    }
 
    public inline function keyValueIterator():KeyValueIterator<Int, T> {
-      return cast this.data.keyValueIterator();
+      return cast this.keyValueIterator();
    }
 
    public inline function copy():Vector<T> {
@@ -169,13 +169,11 @@ abstract Vector<T>(AS3Vector) from AS3Vector to AS3Vector {
          var kind = hl.Type.getDynamic(raw);
          if (kind == arrayKinds[0]) {
             var floats:Array<Float> = cast raw;
-            var out = new AS3Vector(0, false, 0.0);
-            for (i in 0...floats.length) out.setFloat(i, floats[i]);
-            return out;
+            return AS3Vector.fromFloats(floats.copy());
          }
          if (kind == arrayKinds[1]) {
             var ints:Array<Int> = cast raw;
-            return AS3Vector.wrap([for (i in 0...ints.length) (ints[i] : Dynamic)], 0);
+            return AS3Vector.fromInts(ints.copy());
          }
       }
       return AS3Vector.wrap(values == null ? [] : [for (item in values) (item : Dynamic)]);
@@ -194,72 +192,76 @@ abstract Vector<T>(AS3Vector) from AS3Vector to AS3Vector {
    }
 
    @:to public function toArray():Array<T> {
-      return [for (item in this.data) (item : T)];
+      var n = this.getLength();
+      return [for (i in 0...n) (this.get(i) : T)];
    }
 
    @:from static function fromOpenflInts(values:openfl.Vector<Int>):Vector<Int> {
-      return AS3Vector.wrap([for (i in 0...values.length) (values[i] : Dynamic)], 0);
+      var n = values.length;
+      var out:Array<Int> = [];
+      if (n > 0) {
+         out.resize(n);
+         for (i in 0...n) out[i] = values[i];
+      }
+      return AS3Vector.fromInts(out);
    }
 
    @:from static function fromOpenflUInts(values:openfl.Vector<UInt>):Vector<UInt> {
-      return AS3Vector.wrap([for (i in 0...values.length) (values[i] : Dynamic)], 0);
+      var n = values.length;
+      var out:Array<Int> = [];
+      if (n > 0) {
+         out.resize(n);
+         for (i in 0...n) out[i] = cast values[i];
+      }
+      return AS3Vector.fromInts(out);
    }
 
    @:from static function fromOpenflFloats(values:openfl.Vector<Float>):Vector<Float> {
-      return AS3Vector.wrap([for (i in 0...values.length) (values[i] : Dynamic)], 0.0);
+      var n = values.length;
+      var out:Array<Float> = [];
+      if (n > 0) {
+         out.resize(n);
+         for (i in 0...n) out[i] = values[i];
+      }
+      return AS3Vector.fromFloats(out);
    }
 
    @:from static function fromOpenflObjects<T:{}>(values:openfl.Vector<T>):Vector<T> {
       return AS3Vector.wrap([for (i in 0...values.length) (values[i] : Dynamic)]);
    }
 
-   static var scratchFloats:Array<openfl.Vector<Float>> = [];
-
    @:to static function toOpenflFloats(store:AS3Vector):openfl.Vector<Float> {
       var n = store.getLength();
-      var out = n < 64 ? scratchFloats[n] : null;
-      if (out == null) {
-         out = new openfl.Vector<Float>(n);
-         if (n < 64) scratchFloats[n] = out;
-      }
+      var out = new openfl.Vector<Float>(n);
       for (i in 0...n) out[i] = store.floatAt(i);
-      return out.copy();
+      return out;
    }
-
-   static var scratchInts:Array<openfl.Vector<Int>> = [];
 
    @:to static function toOpenflInts(store:AS3Vector):openfl.Vector<Int> {
       var n = store.getLength();
-      var out = n < 64 ? scratchInts[n] : null;
-      if (out == null) {
-         out = new openfl.Vector<Int>(n);
-         if (n < 64) scratchInts[n] = out;
-      }
+      var out = new openfl.Vector<Int>(n);
       for (i in 0...n) out[i] = store.intAt(i);
-      return out.copy();
+      return out;
    }
 
    @:to static function toOpenflUInts(store:AS3Vector):openfl.Vector<UInt> {
-      var out = new openfl.Vector<UInt>();
-      for (i in 0...store.getLength()) {
-         out.push(store.intAt(i));
-      }
+      var n = store.getLength();
+      var out = new openfl.Vector<UInt>(n);
+      for (i in 0...n) out[i] = cast store.intAt(i);
       return out;
    }
 
    @:to static function toOpenflStrings(store:AS3Vector):openfl.Vector<String> {
-      var out = new openfl.Vector<String>();
-      for (item in store.data) {
-         out.push(item);
-      }
+      var n = store.getLength();
+      var out = new openfl.Vector<String>(n);
+      for (i in 0...n) out[i] = store.get(i);
       return out;
    }
 
    @:to static function toOpenflGraphicsData(store:AS3Vector):openfl.Vector<openfl.display.IGraphicsData> {
-      var out = new openfl.Vector<openfl.display.IGraphicsData>();
-      for (item in store.data) {
-         out.push(item);
-      }
+      var n = store.getLength();
+      var out = new openfl.Vector<openfl.display.IGraphicsData>(n);
+      for (i in 0...n) out[i] = store.get(i);
       return out;
    }
 

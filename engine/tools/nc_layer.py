@@ -356,6 +356,47 @@ GAME_PATCHES = [
      "      public function RenderPreviewError(param1:Bool):Void\n"
      "      {\n"
      "         bh.platform.GameReview.onReplayPreviewed(null);\n"),
+    # Startup optimizations (Items 24-26): remove hardcoded 4s/8s loading screen timer, raise loader concurrency, native SHA-256
+    ("ScreenLoading.hx",
+     "      public function GetMinDur():UInt\n"
+     "      {\n"
+     "         if((mPhaseStatus & 1 << ScreenLoading.PHASE_CONNECTING_TO_BRAWLHALLA) != 0)\n"
+     "         {\n"
+     "            return port.runtime.As3.uintConst(4000);\n"
+     "         }\n"
+     "         return port.runtime.As3.uintConst(8000);\n"
+     "      }",
+     "      public function GetMinDur():UInt\n"
+     "      {\n"
+     "         return port.runtime.As3.uintConst(0);\n"
+     "      }"),
+    ("ScreenLoading.hx",
+     "port.runtime.As3.toUInt(port.runtime.As3.toUInt(mDisplayTimeStamp + GetMinDur()) - 2000)",
+     "(port.runtime.As3.toUInt(mDisplayTimeStamp + GetMinDur()) > port.runtime.As3.uintConst(2000) ? port.runtime.As3.toUInt(port.runtime.As3.toUInt(mDisplayTimeStamp + GetMinDur()) - 2000) : port.runtime.As3.uintConst(0))"),
+    ("ScreenLoading.hx",
+     "port.runtime.As3.toUInt(port.runtime.As3.toUInt(mDisplayTimeStamp + GetMinDur()) - 1000)",
+     "(port.runtime.As3.toUInt(mDisplayTimeStamp + GetMinDur()) > port.runtime.As3.uintConst(1000) ? port.runtime.As3.toUInt(port.runtime.As3.toUInt(mDisplayTimeStamp + GetMinDur()) - 1000) : port.runtime.As3.uintConst(0))"),
+    ("ArchiveLoader.hx",
+     "public static var MAX_CONN_COUNT:UInt = 6;",
+     "public static var MAX_CONN_COUNT:UInt = 16;"),
+    ("Crypto.hx",
+     "      public static function SHA256_Internal(param1:Array<Dynamic>):String\n"
+     "      {\n",
+     "      public static function SHA256_Internal(param1:Array<Dynamic>):String\n"
+     "      {\n"
+     "         return port.runtime.services.NativeCrypto.sha256Words(param1);\n"),
+    ("Crypto.hx",
+     "      public static function SHA256(param1:String):String\n"
+     "      {\n",
+     "      public static function SHA256(param1:String):String\n"
+     "      {\n"
+     "         return port.runtime.services.NativeCrypto.sha256Latin1(param1);\n"),
+    ("Crypto.hx",
+     "      public static function SHA256ByteArray(param1:ByteArray):String\n"
+     "      {\n",
+     "      public static function SHA256ByteArray(param1:ByteArray):String\n"
+     "      {\n"
+     "         return port.runtime.services.NativeCrypto.sha256ByteArray(param1);\n"),
 ]
 
 
