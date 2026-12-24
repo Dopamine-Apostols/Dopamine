@@ -43,7 +43,7 @@ class SwfFont {
         return part;
     }
 
-    public static function merged(name:String, parts:Array<FontPart>):{bytes:Bytes, advances:Array<Float>, glyphs:Array<Glyph>,
+    public static function merged(name:String, parts:Array<FontPart>, buildTtf:Bool = true):{bytes:Bytes, advances:Array<Float>, glyphs:Array<Glyph>,
             codes:Array<Int>} {
         var glyphs = [], codes = [], advances = [0.0];
         var seen = new Map<Int, Bool>();
@@ -57,29 +57,64 @@ class SwfFont {
             }
         }
         var first = parts[0];
-        return {bytes: build(name, glyphs, codes, first.ascent, first.descent, first.leading, first.bold, first.italic),
-            advances: advances, glyphs: glyphs, codes: codes};
+        var ttf = buildTtf ? build(name, glyphs, codes, first.ascent, first.descent, first.leading, first.bold, first.italic) : null;
+        return {bytes: ttf, advances: advances, glyphs: glyphs, codes: codes};
     }
+
+    static var scratchStarts:Array<Int> = [];
+    static var scratchLens:Array<Int> = [];
+    static var scratchX:Array<Int> = [];
+    static var scratchY:Array<Int> = [];
+    static var scratchOn:Array<Int> = [];
 
     static function readGlyph(r:SwfReader):Glyph {
         var glyph = new Glyph();
         var fillBits = r.ub(4);
         var lineBits = r.ub(4);
         var x = 0, y = 0;
-        var contour:Array<Point> = null;
+        var starts = scratchStarts;
+        var lens = scratchLens;
+        var xs = scratchX;
+        var ys = scratchY;
+        var ons = scratchOn;
+        starts.resize(0);
+        lens.resize(0);
+        xs.resize(0);
+        ys.resize(0);
+        ons.resize(0);
+        var cStart = -1;
         inline function close() {
-            if (contour != null) {
-                var first = contour[0], last = contour[contour.length - 1];
-                if (contour.length > 1 && last.on && last.x == first.x && last.y == first.y) contour.pop();
-                if (contour.length > 1) glyph.contours.push(contour);
-                contour = null;
+            if (cStart >= 0) {
+                var n = xs.length - cStart;
+                if (n > 1 && ons[xs.length - 1] != 0 && xs[xs.length - 1] == xs[cStart] && ys[xs.length - 1] == ys[cStart]) {
+                    xs.pop();
+                    ys.pop();
+                    ons.pop();
+                    n--;
+                }
+                if (n > 1) {
+                    starts.push(cStart);
+                    lens.push(n);
+                } else {
+                    xs.resize(cStart);
+                    ys.resize(cStart);
+                    ons.resize(cStart);
+                }
+                cStart = -1;
             }
         }
         inline function begin() {
-            if (contour == null) contour = [{x: unit(x), y: -unit(y), on: true}];
+            if (cStart < 0) {
+                cStart = xs.length;
+                xs.push(unit(x));
+                ys.push(-unit(y));
+                ons.push(1);
+            }
         }
         inline function point(px:Int, py:Int, on:Bool) {
-            contour.push({x: unit(px), y: -unit(py), on: on});
+            xs.push(unit(px));
+            ys.push(-unit(py));
+            ons.push(on ? 1 : 0);
         }
         while (true) {
             if (r.ub(1) == 0) {
@@ -90,7 +125,10 @@ class SwfFont {
                     x = r.sb(bits);
                     y = r.sb(bits);
                     close();
-                    contour = [{x: unit(x), y: -unit(y), on: true}];
+                    cStart = xs.length;
+                    xs.push(unit(x));
+                    ys.push(-unit(y));
+                    ons.push(1);
                 }
                 if (fill0 == 1) r.ub(fillBits);
                 if (fill1 == 1) r.ub(fillBits);
@@ -120,6 +158,7 @@ class SwfFont {
             }
         }
         close();
+        if (starts.length > 0) glyph.packArrays(starts, lens, xs, ys, ons);
         return glyph;
     }
 
@@ -138,17 +177,19 @@ class SwfFont {
         for (glyph in glyphs) {
             loca.addInt32(bigEndian(glyf.length));
             if (glyph.advance > advanceMax) advanceMax = glyph.advance;
-            if (glyph.contours.length == 0) continue;
-            var points = 0;
+            var nc = glyph.contourCount();
+            if (nc == 0) continue;
+            var points = glyph.totalPoints();
+            var pOff = glyph.pointsOffset();
             var gx0 = 0x7fff, gy0 = 0x7fff, gx1 = -0x8000, gy1 = -0x8000;
-            for (contour in glyph.contours) {
-                for (p in contour) {
-                    if (p.x < gx0) gx0 = p.x;
-                    if (p.x > gx1) gx1 = p.x;
-                    if (p.y < gy0) gy0 = p.y;
-                    if (p.y > gy1) gy1 = p.y;
-                }
-                points += contour.length;
+            for (pi in 0...points) {
+                var off = pOff + pi * 4;
+                var px = glyph.pointXAt(off);
+                var py = glyph.pointYAt(off);
+                if (px < gx0) gx0 = px;
+                if (px > gx1) gx1 = px;
+                if (py < gy0) gy0 = py;
+                if (py > gy1) gy1 = py;
             }
             glyph.xMin = gx0;
             if (gx0 < xMin) xMin = gx0;
@@ -156,29 +197,31 @@ class SwfFont {
             if (gx1 > xMax) xMax = gx1;
             if (gy1 > yMax) yMax = gy1;
             if (points > maxPoints) maxPoints = points;
-            if (glyph.contours.length > maxContours) maxContours = glyph.contours.length;
+            if (nc > maxContours) maxContours = nc;
             var g = new Writer();
-            g.s16(glyph.contours.length);
+            g.s16(nc);
             g.s16(gx0);
             g.s16(gy0);
             g.s16(gx1);
             g.s16(gy1);
             var end = -1;
-            for (contour in glyph.contours) {
-                end += contour.length;
+            for (ci in 0...nc) {
+                end += glyph.contourLength(ci);
                 g.u16(end);
             }
             g.u16(0);
-            for (contour in glyph.contours) for (p in contour) g.u8(p.on ? 1 : 0);
+            for (pi in 0...points) g.u8(glyph.pointOnAt(pOff + pi * 4) ? 1 : 0);
             var last = 0;
-            for (contour in glyph.contours) for (p in contour) {
-                g.s16(p.x - last);
-                last = p.x;
+            for (pi in 0...points) {
+                var px = glyph.pointXAt(pOff + pi * 4);
+                g.s16(px - last);
+                last = px;
             }
             last = 0;
-            for (contour in glyph.contours) for (p in contour) {
-                g.s16(p.y - last);
-                last = p.y;
+            for (pi in 0...points) {
+                var py = glyph.pointYAt(pOff + pi * 4);
+                g.s16(py - last);
+                last = py;
             }
             while (g.length % 4 != 0) g.u8(0);
             glyf.add(g.bytes());
@@ -225,7 +268,7 @@ class SwfFont {
         var hmtx = new Writer();
         for (glyph in glyphs) {
             hmtx.u16(glyph.advance < 0 ? 0 : glyph.advance);
-            hmtx.s16(glyph.contours.length > 0 ? glyph.xMin : 0);
+            hmtx.s16(glyph.contourCount() > 0 ? glyph.xMin : 0);
         }
 
         var maxp = new Writer();
@@ -394,11 +437,95 @@ class FontPart {
 }
 
 class Glyph {
-    public var contours:Array<Array<Point>> = [];
+    // Compact zero-GC-pointer outline storage: [u16 numContours][u16 len_i...][s16 x, s16 (y<<1)|on ...]
+    public var packed:Bytes = null;
     public var advance:Int = 0;
     public var xMin:Int = 0;
 
     public function new() {}
+
+    public inline function contourCount():Int {
+        return packed == null ? 0 : packed.getUInt16(0);
+    }
+
+    public inline function contourLength(ci:Int):Int {
+        return packed.getUInt16(2 + (ci << 1));
+    }
+
+    public inline function pointsOffset():Int {
+        return 2 + (packed.getUInt16(0) << 1);
+    }
+
+    public inline function totalPoints():Int {
+        if (packed == null) return 0;
+        return (packed.length - pointsOffset()) >> 2;
+    }
+
+    public inline function pointXAt(byteOffset:Int):Int {
+        var v = packed.getUInt16(byteOffset);
+        return v >= 0x8000 ? v - 0x10000 : v;
+    }
+
+    public inline function pointYAt(byteOffset:Int):Int {
+        var v = packed.getUInt16(byteOffset + 2);
+        return (v >= 0x8000 ? v - 0x10000 : v) >> 1;
+    }
+
+    public inline function pointOnAt(byteOffset:Int):Bool {
+        return (packed.get(byteOffset + 2) & 1) != 0;
+    }
+
+    public function packArrays(starts:Array<Int>, lens:Array<Int>, xs:Array<Int>, ys:Array<Int>, ons:Array<Int>):Void {
+        var nc = starts.length;
+        if (nc == 0) {
+            packed = null;
+            return;
+        }
+        var pts = 0;
+        for (i in 0...nc) pts += lens[i];
+        var hdr = 2 + (nc << 1);
+        var b = Bytes.alloc(hdr + (pts << 2));
+        b.setUInt16(0, nc);
+        var off = hdr;
+        for (ci in 0...nc) {
+            var st = starts[ci];
+            var n = lens[ci];
+            b.setUInt16(2 + (ci << 1), n);
+            for (k in 0...n) {
+                var idx = st + k;
+                b.setUInt16(off, xs[idx] & 0xffff);
+                var yOn = ((ys[idx] << 1) | (ons[idx] & 1)) & 0xffff;
+                b.setUInt16(off + 2, yOn);
+                off += 4;
+            }
+        }
+        packed = b;
+    }
+
+    public function packPoints(contours:Array<Array<Point>>):Void {
+        var nc = contours.length;
+        if (nc == 0) {
+            packed = null;
+            return;
+        }
+        var pts = 0;
+        for (c in contours) pts += c.length;
+        var hdr = 2 + (nc << 1);
+        var b = Bytes.alloc(hdr + (pts << 2));
+        b.setUInt16(0, nc);
+        var off = hdr;
+        for (ci in 0...nc) {
+            var c = contours[ci];
+            b.setUInt16(2 + (ci << 1), c.length);
+            for (p in c) {
+                b.setUInt16(off, p.x & 0xffff);
+                var yOn = ((p.y << 1) | (p.on ? 1 : 0)) & 0xffff;
+                b.setUInt16(off + 2, yOn);
+                off += 4;
+            }
+        }
+        packed = b;
+    }
 }
 
 private class Writer {

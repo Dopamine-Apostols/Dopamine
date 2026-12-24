@@ -2,12 +2,37 @@ package port.engine;
 
 import port.runtime.input.PadHandle;
 
+private class PadEntry {
+	public var pad:hxd.Pad;
+	public var handle:PadHandle;
+	public var last:Array<Float>;
+	public var changedAt:Float;
+	public var lastConfig:hxd.Pad.PadConfig;
+	public var btnIdx:Array<Int>;
+	public var axisIdx:Array<Int>;
+
+	public function new(pad:hxd.Pad, handle:PadHandle, total:Int, btnCount:Int, axisCount:Int) {
+		this.pad = pad;
+		this.handle = handle;
+		this.last = [];
+		this.last.resize(total);
+		for (i in 0...total) this.last[i] = 0.0;
+		this.changedAt = -1.0;
+		this.lastConfig = null;
+		this.btnIdx = [];
+		this.btnIdx.resize(btnCount);
+		this.axisIdx = [];
+		this.axisIdx.resize(axisCount);
+	}
+}
+
 class HeapsPads {
 	static final BUTTONS = ["A", "B", "X", "Y", "LEFT_SHOULDER", "RIGHT_SHOULDER", "BACK", "START", "LEFT_STICK",
 		"RIGHT_STICK", "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT"];
 	static final AXES = ["LEFT_X", "LEFT_Y", "RIGHT_X", "RIGHT_Y", "TRIGGER_LEFT", "TRIGGER_RIGHT"];
 
-	static var pads:Array<{pad:hxd.Pad, handle:PadHandle, last:Array<Float>, changedAt:Float}> = [];
+	static var pads:Array<PadEntry> = [];
+	static var pollSnap:Array<PadEntry> = [];
 
 	public static function start(connected:(pad:PadHandle, announce:Bool) -> Void):Void {
 		var starting = true;
@@ -16,7 +41,8 @@ class HeapsPads {
 		};
 		hxd.Pad.wait(function(pad) {
 			var handle = new PadHandle(pad.index, pad.name);
-			var entry = {pad: pad, handle: handle, last: [for (_ in 0...BUTTONS.length + AXES.length) 0.0], changedAt: -1.0};
+			var entry = new PadEntry(pad, handle, BUTTONS.length + AXES.length, BUTTONS.length, AXES.length);
+			syncConfig(entry);
 			pads.push(entry);
 			BootLog.log("input: pad " + pad.index + " connected" + (starting ? " (at start)" : "") + ": " + pad.name);
 			pad.onDisconnect = function() {
@@ -30,30 +56,36 @@ class HeapsPads {
 		starting = false;
 	}
 
-	static function index(config:hxd.Pad.PadConfig, name:String):Int {
-		return switch (name) {
-			case "A": config.A;
-			case "B": config.B;
-			case "X": config.X;
-			case "Y": config.Y;
-			case "LEFT_SHOULDER": config.LB;
-			case "RIGHT_SHOULDER": config.RB;
-			case "BACK": config.back;
-			case "START": config.start;
-			case "LEFT_STICK": config.analogClick;
-			case "RIGHT_STICK": config.ranalogClick;
-			case "DPAD_UP": config.dpadUp;
-			case "DPAD_DOWN": config.dpadDown;
-			case "DPAD_LEFT": config.dpadLeft;
-			case "DPAD_RIGHT": config.dpadRight;
-			case "LEFT_X": config.analogX;
-			case "LEFT_Y": config.analogY;
-			case "RIGHT_X": config.ranalogX;
-			case "RIGHT_Y": config.ranalogY;
-			case "TRIGGER_LEFT": config.LT;
-			case "TRIGGER_RIGHT": config.RT;
-			default: -1;
+	static function syncConfig(entry:PadEntry):Void {
+		var config = entry.pad.config;
+		entry.lastConfig = config;
+		if (config == null) {
+			for (i in 0...BUTTONS.length) entry.btnIdx[i] = -1;
+			for (j in 0...AXES.length) entry.axisIdx[j] = -1;
+			return;
 		}
+		var b = entry.btnIdx;
+		b[0] = config.A;
+		b[1] = config.B;
+		b[2] = config.X;
+		b[3] = config.Y;
+		b[4] = config.LB;
+		b[5] = config.RB;
+		b[6] = config.back;
+		b[7] = config.start;
+		b[8] = config.analogClick;
+		b[9] = config.ranalogClick;
+		b[10] = config.dpadUp;
+		b[11] = config.dpadDown;
+		b[12] = config.dpadLeft;
+		b[13] = config.dpadRight;
+		var a = entry.axisIdx;
+		a[0] = config.analogX;
+		a[1] = config.analogY;
+		a[2] = config.ranalogX;
+		a[3] = config.ranalogY;
+		a[4] = config.LT;
+		a[5] = config.RT;
 	}
 
 	static inline function side(v:Float):Int {
@@ -61,36 +93,49 @@ class HeapsPads {
 	}
 
 	public static function poll():Void {
-		for (entry in pads.copy()) {
-			var pad = entry.pad, config = entry.pad.config;
+		var count = pads.length;
+		if (count == 0) return;
+		pollSnap.resize(0);
+		for (i in 0...count) pollSnap.push(pads[i]);
+		for (pIdx in 0...count) {
+			var entry = pollSnap[pIdx];
+			var pad = entry.pad;
+			if (entry.lastConfig != pad.config) syncConfig(entry);
 			var changed = false;
+			var bIdx = entry.btnIdx;
+			var aIdx = entry.axisIdx;
+			var last = entry.last;
+			var buttons = pad.buttons;
 			for (i in 0...BUTTONS.length) {
-				var at = index(config, BUTTONS[i]);
-				var down = at >= 0 && pad.buttons[at] == true ? 1.0 : 0.0;
-				if (down != entry.last[i]) {
+				var at = bIdx[i];
+				var down = at >= 0 && buttons[at] == true ? 1.0 : 0.0;
+				if (down != last[i]) {
 					changed = true;
-					entry.last[i] = down;
+					last[i] = down;
 					if (WindowInput.logInput)
 						BootLog.log("input: pad " + pad.index + " " + BUTTONS[i] + (down == 1 ? " down" : " up"));
 					entry.handle.onButton(BUTTONS[i], down == 1);
 				}
 			}
+			var values = pad.values;
+			var vLen = values.length;
 			for (j in 0...AXES.length) {
-				var at = index(config, AXES[j]);
-				var value:Float = at >= 0 && at < pad.values.length ? pad.values[at] : 0;
+				var at = aIdx[j];
+				var value:Float = at >= 0 && at < vLen ? values[at] : 0;
 				if (Math.isNaN(value)) value = 0;
-				if (AXES[j] == "LEFT_Y" || AXES[j] == "RIGHT_Y") value = -value;
+				if (j == 1 || j == 3) value = -value;
 				var k = BUTTONS.length + j;
-				if (value != entry.last[k]) {
+				if (value != last[k]) {
 					changed = true;
-					var before = entry.last[k];
+					var before = last[k];
 					if (WindowInput.logInput && side(value) != side(before))
 						BootLog.log("input: pad " + pad.index + " " + AXES[j] + " " + (Math.round(value * 100) / 100));
-					entry.last[k] = value;
+					last[k] = value;
 					entry.handle.onAxis(AXES[j], value);
 				}
 			}
 			if (changed) entry.changedAt = InputTiming.padChanged(entry.changedAt, pad.name, haxe.Timer.stamp());
 		}
+		pollSnap.resize(0);
 	}
 }

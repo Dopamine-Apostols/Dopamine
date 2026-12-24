@@ -3,10 +3,7 @@ package flash.text;
 class Font {
 	public static function enumerateFonts(enumerateDeviceFonts:Bool = false):Array<flash.text.Font> {
 		var out = [];
-		var names = [for (k in port.runtime.swf.SwfFonts.layout.keys()) k];
-		names.sort(Reflect.compare);
-		for (name in names) {
-			var data = port.runtime.swf.SwfFonts.layout.get(name);
+		for (data in port.runtime.swf.SwfFonts.enumerateMeta()) {
 			var f = new Font(data.name);
 			f.fontStyle = data.bold && data.italic ? BOLD_ITALIC : data.bold ? BOLD : data.italic ? ITALIC : REGULAR;
 			f.fontType = EMBEDDED;

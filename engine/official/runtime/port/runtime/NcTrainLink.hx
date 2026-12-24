@@ -25,6 +25,8 @@ class NcTrainLink {
     static inline var PROBE_CLOSE_MS:Float = 4500.0;
     static inline var PUMP_MS:Float = 100.0;
     static inline var ACCEPT_MS:Float = 1000.0;
+    static inline var IDLE_POLL_MS:Float = 150.0;
+    static inline var PANEL_POLL_MS:Float = 100.0;
     static inline var STEAM_OK:Int = 1;
     static inline var LINK_CONNECTED:Int = 3;
     static inline var LINK_CLOSED_BY_PEER:Int = 4;
@@ -53,9 +55,11 @@ class NcTrainLink {
     static var joinedAt:Float = 0.0;
     static var menuPaused:Bool = false;
     static var closing:Map<String, Float> = new Map();
+    static var closingCount:Int = 0;
     static var invites:Array<TrainInvite> = [];
     static var friendCache:Array<{id:String, name:String, playing:Bool, online:Bool}> = [];
     static var friendsAt:Float = -1e9;
+    static var polledAt:Float = -1e9;
     static var pumpedAt:Float = -1e9;
     static var acceptedAt:Float = -1e9;
     static var pingedAt:Float = -1e9;
@@ -206,6 +210,14 @@ class NcTrainLink {
         }
     }
 
+    static function drainChannel(channel:Int):Void {
+        for (_ in 0...256) {
+            var m = NcSteam.receive(channel);
+            if (m == null) break;
+            received(m.from, channel, m.data);
+        }
+    }
+
     static function poll():Void {
         if (udp != null) {
             var buf = haxe.io.Bytes.alloc(4096);
@@ -218,8 +230,13 @@ class NcTrainLink {
             }
             return;
         }
-        if (!NcSteam.open()) return;
         var at = now();
+        if (state == "idle" && clockMs == null) {
+            var interval = panelOpen ? PANEL_POLL_MS : IDLE_POLL_MS;
+            if (at - polledAt < interval) return;
+        }
+        polledAt = at;
+        if (!NcSteam.open()) return;
         if (at - pumpedAt >= PUMP_MS) {
             pumpedAt = at;
             NcSteam.pump();
@@ -236,17 +253,12 @@ class NcTrainLink {
                 NcLog.say("online training: refused link from non-friend (" + friendCache.length + " friends known)");
             }
         }
-        if (at - acceptedAt >= ACCEPT_MS) {
+        if (at - acceptedAt >= ACCEPT_MS && (state != "idle" || !PeerTraining.inMatch())) {
             acceptedAt = at;
             for (f in friends(true)) if (f.id != partner && NcSteam.accept(f.id)) heardFrom(f.id, "friend poll");
         }
-        for (channel in [CONTROL, GAME]) {
-            for (_ in 0...256) {
-                var m = NcSteam.receive(channel);
-                if (m == null) break;
-                received(m.from, channel, m.data);
-            }
-        }
+        drainChannel(CONTROL);
+        if (state == "running") drainChannel(GAME);
     }
 
     static function heardFrom(id:String, how:String):Void {
@@ -356,10 +368,16 @@ class NcTrainLink {
             say(partnerName + " didn't start the training: invite may have expired");
             reset();
         }
-        var live = invites.filter(i -> now() - i.at < INVITE_MS);
-        if (live.length != invites.length) invites = live;
+        if (invites.length > 0) {
+            var t = now();
+            var i = invites.length - 1;
+            while (i >= 0) {
+                if (t - invites[i].at >= INVITE_MS) invites.splice(i, 1);
+                i--;
+            }
+        }
         if (panelOpen) probeFriends(false);
-        closeDue();
+        if (closingCount > 0) closeDue();
         watchPauseMenu();
         if (state == "leaving") leaving();
         if (state == "running" && now() - startedAt > START_GRACE_MS && !OnlineTraining.active) {
@@ -428,6 +446,14 @@ class NcTrainLink {
 
     public static function listInvites():Array<TrainInvite> {
         return invites.copy();
+    }
+
+    public static inline function inviteCount():Int {
+        return invites.length;
+    }
+
+    public static inline function firstInvite():Null<TrainInvite> {
+        return invites.length > 0 ? invites[0] : null;
     }
 
     public static function inviteRemainingSec(inv:TrainInvite):Int {
@@ -649,13 +675,25 @@ class NcTrainLink {
     }
 
     static function closeSoon(id:String, delayMs:Float = CLOSE_MS):Void {
-        if (udp == null) closing.set(id, now() + delayMs);
+        if (udp == null) {
+            if (!closing.exists(id)) closingCount++;
+            closing.set(id, now() + delayMs);
+        }
     }
 
     static function closeDue():Void {
-        var due = [for (id => at in closing) if (now() >= at) id];
+        if (closingCount == 0) return;
+        var t = now();
+        var due:Array<String> = null;
+        for (id => at in closing) {
+            if (t >= at) {
+                if (due == null) due = [];
+                due.push(id);
+            }
+        }
+        if (due == null) return;
         for (id in due) {
-            closing.remove(id);
+            if (closing.remove(id)) closingCount--;
             if (id != partner && !isPeerDopamine(id)) NcSteam.close(id);
         }
     }

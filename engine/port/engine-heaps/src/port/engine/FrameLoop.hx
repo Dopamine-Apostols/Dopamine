@@ -12,6 +12,7 @@ class FrameLoop {
 	static var listening:Map<String, Array<flash.events.EventDispatcher>> = new Map();
 	static var snapshots:Map<String, Array<flash.events.EventDispatcher>> = new Map();
 	static var eventPool:Map<String, flash.events.Event> = new Map();
+	static var activeBroadcast:Map<String, Bool> = new Map();
 	static var invalidated = false;
 
 	public static function listen(target:flash.events.EventDispatcher, type:String):Void {
@@ -19,6 +20,16 @@ class FrameLoop {
 		if (list == null) listening.set(type, list = []);
 		if (list.indexOf(target) < 0) {
 			list.push(target);
+			snapshots.remove(type);
+		}
+	}
+
+	public static function unlisten(target:flash.events.EventDispatcher, type:String):Void {
+		var list = listening.get(type);
+		if (list == null) return;
+		var idx = list.indexOf(target);
+		if (idx >= 0) {
+			list.splice(idx, 1);
 			snapshots.remove(type);
 		}
 	}
@@ -69,15 +80,30 @@ class FrameLoop {
 			snap = list.copy();
 			snapshots.set(type, snap);
 		}
-		var event = eventPool.get(type);
-		if (event == null) {
+		var reentrant = activeBroadcast.get(type) == true;
+		var event:flash.events.Event;
+		if (reentrant) {
 			event = new flash.events.Event(type);
 			event.__broadcast = true;
-			eventPool.set(type, event);
+		} else {
+			event = eventPool.get(type);
+			if (event == null) {
+				event = new flash.events.Event(type);
+				event.__broadcast = true;
+				eventPool.set(type, event);
+			}
+			activeBroadcast.set(type, true);
 		}
 		for (i in 0...snap.length) {
 			var target = snap[i];
 			if (!target.hasEventListener(type)) continue;
+			event.target = null;
+			event.currentTarget = null;
+			event.eventPhase = flash.events.EventPhase.AT_TARGET;
+			event.__stopped = false;
+			event.__stoppedNow = false;
+			event.__prevented = false;
+			event.__broadcast = true;
 			if (onError == null) {
 				target.dispatchEvent(event);
 				continue;
@@ -88,5 +114,9 @@ class FrameLoop {
 				onError(error, haxe.CallStack.toString(haxe.CallStack.exceptionStack()), type + " of " + Type.getClassName(Type.getClass(target)));
 			}
 		}
+		// Clear references so static eventPool never retains closed DisplayObjects
+		event.target = null;
+		event.currentTarget = null;
+		if (!reentrant) activeBroadcast.set(type, false);
 	}
 }

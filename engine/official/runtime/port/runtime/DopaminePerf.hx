@@ -63,9 +63,23 @@ class DopaminePerf {
     public static var totalFrames(default, null):Int = 0;
     public static var suppressedGcCalls(default, null):Int = 0;
     public static var inMatch:Bool = false;
+    public static var overlayVisible:Bool = false;
+
+    static inline var MATCH_GC_CEILING_BYTES:Float = 192.0 * 1048576.0;
+    static inline var LIVE_FLUSH_INTERVAL_SEC:Float = 3.0;
+    static inline var OVERLAY_RECOMPUTE_SEC:Float = 0.25;
+
+    static var gcDeferEnabled:Bool = true;
+    static var autoGcDeferEnabled:Bool = true;
+    static var autoGcDisabled:Bool = false;
+    static var matchStartGcBytes:Float = 0.0;
+    static var deferredGcPending:Bool = false;
+    static var liveTelemetry:Bool = false;
+    static var telemetryDirReady:Bool = false;
 
     static var lastFrameNs:Float = -1.0;
     static var lastFlushAt:Float = 0.0;
+    static var lastRecomputeAt:Float = -10.0;
     static var lastSysSampleAt:Float = -10.0;
     static var telemetryPath:Null<String> = null;
     public static var startedAt(default, null):Float = 0.0;
@@ -81,17 +95,20 @@ class DopaminePerf {
     public static function init(storageDir:String):Void {
         startedAt = nowSeconds();
         lastFlushAt = startedAt;
+        lastRecomputeAt = startedAt - 1.0;
         lastSysSampleAt = startedAt - 1.0;
         sessionReadyAt = -1.0;
         sessionPaused = false;
+        gcDeferEnabled = Sys.getEnv("DOPAMINE_GC_DEFER") != "0";
+        autoGcDeferEnabled = Sys.getEnv("DOPAMINE_AUTO_GC_DEFER") != "0";
         var rt = Sys.getEnv("DOPAMINE_REALTIME_QOS") != "0" ? 1 : 0;
         var ok = boostThread(rt);
-        // Prime CPU delta baseline on startup
         #if hl
-        Native.cpu_percent();
+        Native.start_metrics();
         #end
         if (storageDir != null && storageDir != "") {
             telemetryPath = haxe.io.Path.join([storageDir, "dopamine-telemetry.json"]);
+            telemetryDirReady = false;
         }
         var csvEnv = Sys.getEnv("DOPAMINE_BENCH_CSV");
         if (csvEnv != null && csvEnv != "") {
@@ -100,7 +117,19 @@ class DopaminePerf {
             benchCsvFlushed = false;
             benchWindowStart = startedAt;
         }
+        liveTelemetry = benchRecording
+            || Sys.getEnv("DOPAMINE_STUDIO") == "1"
+            || Sys.getEnv("DOPAMINE_LIVE_TELEMETRY") == "1";
         port.engine.BootLog.log("dopamine: native perf init arch=" + archName() + " qos=" + ok + " rt=" + rt);
+    }
+
+    public static function cpuCount():Int {
+        #if hl
+        var n = Native.cpu_count();
+        return n > 0 ? n : 4;
+        #else
+        return 4;
+        #end
     }
 
     public static function archName():String {
@@ -154,17 +183,47 @@ class DopaminePerf {
         #end
     }
 
-    /** Returns true if a System.gc() call should be deferred because a match is active. */
-    public static function shouldDeferGc():Bool {
-        if (!inMatch) return false;
-        if (Sys.getEnv("DOPAMINE_GC_DEFER") == "0") return false;
-        suppressedGcCalls++;
+    /** Toggle active match state for mid-match GC deferral and optional auto-GC pause. */
+    public static function setInMatch(active:Bool):Void {
+        if (inMatch == active) return;
+        inMatch = active;
+        #if hl
+        if (active) {
+            if (gcDeferEnabled && autoGcDeferEnabled && !autoGcDisabled) {
+                matchStartGcBytes = hl.Gc.stats().currentMemory;
+                hl.Gc.enable(false);
+                autoGcDisabled = true;
+            }
+        } else {
+            if (autoGcDisabled) {
+                hl.Gc.enable(true);
+                autoGcDisabled = false;
+                if (hl.Gc.stats().currentMemory - matchStartGcBytes > 32.0 * 1048576.0) {
+                    deferredGcPending = true;
+                }
+            }
+        }
+        #end
+    }
+
+    /** Returns true once after a match ends if deferred GC work should be coalesced now. */
+    public static function consumeDeferredGc():Bool {
+        if (!deferredGcPending) return false;
+        deferredGcPending = false;
         return true;
     }
 
-    /** Refresh low-frequency native CPU/GPU/RAM counters (at most every 0.5s). */
+    /** Returns true if a System.gc() call should be deferred because a match is active. */
+    public static function shouldDeferGc():Bool {
+        if (!inMatch || !gcDeferEnabled) return false;
+        suppressedGcCalls++;
+        deferredGcPending = true;
+        return true;
+    }
+
+    /** Refresh low-frequency native CPU/GPU/RAM counters from background C atomics (at most every 1.0s). */
     public static function sampleSystemMetrics(now:Float):Void {
-        if (now - lastSysSampleAt < 0.5) return;
+        if (now - lastSysSampleAt < 1.0) return;
         lastSysSampleAt = now;
         #if hl
         cpuPercent = Native.cpu_percent();
@@ -355,16 +414,62 @@ class DopaminePerf {
         }
         lastFrameNs = now;
 
-        if (totalFrames % 15 == 0 && sampleCount > 0) {
-            recomputeStats();
-            if (now - lastSysSampleAt >= 0.5) {
+        if (totalFrames % 30 == 0 && sampleCount > 0) {
+            #if hl
+            if (autoGcDisabled) {
+                var curMem = hl.Gc.stats().currentMemory;
+                if (curMem - matchStartGcBytes > MATCH_GC_CEILING_BYTES) {
+                    hl.Gc.enable(true);
+                    hl.Gc.major();
+                    matchStartGcBytes = hl.Gc.stats().currentMemory;
+                    hl.Gc.enable(false);
+                }
+            }
+            #end
+            if (overlayVisible && now - lastRecomputeAt >= OVERLAY_RECOMPUTE_SEC) {
+                lastRecomputeAt = now;
+                recomputeStats();
+            }
+            if (now - lastSysSampleAt >= 1.0) {
                 sampleSystemMetrics(now);
             }
-            if (telemetryPath != null && now - lastFlushAt >= 1.0) {
+            if (telemetryPath != null && (liveTelemetry || overlayVisible || benchRecording) && now - lastFlushAt >= LIVE_FLUSH_INTERVAL_SEC) {
                 lastFlushAt = now;
-                flushTelemetry(now);
+                flushTelemetry(now, true);
             }
         }
+    }
+
+    static function sortScratch(lo:Int, hi:Int):Void {
+        if (hi - lo <= 16) {
+            for (i in (lo + 1)...(hi + 1)) {
+                var v = scratch[i];
+                var j = i - 1;
+                while (j >= lo && scratch[j] > v) {
+                    scratch[j + 1] = scratch[j];
+                    j--;
+                }
+                scratch[j + 1] = v;
+            }
+            return;
+        }
+        var mid = (lo + hi) >> 1;
+        var pivot = scratch[mid];
+        var i = lo;
+        var j = hi;
+        while (i <= j) {
+            while (scratch[i] < pivot) i++;
+            while (scratch[j] > pivot) j--;
+            if (i <= j) {
+                var t = scratch[i];
+                scratch[i] = scratch[j];
+                scratch[j] = t;
+                i++;
+                j--;
+            }
+        }
+        if (lo < j) sortScratch(lo, j);
+        if (i < hi) sortScratch(i, hi);
     }
 
     static function recomputeStats():Void {
@@ -378,19 +483,18 @@ class DopaminePerf {
             sum += v;
             if (v > mx) mx = v;
         }
-        var slice = n == RING_SIZE ? scratch : scratch.slice(0, n);
-        slice.sort((a, b) -> a < b ? -1 : (a > b ? 1 : 0));
+        sortScratch(0, n - 1);
         avgMs = sum / n;
         fps = avgMs > 0.0 ? 1000.0 / avgMs : 0.0;
-        p50Ms = slice[Std.int(n * 0.50)];
-        p95Ms = slice[Std.int(Math.min(n - 1, n * 0.95))];
-        p99Ms = slice[Std.int(Math.min(n - 1, n * 0.99))];
+        p50Ms = scratch[Std.int(n * 0.50)];
+        p95Ms = scratch[Std.int(Math.min(n - 1, n * 0.95))];
+        p99Ms = scratch[Std.int(Math.min(n - 1, n * 0.99))];
         maxMs = mx;
         var lowCount = Std.int(Math.ceil(n * 0.01));
         if (lowCount < 1) lowCount = 1;
         if (lowCount > n) lowCount = n;
         var lowSum = 0.0;
-        for (i in (n - lowCount)...n) lowSum += slice[i];
+        for (i in (n - lowCount)...n) lowSum += scratch[i];
         var lowAvg = lowSum / lowCount;
         onePercentLowFps = lowAvg > 0.0 ? 1000.0 / lowAvg : 0.0;
     }
@@ -438,15 +542,25 @@ class DopaminePerf {
     }
 
     public static function flushAllForExit():Void {
+        #if hl
+        if (autoGcDisabled) {
+            hl.Gc.enable(true);
+            autoGcDisabled = false;
+        }
+        #end
         if (onPlatformExit != null) onPlatformExit();
         recomputeStats();
-        flushTelemetry(nowSeconds());
+        flushTelemetry(nowSeconds(), false);
         flushBenchCsv();
         if (onExitFlush != null) onExitFlush();
     }
 
-    public static function flushTelemetry(now:Float):Void {
+    public static function flushTelemetry(now:Float, asyncWrite:Bool = false):Void {
         if (telemetryPath == null) return;
+        if (sampleCount > 0 && now - lastRecomputeAt >= OVERLAY_RECOMPUTE_SEC) {
+            lastRecomputeAt = now;
+            recomputeStats();
+        }
         sampleSystemMetrics(now);
         var memMb = Math.round(gcMb * 10.0) / 10.0;
         var procRssMb = Math.round(rssMb * 10.0) / 10.0;
@@ -456,6 +570,11 @@ class DopaminePerf {
         memMb = Math.round(st.currentMemory / 104857.6) / 10.0;
         gcAllocMb = Math.round(st.totalAllocated / 104857.6) / 10.0;
         #end
+        var histN = sampleCount < 120 ? sampleCount : 120;
+        var hist = new Array<Float>();
+        for (i in 0...histN) {
+            hist.push(Math.round(samples[(sampleIndex - histN + i + RING_SIZE) % RING_SIZE] * 100.0) / 100.0);
+        }
         var payload = {
             arch: archName(),
             renderer: port.engine.Display.renderer,
@@ -476,17 +595,29 @@ class DopaminePerf {
             totalAllocatedMb: gcAllocMb,
             suppressedGcCalls: suppressedGcCalls,
             session: computeSessionStats(),
-            frameHistoryMs: [for (i in 0...Std.int(Math.min(120, sampleCount)))
-                Math.round(samples[(sampleIndex - Std.int(Math.min(120, sampleCount)) + i + RING_SIZE) % RING_SIZE] * 100.0) / 100.0]
+            frameHistoryMs: hist
         };
         try {
-            var dir = haxe.io.Path.directory(telemetryPath);
-            if (dir != "" && !sys.FileSystem.exists(dir)) sys.FileSystem.createDirectory(dir);
-            sys.io.File.saveContent(telemetryPath, haxe.Json.stringify(payload, null, "  "));
+            if (!telemetryDirReady) {
+                var dir = haxe.io.Path.directory(telemetryPath);
+                if (dir != "" && !sys.FileSystem.exists(dir)) sys.FileSystem.createDirectory(dir);
+                telemetryDirReady = true;
+            }
+            var json = haxe.Json.stringify(payload);
+            #if hl
+            if (asyncWrite) {
+                var pathBytes = @:privateAccess telemetryPath.toUtf8();
+                var jsonBytes = haxe.io.Bytes.ofString(json);
+                Native.write_bytes_async(pathBytes, jsonBytes.getData(), jsonBytes.length);
+                return;
+            }
+            #end
+            sys.io.File.saveContent(telemetryPath, json);
         } catch (_:Dynamic) {}
     }
 
     public static function summaryLine():String {
+        if (sampleCount > 0) recomputeStats();
         return "dopamine perf: " + Math.round(fps * 10) / 10 + " FPS | avg " + Math.round(avgMs * 100) / 100
             + " ms | p95 " + Math.round(p95Ms * 100) / 100 + " ms | p99 " + Math.round(p99Ms * 100) / 100
             + " ms | max " + Math.round(maxMs * 100) / 100 + " ms | hitches(>25ms)=" + hitches;
@@ -501,6 +632,9 @@ private extern class Native {
     static function sleep_seconds(seconds:Float):Void;
     static function boost_thread(realtimeHint:Int):Int;
     static function arch_tag():Int;
+    static function start_metrics():Void;
+    static function write_bytes_async(path:hl.Bytes, data:hl.Bytes, len:Int):Void;
+    static function cpu_count():Int;
     static function cpu_percent():Float;
     static function gpu_percent():Float;
     static function memory_mb():Float;

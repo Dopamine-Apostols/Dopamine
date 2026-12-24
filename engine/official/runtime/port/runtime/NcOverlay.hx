@@ -43,6 +43,7 @@ class NcOverlay {
             if (v == "1" || v == "compact" || v == "on" || v == "true") mode = MODE_COMPACT;
             else if (v == "2" || v == "full" || v == "detailed") mode = MODE_FULL;
         }
+        DopaminePerf.overlayVisible = (mode != MODE_OFF);
         var rawPos = Sys.getEnv("DOPAMINE_OVERLAY_POS");
         if (rawPos != null && rawPos != "") {
             var p = StringTools.trim(rawPos).toLowerCase();
@@ -225,6 +226,7 @@ class NcOverlay {
         initConfig();
         if (hxd.Key.isPressed(hxd.Key.F10)) {
             mode = (mode + 1) % 3;
+            DopaminePerf.overlayVisible = (mode != MODE_OFF);
             lastRefreshAt = -10.0;
         }
         if (drawnThisTick) {

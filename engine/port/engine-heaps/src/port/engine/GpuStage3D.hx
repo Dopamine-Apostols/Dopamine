@@ -12,6 +12,7 @@ class GpuStage3D implements Stage3DBackend {
 	public var draws(default, null) = 0;
 	public var skipped(default, null) = 0;
 	public var lastSkip(default, null):String = null;
+	public var clearedBackbuffer(default, null) = false;
 	static var trace = Sys.getEnv("BH_PORT_GPU_TRACE") == "1";
 	public static var residentUploads(default, null) = 0;
 
@@ -23,6 +24,26 @@ class GpuStage3D implements Stage3DBackend {
 	var vertexBuffers = new Map<VertexBuffer3D, Map<String, GpuBuffer>>();
 	var indexBuffers = new Map<IndexBuffer3D, {indexes:h3d.Indexes, version:Int}>();
 	var textures = new Map<flash.display3D.textures.TextureBase, {texture:h3d.mat.Texture, version:Int}>();
+	var vertexUpload = new hxd.FloatBuffer();
+	var indexUpload = new hxd.IndexBuffer();
+	var lastIndexSource:IndexBuffer3D = null;
+	var lastIndexEntry:{indexes:h3d.Indexes, version:Int} = null;
+	var lastProgramSource:flash.display3D.Program3D = null;
+	var lastProgramCache:ProgramCache = null;
+
+	public function beginFrame():Void {
+		clearedBackbuffer = false;
+	}
+
+	static inline function usePacked4444(format:String):Bool {
+		#if (hlsdl && !dopamine_metal)
+		return format == "bgraPacked4444";
+		#elseif (hlsdl && dopamine_metal)
+		return !hxd.Window.USE_METAL && format == "bgraPacked4444";
+		#else
+		return false;
+		#end
+	}
 
 	static var current:GpuStage3D;
 
@@ -52,7 +73,9 @@ class GpuStage3D implements Stage3DBackend {
 	public function clear(c:Context3D, red:Float, green:Float, blue:Float, alpha:Float, depth:Float, stencil:Int):Void {
 		if (trace && draws < 40) HeapsMain.log("stage3d: clear");
 		inline function byte(v:Float):Int return Std.int(Math.max(0, Math.min(1, v)) * 255 + 0.5);
-		engine.clear((byte(alpha) << 24) | (byte(red) << 16) | (byte(green) << 8) | byte(blue), depth, stencil);
+		var curTarget = engine.getCurrentTarget();
+		if (curTarget == null) clearedBackbuffer = true;
+		engine.clear((byte(alpha) << 24) | (byte(red) << 16) | (byte(green) << 8) | byte(blue), curTarget != null ? depth : null, curTarget != null ? stencil : null);
 	}
 
 	public function present(c:Context3D):Void {
@@ -93,7 +116,7 @@ class GpuStage3D implements Stage3DBackend {
 	public function drawTriangles(c:Context3D, indexBuffer:IndexBuffer3D, firstIndex:Int, numTriangles:Int):Void {
 		var program = c.program;
 		if (program == null || program.vertexAgal == null) return skip("no program");
-		var cache = programs.get(program);
+		var cache = program == lastProgramSource ? lastProgramCache : programs.get(program);
 		if (cache == null) {
 			try {
 				cache = new ProgramCache(new AgalProgram(program.vertexAgal), new AgalProgram(program.fragmentAgal));
@@ -102,6 +125,8 @@ class GpuStage3D implements Stage3DBackend {
 			}
 			programs.set(program, cache);
 		}
+		lastProgramSource = program;
+		lastProgramCache = cache;
 		var attributes = cache.attributes;
 		var buffer:VertexBuffer3D = null;
 		var same = cache.lastKey != null && cache.lastFormats.length == attributes;
@@ -124,6 +149,10 @@ class GpuStage3D implements Stage3DBackend {
 			cache.lastOffsets = offsets;
 			cache.lastKey = formats.join(",") + "@" + offsets.join(",");
 			cache.lastShader = cache.shaders.get(cache.lastKey);
+			cache.lastList = cache.lists.get(cache.lastKey);
+			cache.lastListKey = cache.lastKey;
+			cache.lastGpuVertexSource = null;
+			cache.lastGpuBuffer = null;
 		}
 		var formats = cache.lastFormats, offsets = cache.lastOffsets;
 		var key = cache.lastKey;
@@ -135,22 +164,24 @@ class GpuStage3D implements Stage3DBackend {
 				return skip("translation: " + Std.string(e));
 			}
 			cache.shaders.set(key, shader);
-			cache.lists.set(key, new hxsl.ShaderList(shader));
+			var newList = new hxsl.ShaderList(shader);
+			cache.lists.set(key, newList);
 			cache.lastShader = shader;
+			cache.lastList = newList;
+			cache.lastListKey = key;
 		}
 		var flip = engine.driver.hasFeature(BottomLeftCoords) && engine.getCurrentTarget() != null ? -1.0 : 1.0;
 		shader.setVariable("flipY", flip);
 		shader.setVariable("vc", constants(c.vertexConstants, cache.vcCount, cache.vc));
 		shader.setVariable("fc", constants(c.fragmentConstants, cache.fcCount, cache.fc));
-		for (ins in cache.fragment.instructions) if (ins.sampler != null) {
-			var s = ins.sampler;
+		for (s in cache.samplers) {
 			var source = c.textures[s.index];
 			if (source == null) return skip("fs" + s.index + " not bound");
 			var texture = texture(source);
 			texture.filter = s.filter == 1 ? Linear : Nearest;
 			texture.wrap = s.wrap == 1 ? Repeat : Clamp;
 			texture.mipMap = None;
-			shader.setVariable(cache.samplerName(s.index), texture);
+			shader.setVariable(s.name, texture);
 		}
 		if (trace && draws < 40) HeapsMain.log("stage3d: draw " + draws + ": layout " + key + " of " + buffer.data32PerVertex
 			+ " floats x " + buffer.numVertices + " vertices, indexes " + indexBuffer.numIndices + " from " + firstIndex
@@ -161,7 +192,7 @@ class GpuStage3D implements Stage3DBackend {
 			+ [for (i in 0...indexBuffer.numIndices) indexBuffer.data[i]] + "
 " + cache.vertex + "
 " + cache.fragment);
-		var gpu = vertexBuffer(buffer, key, formats, offsets);
+		var gpu = vertexBuffer(cache, buffer, key, formats, offsets);
 		var indexes = indexBuffer3D(indexBuffer);
 		pass.blend(blend(c.blend.source), blend(c.blend.destination));
 		pass.culling = switch (c.culling) {
@@ -223,38 +254,52 @@ class GpuStage3D implements Stage3DBackend {
 		}
 	}
 
-	function vertexBuffer(buffer:VertexBuffer3D, key:String, formats:Array<String>, offsets:Array<Int>):h3d.Buffer {
-		var layouts = vertexBuffers.get(buffer);
-		if (layouts == null) vertexBuffers.set(buffer, layouts = new Map());
-		var gpu = layouts.get(key);
-		if (gpu == null) {
-			var order = [for (i in 0...formats.length) i];
-			order.sort((a, b) -> offsets[a] - offsets[b]);
-			var inputs:Array<hxd.BufferFormat.BufferInput> = [];
-			var at = 0, pad = 0;
-			function padding(n:Int) {
-				while (n > 0) {
-					var take = n >= 4 ? 4 : n;
-					inputs.push(new hxd.BufferFormat.BufferInput("pad" + pad++, size(take)));
-					n -= take;
+	function vertexBuffer(cache:ProgramCache, buffer:VertexBuffer3D, key:String, formats:Array<String>, offsets:Array<Int>):h3d.Buffer {
+		var gpu:GpuBuffer = null;
+		if (cache.lastGpuVertexSource == buffer && cache.lastGpuBuffer != null) {
+			gpu = cache.lastGpuBuffer;
+		} else {
+			var layouts = vertexBuffers.get(buffer);
+			if (layouts == null) vertexBuffers.set(buffer, layouts = new Map());
+			gpu = layouts.get(key);
+			if (gpu == null) {
+				var fmtKey = key + ":" + buffer.data32PerVertex;
+				var bufFormat = cache.bufferFormats.get(fmtKey);
+				if (bufFormat == null) {
+					var order = [for (i in 0...formats.length) i];
+					order.sort((a, b) -> offsets[a] - offsets[b]);
+					var inputs:Array<hxd.BufferFormat.BufferInput> = [];
+					var at = 0, pad = 0;
+					function padding(n:Int) {
+						while (n > 0) {
+							var take = n >= 4 ? 4 : n;
+							inputs.push(new hxd.BufferFormat.BufferInput("pad" + pad++, size(take)));
+							n -= take;
+						}
+					}
+					for (i in order) {
+						if (offsets[i] < at) throw "stage3d: overlapping attributes";
+						padding(offsets[i] - at);
+						var floats = Std.parseInt(formats[i].substr(5));
+						inputs.push(new hxd.BufferFormat.BufferInput("va" + i, size(floats)));
+						at = offsets[i] + floats;
+					}
+					padding(buffer.data32PerVertex - at);
+					bufFormat = hxd.BufferFormat.make(inputs);
+					cache.bufferFormats.set(fmtKey, bufFormat);
 				}
+				gpu = new GpuBuffer(new h3d.Buffer(buffer.numVertices, bufFormat, [Dynamic]));
+				layouts.set(key, gpu);
 			}
-			for (i in order) {
-				if (offsets[i] < at) throw "stage3d: overlapping attributes";
-				padding(offsets[i] - at);
-				var floats = Std.parseInt(formats[i].substr(5));
-				inputs.push(new hxd.BufferFormat.BufferInput("va" + i, size(floats)));
-				at = offsets[i] + floats;
-			}
-			padding(buffer.data32PerVertex - at);
-			gpu = new GpuBuffer(new h3d.Buffer(buffer.numVertices, hxd.BufferFormat.make(inputs)));
-			layouts.set(key, gpu);
+			cache.lastGpuVertexSource = buffer;
+			cache.lastGpuBuffer = gpu;
 		}
 		if (gpu.version != buffer.version) {
-			var floats = new hxd.FloatBuffer(buffer.data.length);
-			for (i in 0...buffer.data.length) floats[i] = buffer.data[i];
-			UploadStats.add("stage3d vertices", buffer.data.length * 4.0);
-			gpu.buffer.uploadFloats(floats, 0, buffer.numVertices);
+			var n = buffer.data.length;
+			if (vertexUpload.length < n) vertexUpload.grow(n);
+			for (i in 0...n) vertexUpload[i] = buffer.data[i];
+			UploadStats.add("stage3d vertices", n * 4.0);
+			gpu.buffer.uploadFloats(vertexUpload, 0, buffer.numVertices);
 			gpu.version = buffer.version;
 		}
 		return gpu.buffer;
@@ -270,29 +315,40 @@ class GpuStage3D implements Stage3DBackend {
 	}
 
 	function indexBuffer3D(buffer:IndexBuffer3D):h3d.Indexes {
-		var entry = indexBuffers.get(buffer);
+		var entry = buffer == lastIndexSource ? lastIndexEntry : indexBuffers.get(buffer);
 		if (entry == null) {
 			entry = {indexes: new h3d.Indexes(buffer.numIndices), version: -1};
 			indexBuffers.set(buffer, entry);
 		}
+		lastIndexSource = buffer;
+		lastIndexEntry = entry;
 		if (entry.version != buffer.version) {
-			var data = new hxd.IndexBuffer(buffer.numIndices);
-			for (i in 0...buffer.numIndices) data[i] = buffer.data[i];
-			UploadStats.add("stage3d indexes", buffer.numIndices * 2.0);
-			entry.indexes.uploadIndexes(data, 0, buffer.numIndices);
+			var n = buffer.numIndices;
+			if (indexUpload.length < n) indexUpload.grow(n);
+			for (i in 0...n) indexUpload[i] = buffer.data[i];
+			UploadStats.add("stage3d indexes", n * 2.0);
+			entry.indexes.uploadIndexes(indexUpload, 0, n);
 			entry.version = buffer.version;
 		}
 		return entry.indexes;
 	}
 
 	var freeTargets = new port.engine.art.TexturePool(64, 64);
+	var freePackedTargets = new port.engine.art.TexturePool(64, 64);
 	public static var targetsReused(default, null) = 0;
 
-	function targetTexture(w:Int, h:Int):h3d.mat.Texture {
-		var kept = freeTargets.take(w, h);
+	function targetTexture(w:Int, h:Int, packed:Bool = false):h3d.mat.Texture {
+		var pool = packed ? freePackedTargets : freeTargets;
+		var kept = pool.take(w, h);
 		if (kept != null) {
 			targetsReused++;
 			return kept;
+		}
+		if (packed) {
+			var t = new h3d.mat.Texture(w, h, [Target, NoAlloc], RGBA);
+			t.portPacked4444 = true;
+			t.alloc();
+			return t;
 		}
 		return new h3d.mat.Texture(w, h, [Target], RGBA);
 	}
@@ -302,10 +358,18 @@ class GpuStage3D implements Stage3DBackend {
 			t.dispose();
 			return;
 		}
-		freeTargets.put(t);
+		if (t.portPacked4444) freePackedTargets.put(t) else freeTargets.put(t);
 	}
 
 	function vertexReleased(buffer:VertexBuffer3D):Void {
+		if (lastProgramCache != null && lastProgramCache.lastGpuVertexSource == buffer) {
+			lastProgramCache.lastGpuVertexSource = null;
+			lastProgramCache.lastGpuBuffer = null;
+		}
+		for (c in programs) if (c.lastGpuVertexSource == buffer) {
+			c.lastGpuVertexSource = null;
+			c.lastGpuBuffer = null;
+		}
 		var layouts = vertexBuffers.get(buffer);
 		if (layouts == null) return;
 		for (gpu in layouts) gpu.buffer.dispose();
@@ -313,6 +377,10 @@ class GpuStage3D implements Stage3DBackend {
 	}
 
 	function indexReleased(buffer:IndexBuffer3D):Void {
+		if (lastIndexSource == buffer) {
+			lastIndexSource = null;
+			lastIndexEntry = null;
+		}
 		var entry = indexBuffers.get(buffer);
 		if (entry == null) return;
 		entry.indexes.dispose();
@@ -333,10 +401,12 @@ class GpuStage3D implements Stage3DBackend {
 
 	function uploadResident(r:flash.display3D.textures.RectangleTexture, bitmap:flash.display.BitmapData):Bool {
 		if (!port.engine.art.GpuBitmaps.ready()) return false;
+		var packed = usePacked4444(r.format);
 		var entry = textures.get(r);
-		if (entry == null || entry.texture.width != r.width || entry.texture.height != r.height) {
+		if (entry == null || entry.texture.width != r.width || entry.texture.height != r.height
+			|| entry.texture.portPacked4444 != packed) {
 			if (entry != null) recycle(entry.texture);
-			entry = {texture: targetTexture(r.width, r.height), version: -1};
+			entry = {texture: targetTexture(r.width, r.height, packed), version: -1};
 			textures.set(r, entry);
 		}
 		return copyResident(r, bitmap, entry);
@@ -347,7 +417,7 @@ class GpuStage3D implements Stage3DBackend {
 		if (bitmap.width < source.width || bitmap.height < source.height) return false;
 		if (!entry.texture.flags.has(Target)) {
 			entry.texture.dispose();
-			entry.texture = targetTexture(source.width, source.height);
+			entry.texture = targetTexture(source.width, source.height, usePacked4444(source.format));
 		}
 		port.engine.art.GpuBitmaps.region(bitmap.__gpu, entry.texture, source.width / bitmap.width,
 			source.height / bitmap.height);
@@ -357,25 +427,36 @@ class GpuStage3D implements Stage3DBackend {
 	}
 
 	function texture(source:flash.display3D.textures.TextureBase):h3d.mat.Texture {
+		var packed = usePacked4444(source.format);
 		var entry = textures.get(source);
 		if (entry == null || entry.texture.width != source.width || entry.texture.height != source.height) {
 			if (entry != null) entry.texture.dispose();
-			entry = {texture: new h3d.mat.Texture(source.width, source.height, null, RGBA), version: -1};
+			var tex:h3d.mat.Texture;
+			if (packed) {
+				tex = new h3d.mat.Texture(source.width, source.height, [NoAlloc], RGBA);
+				tex.portPacked4444 = true;
+				tex.alloc();
+			} else {
+				tex = new h3d.mat.Texture(source.width, source.height, null, RGBA);
+			}
+			entry = {texture: tex, version: -1};
 			textures.set(source, entry);
 		}
-		var resident = Std.isOfType(source, flash.display3D.textures.RectangleTexture)
-			? (cast source : flash.display3D.textures.RectangleTexture).source : null;
+		var isRect = Std.isOfType(source, flash.display3D.textures.RectangleTexture);
+		var rectTex:flash.display3D.textures.RectangleTexture = isRect ? cast source : null;
+		var resident = rectTex != null ? rectTex.source : null;
 		if (entry.version != source.version && resident != null && resident.__gpu != null
 			&& copyResident(source, resident, entry)) {
-			resident.dispose();
+			rectTex.clearCpuData();
 		}
 		if (entry.version != source.version) {
 			var w = source.width, h = source.height;
 			var bytes = haxe.io.Bytes.alloc(w * h * 4);
-			if (Std.isOfType(source, flash.display3D.textures.RectangleTexture)) {
-				var r:flash.display3D.textures.RectangleTexture = cast source;
-				if (r.source != null) {
-					var src = r.source, pixels = r.source.pixels;
+			var fromBitmap = false;
+			if (rectTex != null) {
+				if (rectTex.source != null) {
+					fromBitmap = true;
+					var src = rectTex.source, pixels = rectTex.source.pixels;
 					var cw = src.width < w ? src.width : w, ch = src.height < h ? src.height : h;
 					if (pixels != null) {
 						for (y in 0...ch) bytes.blit(y * w * 4, pixels, y * src.width * 4, cw * 4);
@@ -383,14 +464,15 @@ class GpuStage3D implements Stage3DBackend {
 						var c = @:privateAccess src.fill;
 						for (y in 0...ch) for (x in 0...cw) bytes.setInt32((y * w + x) * 4, c);
 					}
-				} else if (r.bytes != null) {
-					bytes.blit(0, r.bytes, 0, Std.int(Math.min(r.bytes.length, bytes.length)));
+				} else if (rectTex.bytes != null) {
+					bytes.blit(0, rectTex.bytes, 0, Std.int(Math.min(rectTex.bytes.length, bytes.length)));
 				}
 			}
 			premultiply(bytes);
-			UploadStats.add("stage3d texture " + (Std.isOfType(source, flash.display3D.textures.RectangleTexture) && (cast source : flash.display3D.textures.RectangleTexture).source != null ? "from bitmap" : "from bytes"), w * h * 4.0);
+			UploadStats.add("stage3d texture " + (fromBitmap ? "from bitmap" : "from bytes"), w * h * 4.0);
 			entry.texture.uploadPixels(new hxd.Pixels(w, h, bytes, BGRA));
 			entry.version = source.version;
+			if (rectTex != null) rectTex.clearCpuData();
 		}
 		return entry.texture;
 	}
@@ -418,11 +500,27 @@ class GpuStage3D implements Stage3DBackend {
 	}
 }
 
+private class SamplerBinding {
+	public var index:Int;
+	public var filter:Int;
+	public var wrap:Int;
+	public var name:String;
+
+	public function new(index:Int, filter:Int, wrap:Int) {
+		this.index = index;
+		this.filter = filter;
+		this.wrap = wrap;
+		this.name = "fs" + index;
+	}
+}
+
 private class ProgramCache {
 	public var vertex:AgalProgram;
 	public var fragment:AgalProgram;
 	public var shaders = new Map<String, hxsl.DynamicShader>();
 	public var lists = new Map<String, hxsl.ShaderList>();
+	public var bufferFormats = new Map<String, hxd.BufferFormat>();
+	public var samplers:Array<SamplerBinding> = [];
 	public var vc:Array<h3d.Vector4> = [];
 	public var fc:Array<h3d.Vector4> = [];
 	public var lastFormats:Array<String> = [];
@@ -431,10 +529,11 @@ private class ProgramCache {
 	public var lastShader:hxsl.DynamicShader = null;
 	public var lastList:hxsl.ShaderList = null;
 	public var lastListKey:String = null;
+	public var lastGpuVertexSource:VertexBuffer3D = null;
+	public var lastGpuBuffer:GpuBuffer = null;
 	public var attributes:Int;
 	public var vcCount:Int;
 	public var fcCount:Int;
-	var samplerNames:Array<String> = [];
 
 	public function new(vertex:AgalProgram, fragment:AgalProgram) {
 		this.vertex = vertex;
@@ -442,12 +541,14 @@ private class ProgramCache {
 		attributes = vertex.used.exists(RegisterType.Attribute) ? vertex.used.get(RegisterType.Attribute) : 0;
 		vcCount = AgalHxsl.constantCount(vertex);
 		fcCount = AgalHxsl.constantCount(fragment);
-	}
-
-	public inline function samplerName(index:Int):String {
-		var name = samplerNames[index];
-		if (name == null) samplerNames[index] = name = "fs" + index;
-		return name;
+		var seen = new Map<Int, Bool>();
+		for (ins in fragment.instructions) if (ins.sampler != null) {
+			var s = ins.sampler;
+			if (!seen.exists(s.index)) {
+				seen.set(s.index, true);
+				samplers.push(new SamplerBinding(s.index, s.filter, s.wrap));
+			}
+		}
 	}
 }
 

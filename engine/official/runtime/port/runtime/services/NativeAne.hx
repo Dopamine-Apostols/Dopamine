@@ -13,7 +13,19 @@ class NativeAne extends ExtensionImpl {
     var handle:Int;
     var id:String;
     var workDir:String;
+    var nameUtf8:Map<String, hl.Bytes> = new Map();
     public var fallback:Null<ExtensionImpl> = null;
+
+    static var tickUtf8:hl.Bytes = @:privateAccess "TickSoundEngineExtension".toUtf8();
+
+    function utf8Name(name:String):hl.Bytes {
+        var b = nameUtf8.get(name);
+        if (b == null) {
+            b = @:privateAccess name.toUtf8();
+            nameUtf8.set(name, b);
+        }
+        return b;
+    }
 
     function new(handle:Int, id:String, workDir:String) {
         super();
@@ -106,13 +118,21 @@ class NativeAne extends ExtensionImpl {
     }
 
     override public function call(name:String, args:Array<Dynamic>):Dynamic {
+        // Zero-alloc fast path for 125 Hz TickSoundEngineExtension().
+        if (args.length == 0 && name == "TickSoundEngineExtension") {
+            var r = Native.call_void(handle, tickUtf8);
+            if (r < 0 && fallback != null) return fallback.call(name, args);
+            return r;
+        }
         var out = new haxe.io.BytesOutput();
         for (arg in args) write(out, arg);
         var bytes = out.getBytes();
         var length = 0;
-        var before = workDir == null ? null : Sys.getCwd();
+        // Scope process-wide Sys.setCwd(workDir) to DnaManager init only (avoids racing background threads on every call).
+        var needCwd = workDir != null && name == "Dna_InitDnaManager";
+        var before = needCwd ? Sys.getCwd() : null;
         if (before != null) Sys.setCwd(workDir);
-        var result = try Native.call(handle, @:privateAccess name.toUtf8(), bytes.getData().bytes, bytes.length, length)
+        var result = try Native.call(handle, utf8Name(name), bytes.getData().bytes, bytes.length, length)
             catch (error:Dynamic) {
                 if (before != null) Sys.setCwd(before);
                 throw error;
@@ -135,9 +155,12 @@ class NativeAne extends ExtensionImpl {
             for (i in 0...size) target[i] = input.readByte();
             target.position = position;
         }
-        if (WATCHED.indexOf(name) >= 0 && statusLogged++ < 200) say("extension " + name + "(" + args.join(", ") + ") = " + Std.string(value));
+        if (statusLogged < 200 && WATCHED.indexOf(name) >= 0) {
+            statusLogged++;
+            say("extension " + name + "(" + args.join(", ") + ") = " + Std.string(value));
+        }
         if (name == "Dna_InitDnaManager") say("extension DnaManager: telemetry started");
-        else if (name == "Dna_GetNextPacket" && dnaPackets < 5 && Std.string(value) == "true") {
+        else if (dnaPackets < 5 && name == "Dna_GetNextPacket" && Std.string(value) == "true") {
             dnaPackets++;
             var packet:flash.utils.ByteArray = args[0];
             say("extension DnaManager: telemetry packet of " + packet.length + " bytes");
@@ -236,6 +259,7 @@ private extern class Native {
     static function load(dll:hl.Bytes, searchDir:hl.Bytes, initializer:hl.Bytes, finalizer:hl.Bytes):Int;
     static function function_count(handle:Int):Int;
     static function call(handle:Int, name:hl.Bytes, args:hl.Bytes, length:Int, outLength:hl.Ref<Int>):hl.Bytes;
+    static function call_void(handle:Int, name:hl.Bytes):Int;
     static function pop_event(outHandle:hl.Ref<Int>, outLength:hl.Ref<Int>):hl.Bytes;
     static function dispose(handle:Int):Void;
 }

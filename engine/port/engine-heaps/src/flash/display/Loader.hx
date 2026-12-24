@@ -12,6 +12,7 @@ class Loader extends flash.display.DisplayObjectContainer {
 	public var uncaughtErrorEvents:flash.events.UncaughtErrorEvents;
 
 	var unloaded = true;
+	var loadedLibrary:port.runtime.swf.SwfLibrary = null;
 
 	public function new() {
 		super();
@@ -49,22 +50,24 @@ class Loader extends flash.display.DisplayObjectContainer {
 			if (job != null) {
 				info.bytesLoaded = buffer.length;
 				info.bytesTotal = buffer.length;
-				complete(job.wait, function() {
+				complete(function() return job.done, function() {
 					return swfLoaded(new port.runtime.swf.SwfLibrary(job.source, job.length, null, job.body), domain, job.length, swfSourcePath);
 				});
 				return;
 			}
 			loaded = swfLoaded(new port.runtime.swf.SwfLibrary(buffer, buffer.length), domain, buffer.length, swfSourcePath);
 		} else {
-			var bytes = haxe.io.Bytes.alloc(buffer.length);
 			var source:haxe.io.Bytes = buffer;
-			bytes.blit(0, source, 0, buffer.length);
+			var len:Int = buffer.length;
+			var bytes = source.length == len ? source : source.sub(0, len);
 			var kind = flash.display.BitmapData.imageKind(bytes);
 			var size = port.engine.ImageDecoder.workers > 0 ? flash.display.BitmapData.imageSize(bytes) : null;
 			if (size != null) {
-				var job = port.engine.ImageDecoder.start(bytes, kind == "png", size.width, size.height);
-				info.bytesLoaded = buffer.length;
-				info.bytesTotal = buffer.length;
+				// ArchiveFile reuses a single static ByteArray across loads; copy compressed image bytes for async worker.
+				var owned = source.sub(0, len);
+				var job = port.engine.ImageDecoder.start(owned, kind == "png", size.width, size.height);
+				info.bytesLoaded = len;
+				info.bytesTotal = len;
 				complete(function() return job.done, function() {
 					var bitmapData = job.ok ? flash.display.BitmapData.fromDecoded(job.width, job.height, job.out) : null;
 					imageLoaded(bitmapData, kind);
@@ -82,6 +85,7 @@ class Loader extends flash.display.DisplayObjectContainer {
 	}
 
 	function swfLoaded(library:port.runtime.swf.SwfLibrary, domain:flash.system.ApplicationDomain, length:Int, ?sourcePath:String):flash.display.DisplayObject {
+		loadedLibrary = library;
 		port.runtime.swf.SwfSymbols.register(domain, library);
 		#if dopamine_official
 		port.runtime.ModManager.applySwfOverlays(sourcePath, domain, library);
@@ -120,10 +124,17 @@ class Loader extends flash.display.DisplayObjectContainer {
 	static function drain():Bool {
 		port.engine.ImageDecoder.poll();
 		port.runtime.swf.SwfInflate.poll();
-		var n = completions.length;
-		while (n-- > 0 && (completions[0].ready == null || completions[0].ready())) {
-			var c = completions.shift();
-			c.loader.finish(c.content());
+		var i = 0;
+		var pendingCount = completions.length;
+		while (i < pendingCount) {
+			var c = completions[i];
+			if (c.ready == null || c.ready()) {
+				completions.splice(i, 1);
+				pendingCount--;
+				c.loader.finish(c.content());
+			} else {
+				i++;
+			}
 		}
 		draining = completions.length > 0;
 		return draining;
@@ -140,6 +151,10 @@ class Loader extends flash.display.DisplayObjectContainer {
 
 	public function unload():Void {
 		if (unloaded) return;
+		if (loadedLibrary != null) {
+			loadedLibrary.dispose();
+			loadedLibrary = null;
+		}
 		if (content != null && content.parent == this) removeChild(content);
 		content = null;
 		var info = contentLoaderInfo;

@@ -39,7 +39,7 @@ class System {
       gcPauseCalls++;
       noteCall("pauseForGCIfCollectionImminent(" + imminence + ")");
       if (imminence < 0.5) {
-         hl.Gc.major();
+         openfl.system.System.gc();
       }
    }
 }

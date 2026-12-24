@@ -80,10 +80,16 @@ class DisplayRenderer {
 		(Math.isNaN(mb) ? 64.0 : mb) * 1024 * 1024;
 	};
 	var layers:Array<Layer> = [];
-	var pool = new Map<Int, Array<h3d.mat.Texture>>();
+	var layerPool:Array<Layer> = [];
+	var layersUsed = 0;
+	var pool = new Map<Int, Array<PoolTex>>();
+	var poolBytes = 0.0;
+	static inline var POOL_BUDGET:Float = 32.0 * 1024 * 1024;
 	var lent:Array<h3d.mat.Texture> = [];
 	public static var maskLayers(default, null) = 0;
 	var clip:Array<Float> = null;
+	var clipPool:Array<Array<Float>> = [];
+	var clipsUsed = 0;
 	var stageRef:flash.display.Stage;
 	var quads:Array<Quad> = [];
 	var rootMatrix = new flash.geom.Matrix();
@@ -91,6 +97,12 @@ class DisplayRenderer {
 	var width = 1.0;
 	var height = 1.0;
 	var ySign = 1.0;
+	static var QUAD_FORMAT:hxd.BufferFormat = hxd.BufferFormat.make([
+		new hxd.BufferFormat.BufferInput("position", DVec2),
+		new hxd.BufferFormat.BufferInput("uv", DVec2),
+		new hxd.BufferFormat.BufferInput("vMul", DVec4),
+		new hxd.BufferFormat.BufferInput("vAdd", DVec4),
+	]);
 
 	public function new(engine:h3d.Engine, raster:VectorRaster) {
 		this.engine = engine;
@@ -124,9 +136,11 @@ class DisplayRenderer {
 		width = engine.width;
 		height = engine.height;
 		ySign = 1;
-		layers = [];
+		layers.resize(0);
+		layersUsed = 0;
 		stageRef = stage;
 		clip = null;
+		clipsUsed = 0;
 		matrixDepth = 0;
 		colorsUsed = 0;
 		quadsUsed = 0;
@@ -144,14 +158,11 @@ class DisplayRenderer {
 		for (l in layers) drawLayer(l);
 		flush(quads, 0, 0, width, height, ySign);
 		port.engine.art.FxContext.leave(entered);
-		for (t in lent) {
-			var key = (t.width << 16) | t.height;
-			if (!pool.exists(key)) pool.set(key, []);
-			pool.get(key).push(t);
-		}
-		lent = [];
+		for (t in lent) poolPut(t);
+		lent.resize(0);
 		for (r in retired) r.disposeChain();
-		retired = [];
+		retired.resize(0);
+		atlas.pruneEmptyPages(frame);
 		if (frame % 60 == 0) evict();
 		if (traceRasters && rasterTrace.iterator().hasNext()) {
 			var parts = [for (k => v in rasterTrace) k + " x" + v];
@@ -161,14 +172,23 @@ class DisplayRenderer {
 		}
 	}
 
+	static inline function sameClip(a:Array<Float>, b:Array<Float>):Bool {
+		return a == b || (a != null && b != null && a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]);
+	}
+
 	function flush(list:Array<Quad>, ox:Float, oy:Float, w:Float, h:Float, ys:Float):Void {
 		if (list.length == 0) return;
 		var count = list.length * 6;
+		var floatsNeeded = count * 12;
 		var v = flushFloats;
-		if (v.length < count * 4) v.grow(count * 4);
+		if (v.length < floatsNeeded) v.grow(floatsNeeded);
 		var n = 0;
+		var invW = 2.0 / w, invH = 2.0 / h;
 		for (q in list) {
 			var r = q.uv, p = q.p;
+			var mul = q.mul, add = q.add;
+			var mr = mul[0], mg = mul[1], mb = mul[2], ma = mul[3];
+			var ar = add[0], ag = add[1], ab = add[2], aa = add[3];
 			var u0 = 0.0, v0 = 0.0, u1 = 1.0, v1 = 1.0;
 			if (r != null) {
 				u0 = r[0];
@@ -178,10 +198,18 @@ class DisplayRenderer {
 			}
 			for (j in 0...6) {
 				var k = CORNERS[j];
-				v[n++] = (p[k * 2] - ox) / w * 2 - 1;
-				v[n++] = (1 - (p[k * 2 + 1] - oy) / h * 2) * ys;
+				v[n++] = (p[k * 2] - ox) * invW - 1;
+				v[n++] = (1 - (p[k * 2 + 1] - oy) * invH) * ys;
 				v[n++] = k == 0 || k == 3 ? u0 : u1;
 				v[n++] = k < 2 ? v0 : v1;
+				v[n++] = mr;
+				v[n++] = mg;
+				v[n++] = mb;
+				v[n++] = ma;
+				v[n++] = ar;
+				v[n++] = ag;
+				v[n++] = ab;
+				v[n++] = aa;
 			}
 		}
 		var buffer:h3d.Buffer;
@@ -190,21 +218,25 @@ class DisplayRenderer {
 				if (flushBuffer != null) flushBuffer.dispose();
 				var room = 1024;
 				while (room < count) room *= 2;
-				flushBuffer = new h3d.Buffer(room, hxd.BufferFormat.XY_UV, [Dynamic]);
+				flushBuffer = new h3d.Buffer(room, QUAD_FORMAT, [Dynamic]);
 			}
 			flushBuffer.uploadFloats(v, 0, count);
 			buffer = flushBuffer;
 		} else {
-			var own = new hxd.FloatBuffer(count * 4);
-			for (i in 0...count * 4) own[i] = v[i];
-			buffer = h3d.Buffer.ofFloats(own, hxd.BufferFormat.XY_UV);
+			var own = new hxd.FloatBuffer(floatsNeeded);
+			for (i in 0...floatsNeeded) own[i] = v[i];
+			buffer = h3d.Buffer.ofFloats(own, QUAD_FORMAT);
 		}
 		range.source = buffer;
 		var zone:Array<Float> = null;
+		var zoneSet = false;
 		var empty = false;
-		for (i in 0...list.length) {
+		var i = 0;
+		var len = list.length;
+		while (i < len) {
 			var q = list[i];
-			if (i == 0 || q.clip != zone) {
+			if (!zoneSet || !sameClip(q.clip, zone)) {
+				zoneSet = true;
 				zone = q.clip;
 				empty = false;
 				if (zone == null) {
@@ -219,20 +251,36 @@ class DisplayRenderer {
 					}
 				}
 			}
-			if (empty) continue;
+			if (empty) {
+				i++;
+				continue;
+			}
 			var texture = q.layer != null ? q.layer.out : q.texture;
-			if (texture == null) continue;
-			shader.texture = texture;
+			if (texture == null) {
+				i++;
+				continue;
+			}
 			var mask = q.layer != null ? q.layer.mask : null;
+			var premul = q.premultiplied;
+			var smooth = q.smooth;
+			var j = i + 1;
+			while (j < len) {
+				var nq = list[j];
+				var ntex = nq.layer != null ? nq.layer.out : nq.texture;
+				var nmask = nq.layer != null ? nq.layer.mask : null;
+				if (ntex != texture || nmask != mask || nq.premultiplied != premul || nq.smooth != smooth
+					|| !sameClip(nq.clip, zone)) break;
+				j++;
+			}
+			shader.texture = texture;
 			shader.masked = mask != null;
 			if (mask != null) shader.maskTexture = mask;
-			shader.premultiplied = q.premultiplied;
-			texture.filter = q.smooth ? Linear : Nearest;
-			shader.mul.set(q.mul[0], q.mul[1], q.mul[2], q.mul[3]);
-			shader.add.set(q.add[0], q.add[1], q.add[2], q.add[3]);
+			shader.premultiplied = premul;
+			texture.filter = smooth ? Linear : Nearest;
 			range.start = i * 2;
-			range.count = 2;
+			range.count = (j - i) * 2;
 			fx.render();
+			i = j;
 		}
 		engine.setRenderZone();
 		if (buffer != flushBuffer) buffer.dispose();
@@ -243,20 +291,32 @@ class DisplayRenderer {
 	var flushFloats = new hxd.FloatBuffer();
 	var flushBuffer:h3d.Buffer;
 
+	function poolPut(t:h3d.mat.Texture):Void {
+		var key = (t.width << 16) | t.height;
+		var free = pool.get(key);
+		if (free == null) pool.set(key, free = []);
+		free.push(new PoolTex(t, frame));
+		poolBytes += t.width * t.height * 4.0;
+	}
+
 	function borrow(w:Int, h:Int):h3d.mat.Texture {
 		var free = pool.get((w << 16) | h);
-		var t = free != null && free.length > 0 ? free.pop() : null;
-		if (t == null) t = newTarget(w, h, true) else targetsPooled++;
+		var pt = free != null && free.length > 0 ? free.pop() : null;
+		var t:h3d.mat.Texture;
+		if (pt == null) {
+			t = newTarget(w, h, true);
+		} else {
+			t = pt.tex;
+			poolBytes -= t.width * t.height * 4.0;
+			targetsPooled++;
+		}
 		lent.push(t);
 		return t;
 	}
 
 	function giveBack(t:h3d.mat.Texture):Void {
 		if (!lent.remove(t)) return;
-		var key = (t.width << 16) | t.height;
-		var free = pool.get(key);
-		if (free == null) pool.set(key, free = []);
-		free.push(t);
+		poolPut(t);
 	}
 
 	static var scratchBack = Sys.getEnv("BH_PORT_SCRATCH_BACK") != "0";
@@ -400,8 +460,36 @@ class DisplayRenderer {
 		}
 		var oldTexts = [for (k => e in texts) if (frame - e.used > KEEP) k];
 		for (k in oldTexts) texts.remove(k);
-		for (free in pool) for (t in free) t.dispose();
-		pool = new Map();
+		// LRU-evict layer scratch pool instead of nuking every texture every 60 frames.
+		for (key => free in pool) {
+			var i = free.length;
+			while (--i >= 0) {
+				if (frame - free[i].used > KEEP) {
+					var pt = free[i];
+					free.splice(i, 1);
+					poolBytes -= pt.tex.width * pt.tex.height * 4.0;
+					pt.tex.dispose();
+				}
+			}
+		}
+		if (poolBytes > POOL_BUDGET) {
+			var allPool:Array<{key:Int, pt:PoolTex}> = [];
+			for (key => free in pool) for (pt in free) allPool.push({key: key, pt: pt});
+			allPool.sort((a, b) -> a.pt.used - b.pt.used);
+			for (item in allPool) {
+				if (poolBytes <= POOL_BUDGET * 0.75) break;
+				var free = pool.get(item.key);
+				if (free != null && free.remove(item.pt)) {
+					poolBytes -= item.pt.tex.width * item.pt.tex.height * 4.0;
+					item.pt.tex.dispose();
+				}
+			}
+		}
+		var oldMasks = [for (k => used in opaqueMaskUsed) if (frame - used > KEEP) k];
+		for (k in oldMasks) {
+			opaqueMasks.remove(k);
+			opaqueMaskUsed.remove(k);
+		}
 		var oldKeys = [for (k => e in layerKeys) if (frame - e.used > KEEP) k];
 		for (k in oldKeys) layerKeys.remove(k);
 		var oldLayers = [for (k => e in layerCaches) if (frame - e.used > KEEP) k];
@@ -409,13 +497,15 @@ class DisplayRenderer {
 			keepSpare(layerCaches.get(k));
 			layerCaches.remove(k);
 		}
-		var total = 0.0;
-		for (e in vectors) total += e.chainBytes();
+		var nonAtlas = 0.0;
+		for (e in vectors) nonAtlas += e.nonAtlasBytes();
+		var total = nonAtlas + atlas.residentBytes();
 		rasterBytes = total;
 		if (total > rasterBudget) {
 			var old:Array<{g:flash.display.Graphics, used:Int, bytes:Float}> = [];
 			for (k => e in vectors) if (frame - e.used > 2) old.push({g: k, used: e.used, bytes: e.chainBytes()});
 			rasterBudgetPass(total, old);
+			atlas.pruneEmptyPages(frame);
 		}
 		var oldDrawings:Array<String> = null;
 		for (k in textDrawings.keys()) {
@@ -523,7 +613,7 @@ class DisplayRenderer {
 		var shapedMask:flash.display.DisplayObject = null;
 		if (o.mask != null) {
 			var b = stageRef != null ? o.mask.getBounds(stageRef) : null;
-			if (b != null) clip = intersect(clip, [b.x, b.y, b.x + b.width, b.y + b.height]);
+			if (b != null) clip = intersectRect(clip, b.x, b.y, b.x + b.width, b.y + b.height);
 			if (rectangular(o.mask)) skip("mask (a rectangle)") else shapedMask = o.mask;
 		}
 		var filters:Array<flash.filters.BitmapFilter> = null;
@@ -590,6 +680,7 @@ class DisplayRenderer {
 	}
 
 	var opaqueMasks = new Map<flash.display.Graphics, flash.display.Graphics>();
+	var opaqueMaskUsed = new Map<flash.display.Graphics, Int>();
 
 	function opaque(g:flash.display.Graphics):flash.display.Graphics {
 		var shared = g.__shared();
@@ -598,7 +689,10 @@ class DisplayRenderer {
 		for (f in g.fills) if (f.paint.kind == port.engine.art.VectorRecord.Paint.SOLID && f.paint.alpha < 1) faint = true;
 		if (!faint) return g;
 		var held = opaqueMasks.get(g);
-		if (held != null && @:privateAccess held.__copiedVersion == g.__version) return held;
+		if (held != null && @:privateAccess held.__copiedVersion == g.__version) {
+			opaqueMaskUsed.set(g, frame);
+			return held;
+		}
 		var o = new flash.display.Graphics(null);
 		@:privateAccess {
 			o.bounds = g.bounds.clone();
@@ -614,6 +708,7 @@ class DisplayRenderer {
 		}
 		for (s in g.strokes) o.strokes.push(s);
 		opaqueMasks.set(g, o);
+		opaqueMaskUsed.set(g, frame);
 		return o;
 	}
 
@@ -696,13 +791,37 @@ class DisplayRenderer {
 			clip = saved;
 			return;
 		}
-		var l = new Layer(o, inner, filters, ox, oy, w, h, layerKey(o, inner, filters, ox, oy));
-		l.maskQuads = maskQuads;
+		var l = takeLayer(o, inner, filters, ox, oy, w, h, layerKey(o, inner, filters, ox, oy), maskQuads);
 		layers.push(l);
 		var q = takeQuad(null, ox, oy, ox + w, oy, ox + w, oy + h, ox, oy + h, false, mul, add, true, 0, null);
 		q.layer = l;
 		quads.push(q);
 		clip = saved;
+	}
+
+	function takeLayer(o:flash.display.DisplayObject, inner:Array<Quad>, filters:Array<flash.filters.BitmapFilter>,
+			ox:Float, oy:Float, w:Int, h:Int, key:String, maskQuads:Array<Quad>):Layer {
+		var l:Layer;
+		if (layersUsed < layerPool.length) {
+			l = layerPool[layersUsed];
+			l.object = o;
+			l.quads = inner;
+			l.filters = filters;
+			l.ox = ox;
+			l.oy = oy;
+			l.w = w;
+			l.h = h;
+			l.key = key;
+			l.out = null;
+			l.maskQuads = maskQuads;
+			l.mask = null;
+		} else {
+			l = new Layer(o, inner, filters, ox, oy, w, h, key);
+			l.maskQuads = maskQuads;
+			layerPool.push(l);
+		}
+		layersUsed++;
+		return l;
 	}
 
 	function layerKey(o:flash.display.DisplayObject, inner:Array<Quad>, filters:Array<flash.filters.BitmapFilter>,
@@ -830,21 +949,51 @@ class DisplayRenderer {
 		return "?|";
 	}
 
-	static function box(m:flash.geom.Matrix, x:Float, y:Float, w:Float, h:Float):Array<Float> {
-		var x0 = Math.POSITIVE_INFINITY, y0 = Math.POSITIVE_INFINITY, x1 = Math.NEGATIVE_INFINITY, y1 = Math.NEGATIVE_INFINITY;
-		for (p in [[x, y], [x + w, y], [x, y + h], [x + w, y + h]]) {
-			var px = m.a * p[0] + m.c * p[1] + m.tx, py = m.b * p[0] + m.d * p[1] + m.ty;
-			if (px < x0) x0 = px;
-			if (py < y0) y0 = py;
-			if (px > x1) x1 = px;
-			if (py > y1) y1 = py;
+	inline function takeClip(x0:Float, y0:Float, x1:Float, y1:Float):Array<Float> {
+		var c:Array<Float>;
+		if (clipsUsed < clipPool.length) {
+			c = clipPool[clipsUsed];
+			c[0] = x0;
+			c[1] = y0;
+			c[2] = x1;
+			c[3] = y1;
+		} else {
+			c = [x0, y0, x1, y1];
+			clipPool.push(c);
 		}
-		return [x0, y0, x1, y1];
+		clipsUsed++;
+		return c;
 	}
 
-	static function intersect(a:Array<Float>, b:Array<Float>):Array<Float> {
+	function box(m:flash.geom.Matrix, x:Float, y:Float, w:Float, h:Float):Array<Float> {
+		var xw = x + w, yh = y + h;
+		var ax = m.a * x + m.c * y + m.tx, ay = m.b * x + m.d * y + m.ty;
+		var bx = m.a * xw + m.c * y + m.tx, by = m.b * xw + m.d * y + m.ty;
+		var cx = m.a * x + m.c * yh + m.tx, cy = m.b * x + m.d * yh + m.ty;
+		var dx = m.a * xw + m.c * yh + m.tx, dy = m.b * xw + m.d * yh + m.ty;
+		var x0 = ax < bx ? ax : bx;
+		if (cx < x0) x0 = cx;
+		if (dx < x0) x0 = dx;
+		var x1 = ax > bx ? ax : bx;
+		if (cx > x1) x1 = cx;
+		if (dx > x1) x1 = dx;
+		var y0 = ay < by ? ay : by;
+		if (cy < y0) y0 = cy;
+		if (dy < y0) y0 = dy;
+		var y1 = ay > by ? ay : by;
+		if (cy > y1) y1 = cy;
+		if (dy > y1) y1 = dy;
+		return takeClip(x0, y0, x1, y1);
+	}
+
+	function intersect(a:Array<Float>, b:Array<Float>):Array<Float> {
 		if (a == null) return b;
-		return [Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])];
+		return takeClip(a[0] > b[0] ? a[0] : b[0], a[1] > b[1] ? a[1] : b[1], a[2] < b[2] ? a[2] : b[2], a[3] < b[3] ? a[3] : b[3]);
+	}
+
+	function intersectRect(a:Array<Float>, x0:Float, y0:Float, x1:Float, y1:Float):Array<Float> {
+		if (a == null) return takeClip(x0, y0, x1, y1);
+		return takeClip(a[0] > x0 ? a[0] : x0, a[1] > y0 ? a[1] : y0, a[2] < x1 ? a[2] : x1, a[3] < y1 ? a[3] : y1);
 	}
 
 	function bitmap(b:flash.display.Bitmap, m:flash.geom.Matrix, mul:Array<Float>, add:Array<Float>):Void {
@@ -1239,7 +1388,16 @@ private class Cached {
 	public function chainBytes():Float {
 		var bytes = 0.0, e = this;
 		while (e != null) {
-			if (e.texture != null) bytes += e.width * e.height * 4.0;
+			if (e.texture != null) bytes += e.slot != null ? (e.slot.w * e.slot.h * 4.0) : (e.width * e.height * 4.0);
+			e = e.next;
+		}
+		return bytes;
+	}
+
+	public function nonAtlasBytes():Float {
+		var bytes = 0.0, e = this;
+		while (e != null) {
+			if (e.texture != null && e.slot == null) bytes += e.width * e.height * 4.0;
 			e = e.next;
 		}
 		return bytes;
@@ -1269,19 +1427,38 @@ private class Range extends h3d.prim.Primitive {
 	}
 }
 
+private class PoolTex {
+	public var tex:h3d.mat.Texture;
+	public var used:Int;
+
+	public function new(tex:h3d.mat.Texture, used:Int) {
+		this.tex = tex;
+		this.used = used;
+	}
+}
+
 private class QuadShader extends h3d.shader.ScreenShader {
 	static var SRC = {
+		@input var colorInput : {
+			vMul : Vec4,
+			vAdd : Vec4,
+		};
 		@param var texture : Sampler2D;
-		@param var mul : Vec4;
-		@param var add : Vec4;
 		@const var premultiplied : Bool;
 		@const var masked : Bool;
 		@param var maskTexture : Sampler2D;
+		var vMulOut : Vec4;
+		var vAddOut : Vec4;
+		function vertex() {
+			output.position = vec4(input.position.x, input.position.y * flipY, 0, 1);
+			vMulOut = colorInput.vMul;
+			vAddOut = colorInput.vAdd;
+		}
 		function fragment() {
 			var t = texture.get(calculatedUV);
 			if( masked ) t *= maskTexture.get(calculatedUV).a;
 			if( premultiplied && t.a > 0 ) t = vec4(t.rgb / t.a, t.a);
-			var c = clamp(t * mul + add, vec4(0, 0, 0, 0), vec4(1, 1, 1, 1));
+			var c = clamp(t * vMulOut + vAddOut, vec4(0, 0, 0, 0), vec4(1, 1, 1, 1));
 			pixelColor = vec4(c.rgb * c.a, c.a);
 		}
 	};

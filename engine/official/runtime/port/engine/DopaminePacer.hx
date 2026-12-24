@@ -40,8 +40,8 @@ class DopaminePacer {
             now = DopaminePerf.nowSeconds();
         }
         nextDeadline += interval;
-        // Resync smoothly if a long external stall occurred (window drag, sleep, etc.)
-        if (nextDeadline < now - interval) {
+        // Resync cleanly if a stall pushed the next deadline into the past, avoiding catch-up burst oscillation
+        if (nextDeadline < now) {
             nextDeadline = now + interval;
         }
     }

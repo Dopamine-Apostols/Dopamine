@@ -13,10 +13,15 @@ class RasterAtlas {
 	var free = new Map<Int, Array<AtlasSlot>>();
 	public var slotsMade(default, null) = 0;
 	public var slotsReused(default, null) = 0;
+	public var pagesDisposed(default, null) = 0;
 	public var pageCount(get, never):Int;
 
 	function get_pageCount():Int
 		return pages.length;
+
+	public function residentBytes():Float {
+		return pages.length * (PAGE * PAGE * 4.0);
+	}
 
 	public function new() {}
 
@@ -27,6 +32,8 @@ class RasterAtlas {
 	public function alloc(w:Int, h:Int):AtlasSlot {
 		var s = take(w, h);
 		s.serial = ++serials;
+		s.pageObj.usedSlots++;
+		s.pageObj.emptyFrame = -1;
 		return s;
 	}
 
@@ -67,23 +74,53 @@ class RasterAtlas {
 	}
 
 	public function release(s:AtlasSlot):Void {
+		if (s.pageObj != null && s.pageObj.usedSlots > 0) s.pageObj.usedSlots--;
 		var key = (s.w << 16) | s.h;
 		var list = free.get(key);
 		if (list == null) free.set(key, list = []);
 		list.push(s);
 	}
+
+	/** Dispose empty pages (deferred 1 frame so retire+realloc in the same frame does not churn), keeping 1 warm page. */
+	public function pruneEmptyPages(frame:Int):Void {
+		if (pages.length <= 1) return;
+		var i = pages.length;
+		while (--i >= 0 && pages.length > 1) {
+			var p = pages[i];
+			if (p.usedSlots > 0) {
+				p.emptyFrame = -1;
+				continue;
+			}
+			if (p.emptyFrame < 0) {
+				p.emptyFrame = frame;
+				continue;
+			}
+			if (frame - p.emptyFrame < 1) continue;
+			// Remove all free slots belonging to this page before disposing its texture.
+			for (list in free) {
+				var j = list.length;
+				while (--j >= 0) if (list[j].pageObj == p) list.splice(j, 1);
+			}
+			pages.splice(i, 1);
+			p.texture.dispose();
+			pagesDisposed++;
+		}
+	}
 }
 
 class AtlasSlot {
 	public var page:h3d.mat.Texture;
+	@:allow(port.engine.art.RasterAtlas)
+	var pageObj:AtlasPage;
 	public var x:Int;
 	public var y:Int;
 	public var w:Int;
 	public var h:Int;
 	public var serial = 0;
 
-	public function new(page, x, y, w, h) {
+	public function new(page, pageObj, x, y, w, h) {
 		this.page = page;
+		this.pageObj = pageObj;
 		this.x = x;
 		this.y = y;
 		this.w = w;
@@ -93,6 +130,8 @@ class AtlasSlot {
 
 private class AtlasPage {
 	public var texture:h3d.mat.Texture;
+	public var usedSlots = 0;
+	public var emptyFrame = -1;
 	var shelves:Array<{y:Int, h:Int, x:Int}> = [];
 	var nextY = 0;
 
@@ -103,7 +142,7 @@ private class AtlasPage {
 	public function take(w:Int, h:Int):AtlasSlot {
 		for (s in shelves) {
 			if (s.h == h && s.x + w <= RasterAtlas.PAGE) {
-				var slot = new AtlasSlot(texture, s.x, s.y, w, h);
+				var slot = new AtlasSlot(texture, this, s.x, s.y, w, h);
 				s.x += w;
 				return slot;
 			}
@@ -112,6 +151,6 @@ private class AtlasPage {
 		var s = {y: nextY, h: h, x: w};
 		shelves.push(s);
 		nextY += h;
-		return new AtlasSlot(texture, 0, s.y, w, h);
+		return new AtlasSlot(texture, this, 0, s.y, w, h);
 	}
 }

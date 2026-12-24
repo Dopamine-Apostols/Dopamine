@@ -6,10 +6,11 @@ class SwfInflate {
     public static var workers:Int = {
         var n = Std.parseInt(Sys.getEnv("BH_PORT_SWF_THREADS") ?? "");
         if (n == null) {
-            var cpus = Std.parseInt(Sys.getEnv("NUMBER_OF_PROCESSORS") ?? "");
-            n = cpus == null ? 2 : cpus - 2;
+            var cpus = #if dopamine_official port.runtime.DopaminePerf.cpuCount() #else (Std.parseInt(Sys.getEnv("NUMBER_OF_PROCESSORS") ?? "") ?? 4) #end;
+            n = cpus - 2;
+            if (n < 2) n = 2;
         }
-        n < 0 ? 0 : n > 6 ? 6 : n;
+        n < 0 ? 0 : n > 8 ? 8 : n;
     };
     public static var threaded(default, null):Int = 0;
     public static var workerMs(default, null):Float = 0;

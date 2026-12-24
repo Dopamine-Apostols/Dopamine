@@ -36,7 +36,7 @@ class NcPresence {
 
     public static function tick():Void {
         var now = haxe.Timer.stamp();
-        if (!dirty && now - lastCheck < 2.0) return;
+        if (!dirty && now - lastCheck < 5.0) return;
         lastCheck = now;
         dirty = false;
 
@@ -48,7 +48,8 @@ class NcPresence {
             : try haxe.Json.stringify(bh.mods.discordpresence.DiscordPresenceMod.buildActivity())
               catch (_:Dynamic) '{"details":"In the menus · (Dopamined)","instance":false}';
 
-        if (json == lastJson && (!on || now - lastSent < 15.0)) return;
+        // Discord preserves active presence and native reconnect replays g_pending_json; skip identical payloads.
+        if (json == lastJson) return;
         lastJson = json;
         lastSent = now;
         var id = clientId();

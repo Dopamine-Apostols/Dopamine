@@ -76,6 +76,10 @@ private class MetalNative {
 	public static function set_ubo(isFrag:Int, slot:Int, bufId:Int):Void {}
 	public static function set_vertex_layout(packed:hl.Bytes):Void {}
 	public static function draw_indexed(ibufId:Int, is32:Bool, startIndex:Int, numTriangles:Int, instances:Int):Void {}
+	public static function set_cache_path(pathUtf8:hl.Bytes):Void {}
+	public static function flush_cache():Void {}
+	public static function cache_hits():Int return 0;
+	public static function cache_compiled():Int return 0;
 }
 
 /**
@@ -558,7 +562,10 @@ class MetalDriver extends Driver {
 
 	override public function allocTexture(t:h3d.mat.Texture):Texture {
 		var fmtId = toFmtId(t.format);
-		var fl = (t.flags.has(Cube) ? 1 : 0) | (t.flags.has(IsArray) ? 2 : 0) | (t.flags.has(Is3D) ? 4 : 0);
+		var fl = (t.flags.has(Cube) ? 1 : 0)
+			| (t.flags.has(IsArray) ? 2 : 0)
+			| (t.flags.has(Is3D) ? 4 : 0)
+			| (t.flags.has(Target) ? 8 : 0);
 		var hid = MetalNative.alloc_texture(t.width, t.height, t.layerCount, t.mipLevels, fmtId, fl);
 		if (hid <= 0) return null;
 		t.lastFrame = frame;
@@ -779,6 +786,19 @@ class MetalDriver extends Driver {
 	override public function onTextureBiasChanged(t:h3d.mat.Texture):Void {
 		if (t != null) MetalNative.set_depth_bias(t.depthBias, t.slopeScaledBias, t.depthClamp);
 	}
+
+	public static function setCachePath(path:String):Void {
+		if (path == null || path == "") return;
+		var b = haxe.io.Bytes.ofString(path + "\x00");
+		MetalNative.set_cache_path(b.getData());
+	}
+
+	public static function flushCache():Void {
+		MetalNative.flush_cache();
+	}
+
+	public static function cacheHits():Int return MetalNative.cache_hits();
+	public static function cacheCompiled():Int return MetalNative.cache_compiled();
 }
 
 #end

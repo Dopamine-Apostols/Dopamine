@@ -37,7 +37,8 @@ class DisplayObjectContainer extends flash.display.InteractiveObject {
 		if (child.parent != null) child.parent.removeChild(child);
 		__children.insert(index, child);
 		child.parent = this;
-		child.dispatchEvent(new flash.events.Event(flash.events.Event.ADDED, true));
+		if (flash.events.EventDispatcher.__addedListeners > 0)
+			child.dispatchEvent(new flash.events.Event(flash.events.Event.ADDED, true));
 		if (stage != null) linkStage(child, stage, onStageRoot(child));
 		return child;
 	}
@@ -49,18 +50,22 @@ class DisplayObjectContainer extends flash.display.InteractiveObject {
 	static function linkStage(object:flash.display.DisplayObject, stage:flash.display.Stage, root:flash.display.DisplayObject):Void {
 		object.stage = stage;
 		object.root = root;
-		object.dispatchEvent(new flash.events.Event(flash.events.Event.ADDED_TO_STAGE));
+		var dispatch = flash.events.EventDispatcher.__addedToStageListeners > 0;
+		if (dispatch) object.dispatchEvent(new flash.events.Event(flash.events.Event.ADDED_TO_STAGE));
 		if (Std.isOfType(object, DisplayObjectContainer)) {
 			var container:DisplayObjectContainer = cast object;
-			for (c in container.__children.copy()) if (c.parent == container) linkStage(c, stage, root);
+			var children = dispatch ? container.__children.copy() : container.__children;
+			for (c in children) if (c.parent == container) linkStage(c, stage, root);
 		}
 	}
 
 	static function unlinkStage(object:flash.display.DisplayObject):Void {
-		object.dispatchEvent(new flash.events.Event(flash.events.Event.REMOVED_FROM_STAGE));
+		var dispatch = flash.events.EventDispatcher.__removedFromStageListeners > 0;
+		if (dispatch) object.dispatchEvent(new flash.events.Event(flash.events.Event.REMOVED_FROM_STAGE));
 		if (Std.isOfType(object, DisplayObjectContainer)) {
 			var container:DisplayObjectContainer = cast object;
-			for (c in container.__children.copy()) if (c.parent == container) unlinkStage(c);
+			var children = dispatch ? container.__children.copy() : container.__children;
+			for (c in children) if (c.parent == container) unlinkStage(c);
 		}
 		object.stage = null;
 		object.root = null;
@@ -176,7 +181,8 @@ class DisplayObjectContainer extends flash.display.InteractiveObject {
 
 	public function removeChild(child:flash.display.DisplayObject):flash.display.DisplayObject {
 		if (child == null || child.parent != this) throw new flash.errors.ArgumentError("Error #2025: The supplied DisplayObject must be a child of the caller.");
-		child.dispatchEvent(new flash.events.Event(flash.events.Event.REMOVED, true));
+		if (flash.events.EventDispatcher.__removedListeners > 0)
+			child.dispatchEvent(new flash.events.Event(flash.events.Event.REMOVED, true));
 		if (child.stage != null) unlinkStage(child);
 		if (child.parent == this) {
 			__children.remove(child);

@@ -605,7 +605,7 @@ OPENFL_SOURCE_PATCHES: list[tuple[str, str, str, int, str]] = [
     ("openfl.utils.ByteArray",
      r"(\t\t\t__length = __allocated;\r?\n\t\t\}\r?\n)(\t\t#end\r?\n\r?\n\t\tposition = 0;)",
      r"\1\t\t#else" "\n"
-     "\t\tvar input = this.sub(0, __length);\n"
+     "\t\tvar input:Bytes = __length == __allocated ? this : this.sub(0, __length);\n"
      "\t\tvar bytes:Bytes = switch (algorithm)\n"
      "\t\t{\n"
      "\t\t\tcase CompressionAlgorithm.LZMA: throw new openfl.errors.IOError(\"LZMA is not supported by this engine\");\n"
@@ -617,6 +617,10 @@ OPENFL_SOURCE_PATCHES: list[tuple[str, str, str, int, str]] = [
      r"\2", 1,
      "``uncompress()`` did nothing without Lime, so the game's compressed tables (``ArchiveFile`` line 193, "
      "``Class_8.method_5551``) read as garbage on the new engine (\"Invalid allocation size\" at boot frame 25)"),
+    ("openfl.utils.ByteArray",
+     r"var bytes:Bytes = Bytes\.alloc\(\(\(size \+ 1\) \* 3\) >> 1\);",
+     "var bytes:Bytes = Bytes.alloc(__allocated == 0 && size >= 4096 ? size : ((size + 1) * 3) >> 1);", 1,
+     "avoid 1.5x over-allocation slack when a fresh ByteArray receives a large bulk read/blit (SWFs, ANMs, PNGs)"),
     ("openfl.text.TextFormat",
      r"(\t\treturn __cacheKey = '\$font\$size\$bold\$italic';\r?\n)",
      "\t\t#if lime\n\\1\t\t#else\n\t\treturn null;\n\t\t#end\n", 1,
@@ -899,7 +903,9 @@ HEAPS_PATCHES: dict[str, list[tuple[str, str]]] = {
         ("\t\t// loop\n", "\t\tport.engine.LoopTimes.events += haxe.Timer.stamp() - portEvents;\n\t\t// loop\n"),
         ("\t\t\tcur.driver.present();\n",
          "\t\t\tvar portPresent = haxe.Timer.stamp();\n\t\t\tcur.driver.present();\n"
-         "\t\t\tport.engine.LoopTimes.addPresent(haxe.Timer.stamp() - portPresent);\n"),
+         "\t\t\tvar portPresentEnd = haxe.Timer.stamp();\n"
+         "\t\t\tport.engine.LoopTimes.addPresent(portPresentEnd - portPresent);\n"
+         "\t\t\tif (port.engine.LoopTimes.onAfterPresent != null) port.engine.LoopTimes.onAfterPresent(portPresentEnd);\n"),
         ("\t\t\t\tmainThread.events.progress();\n",
          "\t\t\t\tvar portThread = haxe.Timer.stamp();\n\t\t\t\tmainThread.events.progress();\n"
          "\t\t\t\tport.engine.LoopTimes.threadEvents += haxe.Timer.stamp() - portThread;\n"),
@@ -920,10 +926,149 @@ HEAPS_PATCHES: dict[str, list[tuple[str, str]]] = {
          "\t\t\tvar portPad = haxe.Timer.stamp();\n\t\t\tp.d.update();\n"
          "\t\t\tport.engine.LoopTimes.pads += haxe.Timer.stamp() - portPad;"),
     ],
+    "h3d/impl/GlDriver.hx": [
+        ("public static var outOfMemoryCheck = #if js false #else true #end;",
+         "public static var outOfMemoryCheck = false;"),
+        ("\t\tcurShader = p;\n"
+         "\t\tcurBuffer = null;\n"
+         "\t\tfor( i in 0...boundTextures.length )\n"
+         "\t\t\tboundTextures[i] = null;",
+         "\t\tcurShader = p;\n"
+         "\t\tcurBuffer = null;"),
+        ("\t\tcase RGBA:\n"
+         "\t\t\t// default",
+         "\t\tcase RGBA:\n"
+         "\t\t\tif( t.portPacked4444 ) tt.internalFmt = 0x8056; // GL_RGBA4 (16-bit VRAM for BGRA_PACKED)"),
+        ("\t\tcase GL.RGBA8: GL.BGRA;",
+         "\t\tcase GL.RGBA8, 0x8056: GL.BGRA;"),
+        ("\tfunction expandStream(needed:Int) {\n"
+         "\t\tGL.finish();\n\n"
+         "\t\t// too much data in our tmp buffer, let's flush it\n"
+         "\t\tif( streamPos > (needed >> 1) && needed > 16 << 20 ) {\n"
+         "\t\t\tneeded -= streamPos;\n"
+         "\t\t\tstreamPos = 0;\n"
+         "\t\t\tif( needed < streamLen )\n"
+         "\t\t\t\treturn;\n"
+         "\t\t}",
+         "\tfunction expandStream(needed:Int) {\n"
+         "\t\t// Orphan streamBytes into streamKeep (freed after 2 frames) instead of stalling with GL.finish().\n"
+         "\t\tif( streamPos > (needed >> 1) && needed > 16 << 20 ) {\n"
+         "\t\t\tneeded -= streamPos;\n"
+         "\t\t\tstreamPos = 0;\n"
+         "\t\t\tif( streamBytes != null ) {\n"
+         "\t\t\t\tstreamKeep.push({ f : frame, b : streamBytes });\n"
+         "\t\t\t\tstreamBytes = new hl.Bytes(streamLen);\n"
+         "\t\t\t}\n"
+         "\t\t\tif( needed < streamLen )\n"
+         "\t\t\t\treturn;\n"
+         "\t\t}"),
+        ("\t\t\telse\n"
+         "\t\t\t\tgl.texImage2D(face, mipLevel, t.t.internalFmt, pixels.width, pixels.height, 0, getChannels(t.t), t.t.pixelFmt, stream);",
+         "\t\t\telse if( pixels.width == hxd.Math.imax(1, t.t.width >> mipLevel) && pixels.height == hxd.Math.imax(1, t.t.height >> mipLevel) )\n"
+         "\t\t\t\tgl.texSubImage2D(face, mipLevel, 0, 0, pixels.width, pixels.height, getChannels(t.t), t.t.pixelFmt, stream);\n"
+         "\t\t\telse\n"
+         "\t\t\t\tgl.texImage2D(face, mipLevel, t.t.internalFmt, pixels.width, pixels.height, 0, getChannels(t.t), t.t.pixelFmt, stream);"),
+        ("\tvar curShader : CompiledProgram;",
+         "\tvar curShader : CompiledProgram;\n\tvar portGlCacheKey : String = null;"),
+        ("\t\t\tp = new CompiledProgram();\n"
+         "\t\t\tvar glout = makeCompiler();\n"
+         "\t\t\tp.vertex = compileShader(glout,shader.vertex);\n"
+         "\t\t\tif( shader.fragment != null )\n"
+         "\t\t\t\tp.fragment = compileShader(glout,shader.fragment);\n"
+         "\n"
+         "\t\t\tp.p = gl.createProgram();\n"
+         "\t\t\t#if ((hlsdl || usegl) && !hlmesa)\n"
+         "\t\t\tif( glES == null && shader.fragment != null ) {\n"
+         "\t\t\t\tvar outCount = 0;\n"
+         "\t\t\t\tfor( v in shader.fragment.data.vars )\n"
+         "\t\t\t\t\tswitch( v.kind ) {\n"
+         "\t\t\t\t\tcase Output:\n"
+         "\t\t\t\t\t\tgl.bindFragDataLocation(p.p, outCount++, glout.varNames.exists(v.id) ? glout.varNames.get(v.id) : v.name);\n"
+         "\t\t\t\t\tdefault:\n"
+         "\t\t\t\t\t}\n"
+         "\t\t\t}\n"
+         "\t\t\t#end\n"
+         "\t\t\tgl.attachShader(p.p, p.vertex.s);\n"
+         "\t\t\tif( p.fragment != null )\n"
+         "\t\t\t\tgl.attachShader(p.p, p.fragment.s);\n"
+         "\t\t\tvar log = null;\n"
+         "\t\t\ttry {\n"
+         "\t\t\t\tgl.linkProgram(p.p);\n"
+         "\t\t\t\tif( gl.getProgramParameter(p.p, GL.LINK_STATUS) != cast 1 )\n"
+         "\t\t\t\t\tlog = gl.getProgramInfoLog(p.p);\n"
+         "\t\t\t} catch( e : Dynamic ) {\n"
+         "\t\t\t\tthrow \"Shader linkage error: \"+Std.string(e)+\" (\"+getDriverName(false)+\")\";\n"
+         "\t\t\t}\n"
+         "\t\t\tgl.deleteShader(p.vertex.s);\n"
+         "\t\t\tif( p.fragment != null )\n"
+         "\t\t\t\tgl.deleteShader(p.fragment.s);",
+         "\t\t\tp = new CompiledProgram();\n"
+         "\t\t\tvar glout = makeCompiler();\n"
+         "\t\t\tif( shader.vertex.code == null ) {\n"
+         "\t\t\t\tshader.vertex.code = glout.run(shader.vertex.data);\n"
+         "\t\t\t\t#if !heaps_compact_mem\n"
+         "\t\t\t\tshader.vertex.data.funs = null;\n"
+         "\t\t\t\t#end\n"
+         "\t\t\t}\n"
+         "\t\t\tif( shader.fragment != null && shader.fragment.code == null ) {\n"
+         "\t\t\t\tshader.fragment.code = glout.run(shader.fragment.data);\n"
+         "\t\t\t\t#if !heaps_compact_mem\n"
+         "\t\t\t\tshader.fragment.data.funs = null;\n"
+         "\t\t\t\t#end\n"
+         "\t\t\t}\n"
+         "\t\t\tp.p = gl.createProgram();\n"
+         "\t\t\tvar log = null;\n"
+         "\t\t\tvar portBinSrc = shader.vertex.code + \"\\n//---FRAG---\\n\" + (shader.fragment != null ? shader.fragment.code : \"\");\n"
+         "\t\t\tif( portGlCacheKey == null ) portGlCacheKey = getDriverName(true) + \":\";\n"
+         "\t\t\tvar portFromCache = #if (hlsdl && !hlmesa) port.engine.ShaderDiskCache.tryLoadGlProgram(p.p, portBinSrc, portGlCacheKey) #else false #end;\n"
+         "\t\t\tif( portFromCache ) {\n"
+         "\t\t\t\tp.vertex = new CompiledShader(null, shader.vertex.kind, shader.vertex);\n"
+         "\t\t\t\tif( shader.fragment != null )\n"
+         "\t\t\t\t\tp.fragment = new CompiledShader(null, shader.fragment.kind, shader.fragment);\n"
+         "\t\t\t} else {\n"
+         "\t\t\t\tp.vertex = compileShader(glout,shader.vertex);\n"
+         "\t\t\t\tif( shader.fragment != null )\n"
+         "\t\t\t\t\tp.fragment = compileShader(glout,shader.fragment);\n"
+         "\t\t\t\t#if ((hlsdl || usegl) && !hlmesa)\n"
+         "\t\t\t\tif( glES == null && shader.fragment != null ) {\n"
+         "\t\t\t\t\tvar outCount = 0;\n"
+         "\t\t\t\t\tfor( v in shader.fragment.data.vars )\n"
+         "\t\t\t\t\t\tswitch( v.kind ) {\n"
+         "\t\t\t\t\t\tcase Output:\n"
+         "\t\t\t\t\t\t\tgl.bindFragDataLocation(p.p, outCount++, glout.varNames.exists(v.id) ? glout.varNames.get(v.id) : v.name);\n"
+         "\t\t\t\t\t\tdefault:\n"
+         "\t\t\t\t\t\t}\n"
+         "\t\t\t\t}\n"
+         "\t\t\t\t#end\n"
+         "\t\t\t\tgl.attachShader(p.p, p.vertex.s);\n"
+         "\t\t\t\tif( p.fragment != null )\n"
+         "\t\t\t\t\tgl.attachShader(p.p, p.fragment.s);\n"
+         "\t\t\t\t#if (hlsdl && !hlmesa)\n"
+         "\t\t\t\tport.engine.ShaderDiskCache.prepareGlProgram(p.p);\n"
+         "\t\t\t\t#end\n"
+         "\t\t\t\ttry {\n"
+         "\t\t\t\t\tgl.linkProgram(p.p);\n"
+         "\t\t\t\t\tif( gl.getProgramParameter(p.p, GL.LINK_STATUS) != cast 1 )\n"
+         "\t\t\t\t\t\tlog = gl.getProgramInfoLog(p.p);\n"
+         "\t\t\t\t} catch( e : Dynamic ) {\n"
+         "\t\t\t\t\tthrow \"Shader linkage error: \"+Std.string(e)+\" (\"+getDriverName(false)+\")\";\n"
+         "\t\t\t\t}\n"
+         "\t\t\t\tgl.deleteShader(p.vertex.s);\n"
+         "\t\t\t\tif( p.fragment != null )\n"
+         "\t\t\t\t\tgl.deleteShader(p.fragment.s);\n"
+         "\t\t\t\t#if (hlsdl && !hlmesa)\n"
+         "\t\t\t\tif( log == null ) port.engine.ShaderDiskCache.saveGlProgram(p.p, portBinSrc, portGlCacheKey);\n"
+         "\t\t\t\t#end\n"
+         "\t\t\t}"),
+    ],
     "h3d/mat/Texture.hx": [
-        ("\tvar bits : Int;\n", "\tvar bits : Int;\n\tvar portMemIndex : Int = -1;\n"),
+        ("\tvar bits : Int;\n", "\tvar bits : Int;\n\tvar portMemIndex : Int = -1;\n\tpublic var portPacked4444 : Bool = false;\n"),
+        ("\t\tif( #if (usegl || hlsdl || js) true #else flags.has(Target) #end && (width != 1 || height != 1) ) {",
+         "\t\tif( #if dopamine_metal (!hxd.Window.USE_METAL || flags.has(Target)) #elseif (usegl || hlsdl || js) true #else flags.has(Target) #end && (width != 1 || height != 1) ) {"),
     ],
     "h3d/impl/MemoryManager.hx": [
+        ("\t\treturn size * t.layerCount;",
+         "\t\tif( t.portPacked4444 ) size >>= 1;\n\t\treturn size * t.layerCount;"),
         ("\t\tif( !textures.remove(t) ) return;\n\t\tdriver.disposeTexture(t);",
          "\t\tvar i = t.portMemIndex;\n"
          "\t\tif( i < 0 || i >= textures.length || textures[i] != t ) return;\n"

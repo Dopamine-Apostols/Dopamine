@@ -88,7 +88,20 @@ class HeapsMain extends hxd.App {
 	}
 
 	override function init():Void {
+		// Prevent Engine.begin() from issuing a duplicate full-screen clear before renderTick().
+		engine.backgroundColor = null;
 		makeStage();
+		LoopTimes.onAfterPresent = function(presentEnd:Float) {
+			if (lastTickAt >= 0) {
+				InputTiming.presented(presentEnd - lastTickAt, presentEnd);
+				fastTicks = presentEnd - lastTickAt < 0.001 ? fastTicks + 1 : 0;
+				lastTickAt = -1.0;
+			}
+			if (pacing && dopaminePacer.enabled) {
+				var paceFps = targetPaceFps();
+				if (paceFps > 0.0) dopaminePacer.waitForNextFrame(paceFps);
+			}
+		};
 		port.runtime.DopaminePerf.onExitFlush = function() {
 			InputTiming.flush(hxd.Window.getInstance().vsync);
 			BootLog.flush();
@@ -227,6 +240,10 @@ class HeapsMain extends hxd.App {
 		lastTickAt = haxe.Timer.stamp();
 	}
 
+	static var directPresentEnv:Bool = Sys.getEnv("DOPAMINE_DIRECT_PRESENT") != "0" && Sys.getEnv("BH_PORT_KEEP_PRESENTED") != "1";
+	static var traceGpuStateEnv:Bool = Sys.getEnv("BH_PORT_TRACE_GPU_STATE") == "1";
+	var prevFrameStage3DCleared:Bool = false;
+
 	function renderTick(e:h3d.Engine):Void {
 		GpuTrim.run(e);
 		if (probe != null) {
@@ -251,15 +268,18 @@ class HeapsMain extends hxd.App {
 			shot = (dir != null && dir != "" ? dir : ".") + "/" + named + ".png";
 		} else named = null;
 		pendingShot = null;
-		var directPresent = Sys.getEnv("DOPAMINE_DIRECT_PRESENT") != "0" && shot == null && !blackCheck && Sys.getEnv("BH_PORT_KEEP_PRESENTED") != "1";
+		var directPresent = directPresentEnv && shot == null && !blackCheck;
 		if (directPresent) {
-			e.clear(e.backgroundColor != null ? e.backgroundColor : 0xFF000000, 1, 0);
+			if (gpu != null) gpu.beginFrame();
+			if (!prevFrameStage3DCleared) e.clear(0xFF000000);
 			runGameFrame();
+			prevFrameStage3DCleared = gpu != null && gpu.clearedBackbuffer;
 			return;
 		}
+		prevFrameStage3DCleared = false;
 		var target = frameTarget(e);
 		e.pushTarget(target);
-		e.clear(e.backgroundColor != null ? e.backgroundColor : 0xFF000000, 1, 0);
+		e.clear(0xFF000000);
 		var rastersBefore = DisplayRenderer.rasters;
 		runGameFrame();
 		#if dopamine_official
@@ -420,6 +440,12 @@ class HeapsMain extends hxd.App {
 		var menu:Dynamic = manager != null ? Reflect.field(manager, "var_10617") : null;
 		if (menu == null || Reflect.getProperty(menu, "isActive") != true) return;
 		menuReached = true;
+		ShaderDiskCache.flush();
+		port.runtime.swf.SwfSpill.flushIndex();
+		// Reclaim transient boot load-set garbage once before entering menus/matches
+		#if hl
+		hl.Gc.major();
+		#end
 		log("boot: main menu reached at frame " + frames + ", " + Std.int((now - firstFrameAt) * 1000)
 			+ " ms after the first frame (focused " + focusedScreen() + ")");
 	}
@@ -645,12 +671,13 @@ class HeapsMain extends hxd.App {
 
 	override function update(dt:Float):Void {
 		var now = haxe.Timer.stamp();
-		if (lastTickAt >= 0) InputTiming.presented(now - lastTickAt, now);
-		if (lastTickAt >= 0) fastTicks = now - lastTickAt < 0.001 ? fastTicks + 1 : 0;
+		if (lastTickAt >= 0) {
+			InputTiming.presented(now - lastTickAt, now);
+			fastTicks = now - lastTickAt < 0.001 ? fastTicks + 1 : 0;
+			lastTickAt = -1.0;
+		}
 		var paceFps = targetPaceFps();
-		if (pacing && dopaminePacer.enabled) {
-			if (paceFps > 0.0) dopaminePacer.waitForNextFrame(paceFps);
-		} else if (pacing && paceFps > 0.0) {
+		if (pacing && !dopaminePacer.enabled && paceFps > 0.0) {
 			var due = pacer.due(now, paceFps);
 			if (!due) return;
 		}
@@ -791,7 +818,7 @@ class HeapsMain extends hxd.App {
 			log(progress());
 		}
 		if (!menuReached) menuCheck(now);
-		if (frames % 1200 == 0) {
+		if (frames % 1200 == 0 && (maxRunSeconds > 0.0 || traceGpuStateEnv)) {
 			log(port.runtime.DopaminePerf.summaryLine());
 			log("gpu at frame " + frames + ": ticks per game frame " + Math.round(ticks / Math.max(1, frames - ticksFrames) * 10) / 10
 				+ " (idle waits " + throttledTicks + "); " + gpuState() + "; shaders from the cache " + ShaderDiskCache.hits
@@ -805,6 +832,8 @@ class HeapsMain extends hxd.App {
 			log(port.runtime.DopaminePerf.summaryLine());
 			log("boot: completed BH_PORT_SECONDS=" + maxRunSeconds + " at frame " + frames);
 			port.runtime.DopaminePerf.flushAllForExit();
+			ShaderDiskCache.flush();
+			port.runtime.swf.SwfSpill.flushIndex();
 			flash.desktop.NativeApplication.nativeApplication.exit(0);
 		}
 	}

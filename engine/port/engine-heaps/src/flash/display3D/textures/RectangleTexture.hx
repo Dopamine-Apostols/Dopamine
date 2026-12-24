@@ -27,6 +27,14 @@ class RectangleTexture extends flash.display3D.textures.TextureBase {
 
 	public function uploadFromTypedArray(data:Dynamic):Void {}
 
+	public function clearCpuData():Void {
+		if (source != null) {
+			source.dispose();
+			source = null;
+		}
+		bytes = null;
+	}
+
 	public function new(context:flash.display3D.Context3D, width:Int, height:Int, format:String, optimizeForRenderToTexture:Bool) {
 		super(context);
 		sized(width, height, format);

@@ -18,9 +18,9 @@ class SwfShape {
     public static function draw(g:Graphics, r:SwfReader, code:Int, ?bitmapOf:Int->openfl.display.BitmapData):Void {
         bitmaps = bitmapOf;
         r.u16();
-        r.rect();
+        r.skipRect();
         if (code == 83) {
-            r.rect();
+            r.skipRect();
             r.u8();
         }
         var withAlpha = code == 32 || code == 83;
@@ -103,7 +103,7 @@ class SwfShape {
     public static function drawText(g:Graphics, r:SwfReader, code:Int,
             glyphOf:(Int, Int) -> {reader:SwfReader, em:Float}):Void {
         r.u16();
-        r.rect();
+        r.skipRect();
         var m = r.matrix();
         var glyphBits = r.u8(), advanceBits = r.u8();
         var font = -1, color = 0, alpha = 1.0, height = 0, x = 0, y = 0;
@@ -183,11 +183,11 @@ class SwfShape {
         bitmaps = bitmapOf;
         var t = ratio / 65535;
         r.u16();
-        r.rect();
-        r.rect();
+        r.skipRect();
+        r.skipRect();
         if (code == 84) {
-            r.rect();
-            r.rect();
+            r.skipRect();
+            r.skipRect();
             r.u8();
         }
         var offset = r.u32();

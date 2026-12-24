@@ -23,23 +23,29 @@ class TextPaths {
             var index = glyph.index;
             if (index < 0 || index >= outlines.length) continue;
             var ox = glyph.x, oy = glyph.y;
-            for (contour in outlines[index].contours) {
-                var first = contour[0];
-                var cx = ox + first.x * scale, cy = oy - first.y * scale;
+            var gObj = outlines[index];
+            var nc = gObj.contourCount();
+            var pOff = gObj.pointsOffset();
+            for (ci in 0...nc) {
+                var n = gObj.contourLength(ci);
+                if (n < 2) {
+                    pOff += n * 4;
+                    continue;
+                }
+                var cx = ox + gObj.pointXAt(pOff) * scale, cy = oy - gObj.pointYAt(pOff) * scale;
                 cairo.moveTo(cx, cy);
                 var i = 1;
-                var n = contour.length;
                 while (i <= n) {
-                    var p = contour[i % n];
-                    if (p.on) {
-                        cx = ox + p.x * scale;
-                        cy = oy - p.y * scale;
+                    var iOff = pOff + (i % n) * 4;
+                    if (gObj.pointOnAt(iOff)) {
+                        cx = ox + gObj.pointXAt(iOff) * scale;
+                        cy = oy - gObj.pointYAt(iOff) * scale;
                         cairo.lineTo(cx, cy);
                         i++;
                     } else {
-                        var q = contour[(i + 1) % n];
-                        var px = ox + p.x * scale, py = oy - p.y * scale;
-                        var qx = ox + q.x * scale, qy = oy - q.y * scale;
+                        var qOff = pOff + ((i + 1) % n) * 4;
+                        var px = ox + gObj.pointXAt(iOff) * scale, py = oy - gObj.pointYAt(iOff) * scale;
+                        var qx = ox + gObj.pointXAt(qOff) * scale, qy = oy - gObj.pointYAt(qOff) * scale;
                         cairo.curveTo(cx + (px - cx) * 2 / 3, cy + (py - cy) * 2 / 3, qx + (px - qx) * 2 / 3,
                             qy + (py - qy) * 2 / 3, qx, qy);
                         cx = qx;
@@ -48,6 +54,7 @@ class TextPaths {
                     }
                 }
                 cairo.closePath();
+                pOff += n * 4;
             }
         }
         cairo.antialias = RasterRelease.fillAntialias;

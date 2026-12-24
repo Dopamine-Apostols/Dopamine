@@ -1,8 +1,12 @@
 package port.engine;
 
 class Display {
+	static var cachedRenderer:Null<String> = null;
 	public static var renderer(get, never):String;
-	static function get_renderer():String return runningRenderer();
+	static function get_renderer():String {
+		if (cachedRenderer == null) cachedRenderer = runningRenderer();
+		return cachedRenderer;
+	}
 
 	static function runningRenderer():String {
 		#if dx12

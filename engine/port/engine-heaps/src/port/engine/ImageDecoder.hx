@@ -3,7 +3,13 @@ package port.engine;
 class ImageDecoder {
 	public static var workers:Int = {
 		var n = Std.parseInt(Sys.getEnv("BH_PORT_DECODE_THREADS"));
-		n == null || n < 0 ? 0 : n;
+		if (n == null) {
+			var cpus = #if dopamine_official port.runtime.DopaminePerf.cpuCount() #else (Std.parseInt(Sys.getEnv("NUMBER_OF_PROCESSORS") ?? "") ?? 4) #end;
+			n = cpus >> 1;
+			if (n < 2) n = 2;
+			if (n > 4) n = 4;
+		}
+		n < 0 ? 0 : (n > 8 ? 8 : n);
 	};
 	public static var threaded(default, null):Int = 0;
 
@@ -36,11 +42,10 @@ class ImageDecoder {
 			var job = jobs.pop(true);
 			var data = job.bytes.getData(), out = job.out.getData();
 			var length = job.bytes.length, w = job.width, h = job.height;
-			hl.Gc.blocking(true);
+			// hl.Format.decodePNG/decodeJPG already wrap libpng/turbojpeg in hl_blocking(true/false).
 			var ok = job.png
 				? hl.Format.decodePNG(data, length, out, w, h, w * 4, hl.Format.PixelFormat.BGRA, 0)
 				: hl.Format.decodeJPG(data, length, out, w, h, w * 4, hl.Format.PixelFormat.BGRA, 0);
-			hl.Gc.blocking(false);
 			job.ok = ok;
 			results.add(job);
 		}

@@ -64,13 +64,20 @@ class BuiltinExtensions {
                         return false;
                     });
                 } else {
+                    var lastPumpAt = 0.0;
                     Pump.add(() -> {
+                        if (fired) {
+                            var now = haxe.Timer.stamp();
+                            if (now - lastPumpAt < 0.2) return true;
+                            lastPumpAt = now;
+                        }
                         NcSteamAir.pump();
                         if (!fired) {
                             var ev = NcSteamAir.takeEvent();
                             if (ev != 0) {
                                 impl.status("1", ev == 1 ? "1" : (ev == 3 ? "3" : (ev == 6 ? "6" : "2")));
                                 fired = true;
+                                lastPumpAt = haxe.Timer.stamp();
                             }
                         }
                         return true;

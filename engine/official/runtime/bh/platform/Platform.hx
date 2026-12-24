@@ -76,8 +76,14 @@ class Platform {
         var flags:UInt = core != null ? port.runtime.As3.toUInt(core.mGameState) : 0;
         var was = matchRunning;
         matchRunning = runningIn(to, flags);
+        port.runtime.DopaminePerf.setInMatch(matchRunning);
         if (matchRunning && !was) Hooks.matchStarted.fire0();
-        else if (was && !matchRunning) Hooks.matchEnded.fire1(to);
+        else if (was && !matchRunning) {
+            Hooks.matchEnded.fire1(to);
+            if (port.runtime.DopaminePerf.consumeDeferredGc()) {
+                openfl.system.System.gc();
+            }
+        }
     }
 
     public static function dataPath(name:String):String {
