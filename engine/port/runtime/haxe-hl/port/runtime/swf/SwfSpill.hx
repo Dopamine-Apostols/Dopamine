@@ -15,11 +15,12 @@ class SwfSpill {
     public static var metaHits(default, null):Int = 0;
     public static var reads(default, null):Int = 0;
     public static var waitMs(default, null):Float = 0;
+    public static var readMs(default, null):Float = 0;
 
     static inline var FLUSH_BYTES = 8 << 20;
     static inline var MAX_PERSISTENT_BYTES = 1024 << 20;
     static inline var MAX_META_BYTES = 256 << 20;
-    static inline var INDEX_HEADER = "DSPILL3";
+    static inline var INDEX_HEADER = "DSPILL4";
 
     static var out:sys.io.FileOutput = null;
     static var input:sys.io.FileInput = null;
@@ -252,11 +253,13 @@ class SwfSpill {
                 }
             }
         }
+        var readStart = Sys.time();
         if (!persistable && sharedPath != null && at + length <= sharedSize) {
             if (sharedInput == null) sharedInput = sys.io.File.read(sharedPath, true);
             sharedInput.seek(at, sys.io.FileSeek.SeekBegin);
             var bytes = Bytes.alloc(length);
             sharedInput.readFullBytes(bytes, 0, length);
+            readMs += (Sys.time() - readStart) * 1000;
             return bytes;
         }
         if (input == null) input = sys.io.File.read(path, true);
@@ -264,6 +267,7 @@ class SwfSpill {
         input.seek(filePos, sys.io.FileSeek.SeekBegin);
         var bytes = Bytes.alloc(length);
         input.readFullBytes(bytes, 0, length);
+        readMs += (Sys.time() - readStart) * 1000;
         return bytes;
     }
 
@@ -316,7 +320,7 @@ class SwfSpill {
     }
 
     static function tryAcquireLock(dir:String):Bool {
-        lockPath = haxe.io.Path.join([dir, "swf-spill-v3.lock"]);
+        lockPath = haxe.io.Path.join([dir, "swf-spill-v4.lock"]);
         try {
             if (sys.FileSystem.exists(lockPath)) {
                 var st = sys.FileSystem.stat(lockPath);
@@ -403,13 +407,15 @@ class SwfSpill {
             if (dir == null || dir == "") dir = haxe.io.Path.join([port.runtime.services.Launch.storageDirectory(), "BhPort", "Cache"]);
             sys.FileSystem.createDirectory(dir);
             instanceTag = Std.string(Std.int(Sys.time() * 1000)) + "_" + Std.string(Std.random(1000000));
-            // Clean up legacy per-launch swf-shapes-* / v1 / v2 spill files and only stale (>24h) instance-private files.
+            // Clean up legacy per-launch swf-shapes-* / v1 / v2 / v3 spill files and only stale (>24h) instance-private files.
             var nowSec = Date.now().getTime() / 1000.0;
             for (name in sys.FileSystem.readDirectory(dir)) {
                 if (StringTools.startsWith(name, "swf-shapes-")
                     || StringTools.startsWith(name, "swf-spill-v1.")
                     || StringTools.startsWith(name, "swf-spill-v2.")
-                    || StringTools.startsWith(name, "swf-meta-v2.")) {
+                    || StringTools.startsWith(name, "swf-meta-v2.")
+                    || StringTools.startsWith(name, "swf-spill-v3.")
+                    || StringTools.startsWith(name, "swf-meta-v3.")) {
                     try sys.FileSystem.deleteFile(haxe.io.Path.join([dir, name])) catch (_:Dynamic) {}
                 } else if (StringTools.startsWith(name, "swf-spill-inst-")) {
                     var fp = haxe.io.Path.join([dir, name]);
@@ -419,9 +425,9 @@ class SwfSpill {
                     } catch (_:Dynamic) {}
                 }
             }
-            sharedPath = haxe.io.Path.join([dir, "swf-spill-v3.bin"]);
-            metaPath = haxe.io.Path.join([dir, "swf-meta-v3.bin"]);
-            indexPath = haxe.io.Path.join([dir, "swf-spill-v3.idx"]);
+            sharedPath = haxe.io.Path.join([dir, "swf-spill-v4.bin"]);
+            metaPath = haxe.io.Path.join([dir, "swf-meta-v4.bin"]);
+            indexPath = haxe.io.Path.join([dir, "swf-spill-v4.idx"]);
             var allowPersist = Sys.getEnv("BH_PORT_SPILL_PERSIST") != "0";
             persistable = allowPersist && tryAcquireLock(dir);
             var reuse = allowPersist && tryLoadPersistent(!persistable);

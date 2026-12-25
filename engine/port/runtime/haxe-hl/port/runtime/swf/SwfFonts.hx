@@ -86,24 +86,25 @@ class SwfFonts {
         var pending = lazyRefs.get(name);
         if (pending != null) {
             lazyRefs.remove(name);
-            for (ref in pending) materializeRef(name, ref);
+            materializeFamily(name, pending);
         }
         return layout.get(name);
     }
 
-    /** Pre-warm compact UI font families once after boot so menu transitions never stall parsing DefineFont3. */
+    /** Pre-warm embedded font families once after boot so menu transitions never stall parsing DefineFont3. */
     public static function prewarmUiFonts():Void {
+        var lowRam = Sys.getEnv("BH_PORT_LOW_RAM") == "1";
         var names = [for (k in lazyRefs.keys()) k];
         for (name in names) {
             var pending = lazyRefs.get(name);
             if (pending == null) continue;
-            var totalBytes = 0;
-            for (ref in pending) totalBytes += ref.tag != null ? ref.tag.length : 0;
-            // Skip multi-megabyte CJK/multi-script fallback packs unless actually requested; warm all Latin/UI fonts.
-            if (totalBytes <= 262144) {
-                lazyRefs.remove(name);
-                for (ref in pending) materializeRef(name, ref);
+            if (lowRam) {
+                var totalBytes = 0;
+                for (ref in pending) totalBytes += ref.tag != null ? ref.tag.length : 0;
+                if (totalBytes > 262144) continue;
             }
+            lazyRefs.remove(name);
+            materializeFamily(name, pending);
         }
     }
 
@@ -120,14 +121,24 @@ class SwfFonts {
         return [for (k in keys) names.get(k)];
     }
 
-    static function materializeRef(name:String, ref:LazyFontRef):Void {
+    static function materializeFamily(name:String, pending:Array<LazyFontRef>):Void {
+        var added = false;
+        for (ref in pending) {
+            if (materializeRef(name, ref, true)) added = true;
+        }
+        if (added) register(name);
+    }
+
+    static function materializeRef(name:String, ref:LazyFontRef, deferRegister:Bool = false):Bool {
         var r = try ref.library.reader(ref.tag) catch (_:Dynamic) null;
-        if (r == null) return;
-        var partCodes = add(name, r);
+        if (r == null) return false;
+        var added = false;
+        var partCodes = addInternal(name, r, deferRegister, function(a) added = a);
         if (partCodes != null && ref.zoneTag != null) {
             var zr = try ref.library.reader(ref.zoneTag) catch (_:Dynamic) null;
             if (zr != null) addZones(name, partCodes, zr);
         }
+        return added;
     }
 
     public static function addZones(name:String, codes:Array<Int>, r:SwfReader):Void {
@@ -151,6 +162,10 @@ class SwfFonts {
     }
 
     public static function add(name:String, r:SwfReader):Array<Int> {
+        return addInternal(name, r, false, null);
+    }
+
+    static function addInternal(name:String, r:SwfReader, deferRegister:Bool, onAdded:Null<Bool->Void>):Array<Int> {
         var part = try SwfFont.parse(r) catch (_:Dynamic) null;
         if (part == null) return null;
         if (!metaByName.exists(name)) metaByName.set(name, new FontMeta(name, part.bold, part.italic));
@@ -169,8 +184,9 @@ class SwfFonts {
         }
         if (adds) {
             parts.get(name).push(part);
-            register(name);
+            if (!deferRegister) register(name);
         }
+        if (onAdded != null) onAdded(adds);
         return part.codes;
     }
 

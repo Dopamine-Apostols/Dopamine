@@ -25,6 +25,8 @@ class SwfLibrary {
     public static var parseMs(default, null):Float = 0;
     public static var inflateMs(default, null):Float = 0;
     public static var spillMs(default, null):Float = 0;
+    public static var shapeMs(default, null):Float = 0;
+    public static var paletteMs(default, null):Float = 0;
 
     public static function tryFromCache(sourceKey:String, ?name:String):Null<SwfLibrary> {
         if (sourceKey == null || sourceKey == "") return null;
@@ -105,7 +107,7 @@ class SwfLibrary {
 
     function encodeMeta():Bytes {
         var out = new haxe.io.BytesOutput();
-        out.writeInt32(0x334D4653); // 'SFM3'
+        out.writeInt32(0x344D4653); // 'SFM4'
         out.writeDouble(frameRate);
         out.writeInt32(tagCount);
         out.writeByte(hasStaticText ? 1 : 0);
@@ -181,7 +183,7 @@ class SwfLibrary {
         try {
             var totalLen = meta.length;
             var inp = new haxe.io.BytesInput(meta);
-            if (inp.readInt32() != 0x334D4653) return false;
+            if (inp.readInt32() != 0x344D4653) return false;
             frameRate = inp.readDouble();
             tagCount = inp.readInt32();
             hasStaticText = inp.readByte() != 0;
@@ -273,15 +275,36 @@ class SwfLibrary {
         return new SwfReader(body, tag.pos, tag.pos + tag.length);
     }
 
+    function keepShapesInline():Bool {
+        if (Sys.getEnv("BH_PORT_LOW_RAM") == "1") return false;
+        if (name != null && name != "") {
+            var lower = name.toLowerCase();
+            if (lower.indexOf("ui_") >= 0 || lower.indexOf("brawlhallaair") >= 0
+                || lower.indexOf("hud") >= 0 || lower.indexOf("menu") >= 0
+                || lower.indexOf("screen") >= 0) return true;
+        }
+        if (fonts.keys().hasNext() || hasStaticText) return true;
+        for (id in dictionary.keys()) {
+            var c = dictionary.get(id).code;
+            if (c == 37 || c == 11 || c == 33) return true;
+        }
+        for (k in symbols.keys()) {
+            if (StringTools.startsWith(k, "a_Screen") || StringTools.startsWith(k, "UI_")
+                || StringTools.startsWith(k, "a_UI") || StringTools.startsWith(k, "a_HUD")) return true;
+        }
+        return false;
+    }
+
     function spill(key:String):Bool {
+        var inlineShapes = keepShapesInline();
         var toSpill:Array<TagRef> = [];
         for (id in dictionary.keys()) {
             var tag = dictionary.get(id);
             switch (tag.code) {
-                // Only spill large vector shape tags (2/22/32/83); keep bitmaps, fonts, and morphs in RAM
+                // Spill non-UI vector shape tags (2/22/32/83); keep UI SWF shapes, bitmaps, fonts, and morphs in RAM
                 // so menu/scoreboard/lobby transitions never trigger synchronous disk reads or font parses.
                 case 2 | 22 | 32 | 83:
-                    if (tag.length > 0) toSpill.push(tag);
+                    if (!inlineShapes && tag.length > 0) toSpill.push(tag);
                 case 48:
                     if (!hasStaticText) {
                         tag.pos = 0;
@@ -803,6 +826,7 @@ class SwfLibrary {
 
     public function palette(className:String):Array<Dynamic> {
         if (palettes == null) {
+            var palStart = Sys.time();
             palettes = new FastStringMap();
             for (block in abcBlocks) {
                 try {
@@ -812,6 +836,7 @@ class SwfLibrary {
                     paletteErrors++;
                 }
             }
+            paletteMs += (Sys.time() - palStart) * 1000;
         }
         return palettes.get(className);
     }
@@ -927,6 +952,7 @@ class SwfLibrary {
     public function shape(id:Int):openfl.display.Shape {
         var template = shapeTemplates.get(id);
         if (template == null) {
+            var shapeStart = Sys.time();
             var tag = dictionary.get(id);
             if (tag == null || !(tag.code == 2 || tag.code == 22 || tag.code == 32 || tag.code == 83 || tag.code == 11
                 || tag.code == 33)) return null;
@@ -949,6 +975,7 @@ class SwfLibrary {
                 shapeErrors++;
                 drawn = null;
             }
+            shapeMs += (Sys.time() - shapeStart) * 1000;
             if (drawn == null) return null;
             if (tag.code != 11 && tag.code != 33) tagBounds(drawn.graphics, b);
             trim(drawn.graphics);

@@ -33,6 +33,8 @@ class SwfShape {
         var starts:Array<Int> = [];
         var x = 0, y = 0;
         var fill0 = 0, fill1 = 0, line = 0;
+        var savedEdges = Edge.usedCount;
+        try {
         while (true) {
             if (r.ub(1) == 0) {
                 var newStyles = r.ub(1), lineStyle = r.ub(1), f1 = r.ub(1), f0 = r.ub(1), moveTo = r.ub(1);
@@ -49,6 +51,7 @@ class SwfShape {
                     groups++;
                     starts.push(commandCount(g));
                     group.draw(g);
+                    Edge.usedCount = savedEdges;
                     r.seek(r.pos);
                     group = new Group(readFills(r, code, withAlpha), readLines(r, code, withAlpha));
                     fillBits = r.ub(4);
@@ -66,7 +69,7 @@ class SwfShape {
                 } else {
                     dx = r.sb(bits);
                 }
-                group.add(new Edge(x, y, x, y, x + dx, y + dy, false), fill0, fill1, line);
+                group.addEdge(x, y, x, y, x + dx, y + dy, false, fill0, fill1, line);
                 x += dx;
                 y += dy;
             } else {
@@ -75,13 +78,18 @@ class SwfShape {
                 var cy = y + r.sb(bits);
                 var ax = cx + r.sb(bits);
                 var ay = cy + r.sb(bits);
-                group.add(new Edge(x, y, cx, cy, ax, ay, true), fill0, fill1, line);
+                group.addEdge(x, y, cx, cy, ax, ay, true, fill0, fill1, line);
                 x = ax;
                 y = ay;
             }
         }
         starts.push(commandCount(g));
         group.draw(g);
+        } catch (err:Dynamic) {
+            Edge.usedCount = savedEdges;
+            throw err;
+        }
+        Edge.usedCount = savedEdges;
         g.__portAdditive = true;
         g.__portGroups = groups > 1 ? starts : null;
         if (groups > 1) multiGroup++;
@@ -206,6 +214,8 @@ class SwfShape {
         var sx = 0, sy = 0, ex = 0, ey = 0;
         var fill0 = 0, fill1 = 0, line = 0;
         inline function lerp(a:Float, b:Float):Int return Math.round(a + (b - a) * t);
+        var savedEdges = Edge.usedCount;
+        try {
         for (s in start) {
             if (s.kind == 0) {
                 if (s.hasStyles) {
@@ -241,13 +251,18 @@ class SwfShape {
             var x0 = lerp(sx, ex), y0 = lerp(sy, ey);
             var x1 = lerp(s.x1, e.x1), y1 = lerp(s.y1, e.y1);
             var cx = curved ? lerp(scx, ecx) : x0, cy = curved ? lerp(scy, ecy) : y0;
-            group.add(new Edge(x0, y0, cx, cy, x1, y1, curved), fill0, fill1, line);
+            group.addEdge(x0, y0, cx, cy, x1, y1, curved, fill0, fill1, line);
             sx = s.x1;
             sy = s.y1;
             ex = e.x1;
             ey = e.y1;
         }
         group.draw(g);
+        } catch (err:Dynamic) {
+            Edge.usedCount = savedEdges;
+            throw err;
+        }
+        Edge.usedCount = savedEdges;
         g.__portAdditive = true;
         g.__portGroups = null;
         morphsDrawn++;
@@ -499,6 +514,9 @@ private class MorphRecord {
 }
 
 private class Edge {
+    public static var pool:Array<Edge> = [];
+    public static var usedCount:Int = 0;
+
     public var x0:Int;
     public var y0:Int;
     public var cx:Int;
@@ -519,8 +537,25 @@ private class Edge {
         this.curved = curved;
     }
 
-    public function reversed():Edge {
-        return new Edge(x1, y1, cx, cy, x0, y0, curved);
+    public static inline function take(x0:Int, y0:Int, cx:Int, cy:Int, x1:Int, y1:Int, curved:Bool):Edge {
+        var e:Edge;
+        if (usedCount < pool.length) {
+            e = pool[usedCount++];
+            e.x0 = x0;
+            e.y0 = y0;
+            e.cx = cx;
+            e.cy = cy;
+            e.x1 = x1;
+            e.y1 = y1;
+            e.curved = curved;
+            e.used = 0;
+            e.nextAtStart = null;
+        } else {
+            e = new Edge(x0, y0, cx, cy, x1, y1, curved);
+            pool.push(e);
+            usedCount++;
+        }
+        return e;
     }
 }
 
@@ -535,10 +570,13 @@ private class Group {
         this.lines = lines;
     }
 
-    public function add(edge:Edge, fill0:Int, fill1:Int, line:Int) {
-        if (fill0 != 0) push(fillEdges, fill0, edge.reversed());
-        if (fill1 != 0) push(fillEdges, fill1, edge);
-        if (line != 0) push(lineEdges, line, edge);
+    public inline function addEdge(x0:Int, y0:Int, cx:Int, cy:Int, x1:Int, y1:Int, curved:Bool, fill0:Int, fill1:Int, line:Int):Void {
+        if (fill0 != 0) push(fillEdges, fill0, Edge.take(x1, y1, cx, cy, x0, y0, curved));
+        if (fill1 != 0 || line != 0) {
+            var e = Edge.take(x0, y0, cx, cy, x1, y1, curved);
+            if (fill1 != 0) push(fillEdges, fill1, e);
+            if (line != 0) push(lineEdges, line, e);
+        }
     }
 
     static function push(map:FastIntMap<Array<Edge>>, key:Int, edge:Edge) {

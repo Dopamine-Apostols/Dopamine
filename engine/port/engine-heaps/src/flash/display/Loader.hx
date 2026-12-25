@@ -49,7 +49,7 @@ class Loader extends flash.display.DisplayObjectContainer {
 			var len:Int = buffer.length;
 			var key = port.runtime.swf.SwfSpill.keyForSource(source, len);
 			var cachedLib = port.runtime.swf.SwfSpill.hasMeta(key)
-				? port.runtime.swf.SwfLibrary.tryFromCache(key)
+				? port.runtime.swf.SwfLibrary.tryFromCache(key, swfSourcePath)
 				: null;
 			if (cachedLib != null) {
 				loaded = swfLoaded(cachedLib, domain, len, swfSourcePath);
@@ -59,11 +59,11 @@ class Loader extends flash.display.DisplayObjectContainer {
 					info.bytesLoaded = len;
 					info.bytesTotal = len;
 					complete(function() return job.done, function() {
-						return swfLoaded(new port.runtime.swf.SwfLibrary(job.source, job.length, null, job.body, key), domain, job.length, swfSourcePath);
+						return swfLoaded(new port.runtime.swf.SwfLibrary(job.source, job.length, swfSourcePath, job.body, key), domain, job.length, swfSourcePath);
 					});
 					return;
 				}
-				loaded = swfLoaded(new port.runtime.swf.SwfLibrary(buffer, len, null, null, key), domain, len, swfSourcePath);
+				loaded = swfLoaded(new port.runtime.swf.SwfLibrary(buffer, len, swfSourcePath, null, key), domain, len, swfSourcePath);
 			}
 		} else {
 			var source:haxe.io.Bytes = buffer;
