@@ -535,7 +535,7 @@ class GameReviewRecorder {
                 var rp = replayPathGetter();
                 if (rp != null && rp != "") {
                     batch.dirty = false;
-                    GameReviewStore.save(rp, matchRef);
+                    GameReviewStore.saveAsync(rp, matchRef);
                 }
             }
         });
@@ -543,18 +543,20 @@ class GameReviewRecorder {
 
     static function applyApiElos(m:Null<GameReviewMatch>):Bool {
         if (m == null) return false;
-        var changed = false;
-        for (p in m.players) {
-            var info = apiEloByUserId.get(p.userId);
-            if (info == null) continue;
-            if (p.apiElo != info.elo || p.apiPeakElo != info.peak || p.apiTier != info.tier) {
-                p.apiElo = info.elo;
-                p.apiPeakElo = info.peak;
-                p.apiTier = info.tier;
-                changed = true;
+        return GameReviewStore.withMatchLock(function():Bool {
+            var changed = false;
+            for (p in m.players) {
+                var info = apiEloByUserId.get(p.userId);
+                if (info == null) continue;
+                if (p.apiElo != info.elo || p.apiPeakElo != info.peak || p.apiTier != info.tier) {
+                    p.apiElo = info.elo;
+                    p.apiPeakElo = info.peak;
+                    p.apiTier = info.tier;
+                    changed = true;
+                }
             }
-        }
-        return changed;
+            return changed;
+        });
     }
 
     public static function finalize(core:Dynamic = null, scorecards:Dynamic = null):Null<GameReviewMatch> {
@@ -596,9 +598,9 @@ class GameReviewRecorder {
         }
         Platform.log("game review finalized (" + roster.length + " players, " + finalized.events.length + " events)");
         if (savedReplayPath != null && savedReplayPath != "") {
-            finalized.replayFile = haxe.io.Path.withoutDirectory(savedReplayPath);
-            var ok = GameReviewStore.save(savedReplayPath, finalized);
-            Platform.log("game review sidecar save (" + (ok ? "ok" : "FAILED") + "): " + finalized.replayFile);
+            GameReviewStore.withMatchLock(() -> finalized.replayFile = haxe.io.Path.withoutDirectory(savedReplayPath));
+            var ok = GameReviewStore.saveAsync(savedReplayPath, finalized);
+            Platform.log("game review sidecar save (" + (ok ? "queued" : "FAILED") + "): " + finalized.replayFile);
         }
         releaseLiveRefs();
         return finalized;
@@ -613,9 +615,9 @@ class GameReviewRecorder {
         if (finalized == null) finalize();
         if (activeReplayRef != null) activeReplayRef.path = replayPath;
         if (finalized != null) {
-            finalized.replayFile = haxe.io.Path.withoutDirectory(replayPath);
-            var ok = GameReviewStore.save(replayPath, finalized);
-            Platform.log("game review sidecar save on replay (" + (ok ? "ok" : "FAILED") + "): " + finalized.replayFile);
+            GameReviewStore.withMatchLock(() -> finalized.replayFile = haxe.io.Path.withoutDirectory(replayPath));
+            var ok = GameReviewStore.saveAsync(replayPath, finalized);
+            Platform.log("game review sidecar save on replay (" + (ok ? "queued" : "FAILED") + "): " + finalized.replayFile);
         }
     }
     #end

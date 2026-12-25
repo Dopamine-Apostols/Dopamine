@@ -132,16 +132,23 @@ class NativeAne extends ExtensionImpl {
         var needCwd = workDir != null && name == "Dna_InitDnaManager";
         var before = needCwd ? Sys.getCwd() : null;
         if (before != null) Sys.setCwd(workDir);
+        var started = haxe.Timer.stamp();
         var result = try Native.call(handle, utf8Name(name), bytes.getData().bytes, bytes.length, length)
             catch (error:Dynamic) {
                 if (before != null) Sys.setCwd(before);
                 throw error;
             }
+        var took = haxe.Timer.stamp() - started;
         if (before != null) Sys.setCwd(before);
         if (result == null || length < 0) {
             if (fallback != null) return fallback.call(name, args);
             throw new ServiceError(3500,
                 "The extension context does not have a method with the name " + name + ".");
+        }
+        port.runtime.services.Extensions.ExtensionImpl.callSeconds += took;
+        if (took > port.runtime.services.Extensions.ExtensionImpl.slowestSeconds) {
+            port.runtime.services.Extensions.ExtensionImpl.slowestSeconds = took;
+            port.runtime.services.Extensions.ExtensionImpl.slowestName = name;
         }
         var input = new haxe.io.BytesInput(result.toBytes(length));
         var value = read(input);

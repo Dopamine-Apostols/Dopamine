@@ -564,12 +564,117 @@ class GameReviewStore {
             }
             var key = sanitizeKey(replayName);
             var p = haxe.io.Path.join([dir, key]);
-            sys.io.File.saveContent(p, GameReviewData.toJson(match));
+            var json = withMatchLock(() -> GameReviewData.toJson(match));
+            writeAtomic(p, json);
             cachePut(key, match);
             return true;
         } catch (_:Dynamic) {}
         #end
         return false;
+    }
+
+    #if (hl && sys)
+    static var matchMutex:sys.thread.Mutex = new sys.thread.Mutex();
+    static var saveQueue:sys.thread.Deque<{dir:String, path:String, match:GameReviewMatch}> = null;
+    static var saveStateMutex:sys.thread.Mutex = new sys.thread.Mutex();
+    static var pendingSaves:Int = 0;
+
+    static function ensureWriter():Void {
+        if (saveQueue != null) return;
+        saveQueue = new sys.thread.Deque();
+        sys.thread.Thread.create(function() {
+            while (true) {
+                var job = saveQueue.pop(true);
+                if (job == null) continue;
+                try {
+                    if (!sys.FileSystem.exists(job.dir)) {
+                        sys.FileSystem.createDirectory(job.dir);
+                    }
+                    var json = withMatchLock(() -> GameReviewData.toJson(job.match));
+                    writeAtomic(job.path, json);
+                } catch (_:Dynamic) {}
+                saveStateMutex.acquire();
+                if (pendingSaves > 0) pendingSaves--;
+                saveStateMutex.release();
+            }
+        });
+    }
+    #end
+
+    public static function withMatchLock<T>(fn:Void->T):T {
+        #if (hl && sys)
+        matchMutex.acquire();
+        try {
+            var r = fn();
+            matchMutex.release();
+            return r;
+        } catch (e:Dynamic) {
+            matchMutex.release();
+            throw e;
+        }
+        #else
+        return fn();
+        #end
+    }
+
+    #if sys
+    static function writeAtomic(path:String, content:String):Void {
+        var tmp = path + ".tmp";
+        try {
+            sys.io.File.saveContent(tmp, content);
+            try sys.FileSystem.rename(tmp, path) catch (_:Dynamic) {
+                sys.io.File.saveContent(path, content);
+                try sys.FileSystem.deleteFile(tmp) catch (_:Dynamic) {}
+            }
+        } catch (_:Dynamic) {
+            try sys.FileSystem.deleteFile(tmp) catch (_:Dynamic) {}
+            sys.io.File.saveContent(path, content);
+        }
+    }
+    #end
+
+    /** Cache immediately on main thread and serialize + write sidecar JSON off-thread on HashLink. */
+    public static function saveAsync(replayName:String, match:GameReviewMatch):Bool {
+        if (replayName == null || replayName == "" || match == null) return false;
+        #if (hl && sys)
+        try {
+            var dir = baseDir();
+            var key = sanitizeKey(replayName);
+            var p = haxe.io.Path.join([dir, key]);
+            cachePut(key, match);
+            ensureWriter();
+            saveStateMutex.acquire();
+            pendingSaves++;
+            saveStateMutex.release();
+            try {
+                saveQueue.add({dir: dir, path: p, match: match});
+            } catch (e:Dynamic) {
+                saveStateMutex.acquire();
+                if (pendingSaves > 0) pendingSaves--;
+                saveStateMutex.release();
+                throw e;
+            }
+            return true;
+        } catch (_:Dynamic) {
+            return false;
+        }
+        #else
+        return save(replayName, match);
+        #end
+    }
+
+    public static function flushAsync(timeoutSec:Float = 1.0):Void {
+        #if (hl && sys)
+        if (saveQueue == null) return;
+        var deadline = Sys.time() + timeoutSec;
+        while (Sys.time() < deadline) {
+            saveStateMutex.acquire();
+            var left = pendingSaves;
+            saveStateMutex.release();
+            if (left <= 0) return;
+            Sys.sleep(0.002);
+        }
+        #end
     }
 
     public static function load(replayName:String):Null<GameReviewMatch> {

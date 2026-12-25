@@ -277,6 +277,79 @@ class TestModRuntimeHooks(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
 
+    def test_linux_menu_stability_and_gl_fence_invariants(self):
+        # 1. Verify hashlink_patch places glFenceSync before SwapWindow with 4-slot ring & fast non-blocking poll,
+        #    and wraps blocking file/sys/ssl cert operations in hl_blocking(true/false).
+        from pipeline import hashlink_patch
+        hl_src = ROOT / ".tools" / "hashlink-src"
+        if hl_src.is_dir():
+            with tempfile.TemporaryDirectory() as td:
+                staged = hashlink_patch.patch_hashlink_tree(hl_src, Path(td) / "hl-patched")
+                sdl_txt = (staged / "libs" / "sdl" / "sdl.c").read_text(encoding="utf-8")
+                self.assertIn("static DOP_GLsync g_dop_fences[4]", sdl_txt)
+                self.assertIn("g_dop_glClientWaitSync(f, 0, 0) == 0x911B", sdl_txt)
+                fn_idx = sdl_txt.index("HL_NAME(win_swap_window)")
+                swap_body = sdl_txt[fn_idx:fn_idx + 1800]
+                self.assertLess(swap_body.index("g_dop_glFenceSync"), swap_body.index("SDL_GL_SwapWindow(win)"))
+                file_txt = (staged / "src" / "std" / "file.c").read_text(encoding="utf-8")
+                self.assertIn("hl_file_open(", file_txt)
+                self.assertIn("fclose(fp);\n\t\thl_blocking(false);", file_txt)
+                sys_txt = (staged / "src" / "std" / "sys.c").read_text(encoding="utf-8")
+                self.assertIn("bool ok = rename((pchar*)path,(pchar*)newname) == 0;\n\thl_blocking(false);", sys_txt)
+                ssl_txt = (staged / "libs" / "ssl" / "ssl.c").read_text(encoding="utf-8")
+                self.assertIn("mbedtls_x509_crt_parse_file(x, (char*)file);\n\thl_blocking(false);", ssl_txt)
+                self.assertIn("mbedtls_x509_crt_parse_path(x, (char*)path);\n\thl_blocking(false);", ssl_txt)
+                alloc_txt = (staged / "src" / "allocator.c").read_text(encoding="utf-8")
+                self.assertIn('fill = f && atoi(f) > 0 ? 1 : 0;', alloc_txt)
+
+        # 2. Verify GpuFilters removed per-draw 256x1 LUT texture upload and SwfFonts batches register() per family.
+        gpu_filters = (ROOT / "engine" / "port" / "engine-heaps" / "src" / "port" / "engine" / "art" / "GpuFilters.hx").read_text(encoding="utf-8")
+        self.assertNotIn("table.uploadPixels", gpu_filters)
+        self.assertIn("@param var strength : Float;", gpu_filters)
+        self.assertIn("@param var alpha8 : Float;", gpu_filters)
+        swf_fonts = (ROOT / "engine" / "port" / "runtime" / "haxe-hl" / "port" / "runtime" / "swf" / "SwfFonts.hx").read_text(encoding="utf-8")
+        self.assertIn("materializeFamily(name, pending)", swf_fonts)
+        self.assertIn("if (!deferRegister) register(name);", swf_fonts)
+        ane_c = (ROOT / "native" / "common" / "dopamine_ane.c").read_text(encoding="utf-8")
+        self.assertIn('memcmp(p + 5u + slen - 5u, "_Stop", 5) == 0', ane_c)
+        self.assertIn('memcmp(p + 5u, "Stop_", 5) == 0', ane_c)
+        self.assertIn("if (sync) hl_blocking(true);", ane_c)
+
+        # 3. Verify GlDriver full-capacity dynamic VBO orphaning regression is removed, GPU UADs deferred,
+        #    NativeAne updates ExtensionImpl telemetry, and mouse events queue to runGameFrame.
+        stubs_py = (ROOT / "engine" / "tools" / "port_heaps_stubs.py").read_text(encoding="utf-8")
+        self.assertNotIn("gl.bufferDataSize(GL.ARRAY_BUFFER, b.getMemSize()", stubs_py)
+        disp_hx = (ROOT / "engine" / "port" / "engine-heaps" / "src" / "port" / "engine" / "DisplayRenderer.hx").read_text(encoding="utf-8")
+        self.assertIn("deferRecycleTarget(cache.out)", disp_hx)
+        self.assertIn("retireCached(vectors.get(o.g))", disp_hx)
+        vr_hx = (ROOT / "engine" / "port" / "engine-heaps" / "src" / "port" / "engine" / "art" / "VectorRaster.hx").read_text(encoding="utf-8")
+        self.assertIn("if (rampPool != null) deferTexture(rampPool);", vr_hx)
+        native_ane = (ROOT / "engine" / "official" / "runtime" / "port" / "runtime" / "services" / "NativeAne.hx").read_text(encoding="utf-8")
+        self.assertIn("ExtensionImpl.callSeconds += took;", native_ane)
+        win_in = (ROOT / "engine" / "port" / "engine-heaps" / "src" / "port" / "engine" / "WindowInput.hx").read_text(encoding="utf-8")
+        self.assertIn("public var queueMouse:Bool = false;", win_in)
+        self.assertIn("flushBare();", win_in)
+
+        # 4. Verify structural nc_layer patches for SoundManager bulk UnloadBank delay & MatchPrecacher batching.
+        import sys as _sys
+        tools_dir = str(ROOT / "engine" / "tools")
+        if tools_dir not in _sys.path:
+            _sys.path.insert(0, tools_dir)
+        import nc_layer
+        sample_snd = "            SoundManager.UnloadBank(port.runtime.As3.stringParam(port.runtime.As3.index(SoundManager.var_10221, _loc3_)));\n"
+        self.assertIn(", 100);", nc_layer.patch_sound_unload_delay("SoundManager.hx", sample_snd))
+        self.assertEqual(nc_layer.patch_sound_unload_delay("Other.hx", sample_snd), sample_snd)
+        sample_precacher = (
+            "         var _loc1_:Int = 20;\n"
+            "         var _loc2_:Int = 0;\n"
+            "         var _loc3_:Int = _loc1_;\n"
+            "         while(_loc2_ < _loc3_)\n"
+            '         _loc5_ = "MatchPrecacher is now at the end of the item list of ";\n'
+        )
+        patched_pre = nc_layer.patch_match_precacher_batch(sample_precacher)
+        self.assertIn("var _loc1_:Int = 2;\n", patched_pre)
+        self.assertNotIn("var _loc1_:Int = 20;\n", patched_pre)
+
 
 if __name__ == "__main__":
     unittest.main()

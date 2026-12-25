@@ -30,6 +30,7 @@ class Platform {
         safeInit("BenchDriver", BenchDriver.init);
         port.runtime.DopaminePerf.onPlatformExit = function() {
             if (bh.platform.net.P2PSession.isActive()) bh.platform.net.P2PSession.stop();
+            bh.platform.GameReviewData.GameReviewStore.flushAsync(1.0);
         };
         safeInit("DiscordPresenceMod", bh.mods.discordpresence.DiscordPresenceMod.register);
         Hooks.frameStarting.add(onFrameStarting);

@@ -51,6 +51,8 @@ class DisplayRenderer {
 	var deferredIndexFrames:Array<Int> = [];
 	var deferredTextures:Array<h3d.mat.Texture> = [];
 	var deferredTextureFrames:Array<Int> = [];
+	var deferredPoolTextures:Array<h3d.mat.Texture> = [];
+	var deferredPoolFrames:Array<Int> = [];
 	var nowSec:Float = 0.0;
 	var lastEvictSec:Float = 0.0;
 	var lastEvictFrame:Int = 0;
@@ -181,6 +183,7 @@ class DisplayRenderer {
 		for (t in lent) poolPut(t);
 		lent.resize(0);
 		drainDeferredDisposals();
+		raster.drainDeferred(frame);
 		atlas.pruneEmptyPages(frame);
 		if (nowSec - lastEvictSec >= 1.0) {
 			var dt = nowSec - lastEvictSec;
@@ -226,6 +229,17 @@ class DisplayRenderer {
 		}
 	}
 
+	inline function deferRecycleTarget(t:h3d.mat.Texture):Void {
+		if (t != null && !t.isDisposed()) {
+			if (t.flags.has(Target)) {
+				deferredPoolTextures.push(t);
+				deferredPoolFrames.push(frame);
+			} else {
+				deferTexture(t);
+			}
+		}
+	}
+
 	function drainDeferredDisposals():Void {
 		var i = retired.length;
 		while (--i >= 0) {
@@ -257,6 +271,17 @@ class DisplayRenderer {
 				deferredTextures[i].dispose();
 				deferredTextures.splice(i, 1);
 				deferredTextureFrames.splice(i, 1);
+			}
+		}
+		i = deferredPoolTextures.length;
+		while (--i >= 0) {
+			if (frame - deferredPoolFrames[i] >= GPU_DEFER_FRAMES) {
+				var t = deferredPoolTextures[i];
+				deferredPoolTextures.splice(i, 1);
+				deferredPoolFrames.splice(i, 1);
+				if (!t.isDisposed()) {
+					if (poolBytes + t.width * t.height * 4.0 <= POOL_BUDGET) poolPut(t) else t.dispose();
+				}
 			}
 		}
 	}
@@ -424,17 +449,17 @@ class DisplayRenderer {
 		poolBytes += t.width * t.height * 4.0;
 	}
 
-	function borrow(w:Int, h:Int):h3d.mat.Texture {
+	function takePooledTarget(w:Int, h:Int):h3d.mat.Texture {
 		var free = pool.get((w << 16) | h);
 		var pt = free != null && free.length > 0 ? free.pop() : null;
-		var t:h3d.mat.Texture;
-		if (pt == null) {
-			t = newTarget(w, h, true);
-		} else {
-			t = pt.tex;
-			poolBytes -= t.width * t.height * 4.0;
-			targetsPooled++;
-		}
+		if (pt == null) return newTarget(w, h, true);
+		poolBytes -= pt.tex.width * pt.tex.height * 4.0;
+		targetsPooled++;
+		return pt.tex;
+	}
+
+	function borrow(w:Int, h:Int):h3d.mat.Texture {
+		var t = takePooledTarget(w, h);
 		lent.push(t);
 		return t;
 	}
@@ -485,7 +510,8 @@ class DisplayRenderer {
 		}
 		var spare = spareLayers.get(l.key);
 		if (spare != null && spare.width == l.w && spare.height == l.h) {
-			cache.dispose();
+			if (cache.out != null) deferRecycleTarget(cache.out);
+			cache.out = null;
 			takeSpare(l.key);
 			cache.out = spare.out;
 			cache.key = l.key;
@@ -505,10 +531,16 @@ class DisplayRenderer {
 			}
 		} else layersNew++;
 		var started = haxe.Timer.stamp();
-		cache.dispose();
+		var wantGpu = gpuFilters != null && port.engine.art.GpuFilters.supported(l.filters);
+		// Never overwrite cache.out in-place while frame N-1 may still be sampling it on the GPU;
+		// recycle Target textures back into pool after GPU_DEFER_FRAMES.
+		if (cache.out != null) {
+			deferRecycleTarget(cache.out);
+			cache.out = null;
+		}
 		var drawn = drawInto(l.quads, l);
-		if (gpuFilters != null && port.engine.art.GpuFilters.supported(l.filters)) {
-			var out = newTarget(l.w, l.h, true);
+		if (wantGpu) {
+			var out = takePooledTarget(l.w, l.h);
 			gpuFilters.apply(drawn, l.w, l.h, l.filters, out, borrow, scratchBack ? giveBack : null);
 			if (checkGpuFilters) {
 				var cpu = drawn.capturePixels();
@@ -674,16 +706,23 @@ class DisplayRenderer {
 		}
 	}
 
+	inline function deferLayerCache(c:LayerCache):Void {
+		if (c != null && c.out != null) {
+			deferRecycleTarget(c.out);
+			c.out = null;
+		}
+	}
+
 	function keepSpare(c:LayerCache):Void {
 		if (c.out == null || c.key == null || spareBudget <= 0) {
-			c.dispose();
+			deferLayerCache(c);
 			return;
 		}
-		if (spareLayers.exists(c.key)) takeSpare(c.key).dispose();
+		if (spareLayers.exists(c.key)) deferLayerCache(takeSpare(c.key));
 		spareLayers.set(c.key, c);
 		spareOrder.push(c.key);
 		spareBytes += c.width * c.height * 4.0;
-		while (spareBytes > spareBudget && spareOrder.length > 0) takeSpare(spareOrder[0]).dispose();
+		while (spareBytes > spareBudget && spareOrder.length > 0) deferLayerCache(takeSpare(spareOrder[0]));
 	}
 
 	function takeSpare(key:String):LayerCache {
@@ -698,7 +737,7 @@ class DisplayRenderer {
 		old.sort((x, y) -> x.used - y.used);
 		for (o in old) {
 			if (total <= rasterBudget) break;
-			vectors.get(o.g).disposeChain();
+			retireCached(vectors.get(o.g));
 			vectors.remove(o.g);
 			total -= o.bytes;
 			rasterEvicted++;

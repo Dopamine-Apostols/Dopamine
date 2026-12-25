@@ -132,6 +132,55 @@ class VectorRaster {
 	};
 	var pool = new port.engine.NativeIntMap<Targets>();
 	var pooledBytes = 0.0;
+	static inline var GPU_DEFER_FRAMES = 3;
+	var curFrame = 0;
+	var deferredTextures:Array<h3d.mat.Texture> = [];
+	var deferredTextureFrames:Array<Int> = [];
+	var deferredBuffers:Array<h3d.Buffer> = [];
+	var deferredBufferFrames:Array<Int> = [];
+
+	inline function deferTexture(t:h3d.mat.Texture):Void {
+		if (t != null && !t.isDisposed()) {
+			deferredTextures.push(t);
+			deferredTextureFrames.push(curFrame);
+		}
+	}
+
+	inline function deferTargets(t:Targets):Void {
+		if (t == null) return;
+		if (t.mask != null) deferTexture(t.mask);
+		if (t.scratch != null) {
+			if (t.scratch.depthBuffer != null) deferTexture(t.scratch.depthBuffer);
+			deferTexture(t.scratch);
+		}
+	}
+
+	inline function deferBuffer(b:h3d.Buffer):Void {
+		if (b != null && !b.isDisposed()) {
+			deferredBuffers.push(b);
+			deferredBufferFrames.push(curFrame);
+		}
+	}
+
+	public function drainDeferred(frame:Int):Void {
+		curFrame = frame;
+		var i = deferredTextures.length;
+		while (--i >= 0) {
+			if (frame - deferredTextureFrames[i] >= GPU_DEFER_FRAMES) {
+				if (!deferredTextures[i].isDisposed()) deferredTextures[i].dispose();
+				deferredTextures.splice(i, 1);
+				deferredTextureFrames.splice(i, 1);
+			}
+		}
+		i = deferredBuffers.length;
+		while (--i >= 0) {
+			if (frame - deferredBufferFrames[i] >= GPU_DEFER_FRAMES) {
+				if (!deferredBuffers[i].isDisposed()) deferredBuffers[i].dispose();
+				deferredBuffers.splice(i, 1);
+				deferredBufferFrames.splice(i, 1);
+			}
+		}
+	}
 	public static var targetsMade(default, null) = 0;
 	public static var poolFlushes(default, null) = 0;
 	public static var largeTargetsMade(default, null) = 0;
@@ -180,7 +229,7 @@ class VectorRaster {
 				var lw = large == null ? bw : (large.w > bw ? large.w : bw), lh = large == null ? bh : (large.h > bh ? large.h : bh);
 				if (large != null) {
 					pooledBytes -= targetBytes(large.w, large.h);
-					large.dispose();
+					deferTargets(large);
 					large = null;
 				}
 				var bytes = targetBytes(lw, lh);
@@ -190,7 +239,7 @@ class VectorRaster {
 					if (oldest == null) break;
 					pool.remove((oldest.w << 16) | oldest.h);
 					pooledBytes -= targetBytes(oldest.w, oldest.h);
-					oldest.dispose();
+					deferTargets(oldest);
 					poolFlushes++;
 				}
 				targetsMade++;
@@ -211,7 +260,7 @@ class VectorRaster {
 			if (oldest == null) break;
 			pool.remove((oldest.w << 16) | oldest.h);
 			pooledBytes -= targetBytes(oldest.w, oldest.h);
-			oldest.dispose();
+			deferTargets(oldest);
 			poolFlushes++;
 		}
 		targetsMade++;
@@ -444,7 +493,7 @@ class VectorRaster {
 		if (v == vertices && keepBuffer) {
 			var count = Math.ceil(v.length / 4);
 			if (sharedBuffer == null || sharedBuffer.isDisposed() || sharedBuffer.vertices < count) {
-				if (sharedBuffer != null) sharedBuffer.dispose();
+				if (sharedBuffer != null) deferBuffer(sharedBuffer);
 				var room = 4096;
 				while (room < count) room *= 2;
 				sharedBuffer = new h3d.Buffer(room, hxd.BufferFormat.XY_UV, [Dynamic]);
@@ -556,8 +605,8 @@ class VectorRaster {
 			engine.popTarget();
 		}
 		if (tile == null) closeOut(target, state, clipRect);
-		if (!targets.pooled) targets.dispose();
-		if (buffer != sharedBuffer) buffer.dispose();
+		if (!targets.pooled) deferTargets(targets);
+		if (buffer != sharedBuffer) deferBuffer(buffer);
 		return true;
 	}
 
@@ -597,7 +646,7 @@ class VectorRaster {
 			pixels.convert(BGRA);
 			composite(target, pixels, clipRect);
 		}
-		if (state.readOut != null) state.readOut.dispose();
+		if (state.readOut != null) deferTexture(state.readOut);
 	}
 
 	public static inline var TILE = 512;
@@ -703,7 +752,7 @@ class VectorRaster {
 		if (rampPool == null || rampPool.height < rows) {
 			var n = 8;
 			while (n < rows) n *= 2;
-			if (rampPool != null) rampPool.dispose();
+			if (rampPool != null) deferTexture(rampPool);
 			rampPool = new h3d.mat.Texture(256, n);
 			rampPool.filter = Nearest;
 		}
@@ -763,7 +812,7 @@ class VectorRaster {
 				tex = cached.tex;
 			} else {
 				if (cached != null) {
-					if (!cached.tex.isDisposed()) cached.tex.dispose();
+					deferTexture(cached.tex);
 					bitmapTexCache.remove(b);
 				}
 				var w = b.width, h = b.height;
@@ -786,7 +835,7 @@ class VectorRaster {
 				}
 				if (count >= BITMAP_CACHE_MAX && oldestKey != null) {
 					var ev = bitmapTexCache.get(oldestKey);
-					if (ev != null && !ev.tex.isDisposed()) ev.tex.dispose();
+					if (ev != null) deferTexture(ev.tex);
 					bitmapTexCache.remove(oldestKey);
 				}
 				bitmapTexCache.set(b, new CachedBitmapTex(tex, b.__version, ++bitmapTexClock));

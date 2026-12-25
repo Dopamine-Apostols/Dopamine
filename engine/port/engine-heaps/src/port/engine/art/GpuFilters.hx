@@ -12,8 +12,6 @@ class GpuFilters {
 	var blurPassFx:h3d.pass.ScreenFx<BlurPassShader>;
 	var glowFx:h3d.pass.ScreenFx<GlowShader>;
 	var matrixFx:h3d.pass.ScreenFx<MatrixShader>;
-	var table:h3d.mat.Texture;
-	var tableBytes = haxe.io.Bytes.alloc(256 * 4);
 
 	static var matrices = Sys.getEnv("BH_PORT_GPU_MATRICES") != "0";
 
@@ -28,8 +26,6 @@ class GpuFilters {
 		glowFx = new h3d.pass.ScreenFx(glowShader);
 		matrixFx = new h3d.pass.ScreenFx(matrixShader);
 		for (p in [planeFx.pass, passFx.pass, blurPassFx.pass, glowFx.pass, matrixFx.pass]) p.blend(One, Zero);
-		table = new h3d.mat.Texture(256, 1);
-		table.filter = Nearest;
 	}
 
 	static function quarters(blur:Float):Array<Int> {
@@ -222,14 +218,10 @@ class GpuFilters {
 			}
 		}
 		var alpha8 = Std.int(alpha * 255);
-		for (v in 0...256) {
-			var ga = Std.int((Std.int(Math.min(255, v * strength)) * alpha8 + 127) / 255);
-			tableBytes.setInt32(v * 4, ga | 0xFF000000);
-		}
-		table.uploadPixels(new hxd.Pixels(256, 1, tableBytes, RGBA));
 		glowShader.source = src;
 		glowShader.plane = cur;
-		glowShader.table = table;
+		glowShader.strength = strength;
+		glowShader.alpha8 = alpha8;
 		glowShader.color.set((color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF);
 		glowShader.inner = inner;
 		glowShader.knockout = knockout;
@@ -329,7 +321,8 @@ private class GlowShader extends h3d.shader.ScreenShader {
 	static var SRC = {
 		@param var source : Sampler2D;
 		@param var plane : Sampler2D;
-		@param var table : Sampler2D;
+		@param var strength : Float;
+		@param var alpha8 : Float;
 		@param var color : Vec3;
 		@param var size : Vec2;
 		@param var shiftInt : Vec2;
@@ -369,7 +362,8 @@ private class GlowShader extends h3d.shader.ScreenShader {
 			} else {
 				pv = floor(plane.get(calculatedUV).r * 255.0 + 0.5);
 			}
-			var ga = floor(table.get(vec2((pv + 0.5) / 256.0, 0.5)).r * 255.0 + 0.5);
+			var sv = clamp(floor(pv * strength + 1e-4), 0.0, 255.0);
+			var ga = idiv(sv * alpha8 + 127.0, 255.0);
 			var sa = s.a;
 			var oa = 0.0;
 			var orr = 0.0;

@@ -64,6 +64,7 @@ class HeapsMain extends hxd.App {
 		stage.resized(window.width, window.height);
 		window.addResizeEvent(function() stage.resized(window.width, window.height));
 		windowInput = new WindowInput(stage);
+		windowInput.queueMouse = true;
 		window.addEventTarget(windowInput.onEvent);
 	}
 
@@ -441,6 +442,8 @@ class HeapsMain extends hxd.App {
 		menuReached = true;
 		ShaderDiskCache.flush();
 		port.runtime.swf.SwfFonts.prewarmUiFonts();
+		port.runtime.swf.SystemFonts.ensure("_sans");
+		port.runtime.swf.SystemFonts.ensure("_sans Bold");
 		flash.display.BitmapData.releaseIdleFileBuffers();
 		port.runtime.swf.SwfSpill.flushIndex();
 		// Reclaim transient boot load-set garbage once before entering menus/matches
@@ -693,6 +696,7 @@ class HeapsMain extends hxd.App {
 		var n = Std.parseFloat(Sys.getEnv("BH_PORT_LONG_FRAME_MS"));
 		Math.isNaN(n) ? 0.0 : n;
 	};
+	static inline var AUTO_STALL_MS = 100.0;
 
 	#if bh_port_gc_marks
 	@:hlNative("std", "gc_mark_stats") static function gcMarkStats(count:hl.Ref<Float>, seconds:hl.Ref<Float>):Void {}
@@ -718,13 +722,14 @@ class HeapsMain extends hxd.App {
 	var gapRender = 0.0;
 
 	function logLongGap(now:Float):Void {
-		if (longFrameMs > 0 && gapFrameAt >= 0 && (now - gapFrameAt) * 1000 > longFrameMs
+		var gapLimit = longFrameMs > 0 ? longFrameMs : (menuReached ? AUTO_STALL_MS : 0.0);
+		if (gapLimit > 0 && gapFrameAt >= 0 && (now - gapFrameAt) * 1000 > gapLimit
 				&& (now - gapFrameAt) > gapFrameOwn * 2) {
 			var present = LoopTimes.present - gapPresent, events = LoopTimes.events - gapEvents, pads = LoopTimes.pads - gapPads;
 			var thread = LoopTimes.threadEvents - gapThread, scene = LoopTimes.sceneEvents - gapScene;
 			var engineRender = LoopTimes.engineRender - gapRender;
 			var rest = (now - gapFrameAt) - gapFrameOwn - engineRender - present - events - thread - scene;
-			log("long gap before frame " + frames + ": " + ms(now - gapFrameAt) + " ms: last frame " + ms(gapFrameOwn)
+			log((longFrameMs > 0 ? "long gap before frame " : "stall gap before frame ") + frames + ": " + ms(now - gapFrameAt) + " ms: last frame " + ms(gapFrameOwn)
 				+ ", engine.render " + ms(engineRender) + " (draws " + ms(gapDraws) + ") in " + gapTicks + " ticks, present "
 				+ ms(present) + " (longest " + ms(LoopTimes.presentMax) + "), window events " + ms(events)
 				+ ", thread events " + ms(thread) + " (pads " + ms(pads) + "), scene events " + ms(scene) + ", rest " + ms(rest));
@@ -750,8 +755,6 @@ class HeapsMain extends hxd.App {
 		logLongGap(now);
 		var window = hxd.Window.getInstance();
 		InputTiming.frame(now, window.vsync);
-		if (windowInput != null) windowInput.flush();
-		HeapsPads.poll();
 		var rasterS = DisplayRenderer.rasterSeconds, rasterN = DisplayRenderer.rasters;
 		var filterS = DisplayRenderer.filterSeconds, syncS = port.engine.art.GpuBitmaps.syncSeconds;
 		var readS = DisplayRenderer.filterReadSeconds, mathS = DisplayRenderer.filterMathSeconds;
@@ -760,7 +763,21 @@ class HeapsMain extends hxd.App {
 		var allocated = longFrameMs > 0 ? hl.Gc.stats().totalAllocated : 0.0;
 		var extensionS = port.runtime.services.Extensions.ExtensionImpl.callSeconds;
 		var fileS = flash.filesystem.FileStream.ioSeconds;
+		var spillReads = port.runtime.swf.SwfSpill.reads;
+		var spillWait = port.runtime.swf.SwfSpill.waitMs;
+		var spillReadMs = port.runtime.swf.SwfSpill.readMs;
+		var vDraws = port.engine.art.VectorRaster.draws;
+		var vSec = port.engine.art.VectorRaster.seconds;
+		var vTargets = port.engine.art.VectorRaster.targetsMade;
+		var swfShapeMs = port.runtime.swf.SwfLibrary.shapeMs;
+		var swfPaletteMs = port.runtime.swf.SwfLibrary.paletteMs;
+		var textLayouts = DisplayRenderer.textsLaidOut;
+		var sysFontMs = port.runtime.swf.SystemFonts.loadMs;
 		if (longFrameMs > 0) port.runtime.services.Extensions.ExtensionImpl.takeSlowest();
+		else if (menuReached) {
+			port.runtime.services.Extensions.ExtensionImpl.slowestSeconds = 0;
+			port.runtime.services.Extensions.ExtensionImpl.slowestName = "";
+		}
 		var collections = openfl.system.System.collections;
 		var userMs = 0.0, kernelMs = 0.0, mcycles = 0.0, faults = 0;
 		if (longFrameMs > 0) {
@@ -772,8 +789,11 @@ class HeapsMain extends hxd.App {
 		}
 		var marks = 0.0, markS = 0.0;
 		#if bh_port_gc_marks
-		if (longFrameMs > 0) gcMarkStats(marks, markS);
+		if (longFrameMs > 0 || menuReached) gcMarkStats(marks, markS);
 		#end
+		// Flush queued mouse clicks after snapshotting breakdown counters so click-triggered screen opens are attributed.
+		if (windowInput != null) windowInput.flush();
+		HeapsPads.poll();
 		var presentsBefore = flash.display3D.Context3D.presents;
 		gameFrame(frames);
 		keepPresented(flash.display3D.Context3D.presents != presentsBefore);
@@ -788,7 +808,7 @@ class HeapsMain extends hxd.App {
 			ThreadProbe.frameEnd();
 			var end = haxe.Timer.stamp();
 			if ((end - now) * 1000 > longFrameMs) {
-				log("long frame " + frames + ": " + ms(end - now) + " ms: game " + ms(gameDone - now) + ", render "
+				log("long frame " + frames + " (" + focusedScreen() + "): " + ms(end - now) + " ms: game " + ms(gameDone - now) + ", render "
 					+ ms(end - gameDone) + " (rasters " + (DisplayRenderer.rasters - rasterN) + " in "
 					+ ms(DisplayRenderer.rasterSeconds - rasterS) + ", filters " + (DisplayRenderer.layersFiltered - layersN)
 					+ " in " + ms(DisplayRenderer.filterSeconds - filterS) + " (read back "
@@ -796,16 +816,45 @@ class HeapsMain extends hxd.App {
 					+ ", read-backs " + ms(port.engine.art.GpuBitmaps.syncSeconds - syncS) + "; layers "
 					+ DisplayRenderer.spareReport() + "; textures made " + (DisplayRenderer.targetsMade - madeN) + " ("
 					+ Math.round((DisplayRenderer.targetBytesMade - madeB) / 104857.6) / 10 + " MB), pooled "
-					+ (DisplayRenderer.targetsPooled - pooledN) + "), allocated "
+					+ (DisplayRenderer.targetsPooled - pooledN) + "), vecRaster "
+					+ (port.engine.art.VectorRaster.draws - vDraws) + " in " + ms(port.engine.art.VectorRaster.seconds - vSec)
+					+ " (targets " + (port.engine.art.VectorRaster.targetsMade - vTargets) + "), swf shape "
+					+ Std.int(port.runtime.swf.SwfLibrary.shapeMs - swfShapeMs) + " ms / pal "
+					+ Std.int(port.runtime.swf.SwfLibrary.paletteMs - swfPaletteMs) + " ms, texts "
+					+ (DisplayRenderer.textsLaidOut - textLayouts) + ", sysFonts "
+					+ Std.int(port.runtime.swf.SystemFonts.loadMs - sysFontMs) + " ms, allocated "
 					+ Math.round((hl.Gc.stats().totalAllocated - allocated) / 104857.6) / 10 + " MB, game's System.gc "
 					+ (openfl.system.System.collections - collections) + gcMarks(marks, markS)
 					+ ", extension calls " + ms(port.runtime.services.Extensions.ExtensionImpl.callSeconds - extensionS)
 					+ " ms (slowest " + port.runtime.services.Extensions.ExtensionImpl.takeSlowest() + "), files "
-					+ ms(flash.filesystem.FileStream.ioSeconds - fileS) + " ms; thread cpu user "
+					+ ms(flash.filesystem.FileStream.ioSeconds - fileS) + " ms, spill reads "
+					+ (port.runtime.swf.SwfSpill.reads - spillReads) + " (read " + Std.int(port.runtime.swf.SwfSpill.readMs - spillReadMs)
+					+ " ms, wait " + Std.int(port.runtime.swf.SwfSpill.waitMs - spillWait)
+					+ " ms); thread cpu user "
 					+ Math.round(ThreadProbe.userMs() - userMs) + " ms, kernel " + Math.round(ThreadProbe.kernelMs() - kernelMs)
 					+ " ms, " + Math.round(ThreadProbe.mcycles() - mcycles) + " Mcycles, page faults "
 					+ (ThreadProbe.pageFaults() - faults) + "; native stacks " + ThreadProbe.stalls());
 			}
+		} else if (menuReached && (renderDone - now) * 1000.0 > AUTO_STALL_MS) {
+			log("stall frame " + frames + " (" + focusedScreen() + "): " + ms(renderDone - now) + " ms: game " + ms(gameDone - now) + ", render "
+				+ ms(renderDone - gameDone) + " (rasters " + (DisplayRenderer.rasters - rasterN) + " in "
+				+ ms(DisplayRenderer.rasterSeconds - rasterS) + ", filters " + (DisplayRenderer.layersFiltered - layersN)
+				+ " in " + ms(DisplayRenderer.filterSeconds - filterS) + ", read-backs "
+				+ ms(port.engine.art.GpuBitmaps.syncSeconds - syncS) + ", textures made "
+				+ (DisplayRenderer.targetsMade - madeN) + "), vecRaster "
+				+ (port.engine.art.VectorRaster.draws - vDraws) + " in " + ms(port.engine.art.VectorRaster.seconds - vSec)
+				+ " (targets " + (port.engine.art.VectorRaster.targetsMade - vTargets) + "), swf shape "
+				+ Std.int(port.runtime.swf.SwfLibrary.shapeMs - swfShapeMs) + " ms / pal "
+				+ Std.int(port.runtime.swf.SwfLibrary.paletteMs - swfPaletteMs) + " ms, texts "
+				+ (DisplayRenderer.textsLaidOut - textLayouts) + ", sysFonts "
+				+ Std.int(port.runtime.swf.SystemFonts.loadMs - sysFontMs) + " ms, game's System.gc "
+				+ (openfl.system.System.collections - collections) + gcMarks(marks, markS)
+				+ ", extension calls " + ms(port.runtime.services.Extensions.ExtensionImpl.callSeconds - extensionS)
+				+ " ms (slowest " + port.runtime.services.Extensions.ExtensionImpl.takeSlowest() + "), files "
+				+ ms(flash.filesystem.FileStream.ioSeconds - fileS) + " ms, spill reads "
+				+ (port.runtime.swf.SwfSpill.reads - spillReads) + " (read " + Std.int(port.runtime.swf.SwfSpill.readMs - spillReadMs)
+				+ " ms, wait " + Std.int(port.runtime.swf.SwfSpill.waitMs - spillWait)
+				+ " ms)");
 		}
 		displayTest(window);
 		if (++frames == 1) {
