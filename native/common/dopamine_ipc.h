@@ -37,13 +37,17 @@ static inline uint8_t dopamine_audio_fn_is_sync(const char *fn) {
 
 /* Synthetic playing IDs (bit 30 set) allow async PostEvent while StopPlaying / SetRtpcValueByPlayingID resolve cleanly. */
 #define DOPAMINE_SYNTH_PLAY_MASK 0x40000000u
-#define DOPAMINE_PLAYMAP_SIZE    256u
+#define DOPAMINE_PLAYMAP_SIZE    2048u
 
 typedef struct {
     uint32_t synth[DOPAMINE_PLAYMAP_SIZE];
     uint32_t real[DOPAMINE_PLAYMAP_SIZE];
     uint32_t next_slot;
 } DopaminePlayMap;
+
+static inline void dopamine_playmap_clear(DopaminePlayMap *m) {
+    memset(m, 0, sizeof(*m));
+}
 
 static inline void dopamine_playmap_put(DopaminePlayMap *m, uint32_t synth_id, uint32_t real_id) {
     uint32_t idx = m->next_slot++ & (DOPAMINE_PLAYMAP_SIZE - 1u);
@@ -59,7 +63,23 @@ static inline uint32_t dopamine_playmap_resolve(const DopaminePlayMap *m, uint32
         uint32_t idx = (start - n) & (DOPAMINE_PLAYMAP_SIZE - 1u);
         if (m->synth[idx] == id) return m->real[idx];
     }
-    return id;
+    /* Evicted or unknown synthetic ID: return 0 so Wwise safely no-ops instead of receiving a bogus ID. */
+    return 0u;
+}
+
+static inline uint32_t dopamine_playmap_take(DopaminePlayMap *m, uint32_t id) {
+    if ((id & DOPAMINE_SYNTH_PLAY_MASK) == 0) return id;
+    uint32_t start = m->next_slot;
+    for (uint32_t n = 1; n <= DOPAMINE_PLAYMAP_SIZE; n++) {
+        uint32_t idx = (start - n) & (DOPAMINE_PLAYMAP_SIZE - 1u);
+        if (m->synth[idx] == id) {
+            uint32_t r = m->real[idx];
+            m->synth[idx] = 0u;
+            m->real[idx] = 0u;
+            return r;
+        }
+    }
+    return 0u;
 }
 
 static inline void dopamine_playmap_rewrite_arg(const DopaminePlayMap *m, BhFreValue *v) {
@@ -68,8 +88,17 @@ static inline void dopamine_playmap_rewrite_arg(const DopaminePlayMap *m, BhFreV
         v->u = dopamine_playmap_resolve(m, v->u);
     } else if (v->type == BHFRE_DOUBLE && v->d >= (double)DOPAMINE_SYNTH_PLAY_MASK && v->d <= 4294967295.0) {
         uint32_t raw = (uint32_t)v->d;
-        uint32_t mapped = dopamine_playmap_resolve(m, raw);
-        if (mapped != raw) v->d = (double)mapped;
+        v->d = (double)dopamine_playmap_resolve(m, raw);
+    }
+}
+
+static inline void dopamine_playmap_rewrite_and_consume(DopaminePlayMap *m, BhFreValue *v) {
+    if (!v) return;
+    if (v->type == BHFRE_UINT || v->type == NCFRE_INT) {
+        v->u = dopamine_playmap_take(m, v->u);
+    } else if (v->type == BHFRE_DOUBLE && v->d >= (double)DOPAMINE_SYNTH_PLAY_MASK && v->d <= 4294967295.0) {
+        uint32_t raw = (uint32_t)v->d;
+        v->d = (double)dopamine_playmap_take(m, raw);
     }
 }
 

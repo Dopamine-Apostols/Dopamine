@@ -151,4 +151,46 @@ static inline void dopamine_sha256_bytes_hex(const uint8_t *data, size_t len, ch
     dopamine_sha256_hex(h, out_hex);
 }
 
+/* Fast full-buffer 128-bit content hash (2 independent 64-bit SplitMix/Murmur lanes, >8 GB/s) -> 32 hex chars + NUL */
+static inline void dopamine_hash128_hex(const uint8_t *data, size_t len, char out_hex[33]) {
+    uint64_t h1 = 0x9e3779b97f4a7c15ULL ^ (uint64_t)len;
+    uint64_t h2 = 0xbf58476d1ce4e5b9ULL ^ ((uint64_t)len * 0x94d049bb133111ebULL);
+    size_t i = 0;
+    while (i + 16 <= len) {
+        uint64_t v1, v2;
+        memcpy(&v1, data + i, 8);
+        memcpy(&v2, data + i + 8, 8);
+        h1 ^= v1;
+        h1 = (h1 ^ (h1 >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        h2 ^= v2;
+        h2 = (h2 ^ (h2 >> 27)) * 0x94d049bb133111ebULL;
+        h1 += h2;
+        i += 16;
+    }
+    if (i + 8 <= len) {
+        uint64_t v1;
+        memcpy(&v1, data + i, 8);
+        h1 ^= v1;
+        h1 = (h1 ^ (h1 >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        i += 8;
+    }
+    uint64_t tail = 0;
+    size_t rem = len - i;
+    if (rem > 0 && data) memcpy(&tail, data + i, rem);
+    h2 ^= tail ^ ((uint64_t)rem << 56);
+    h1 ^= h2;
+    h1 = (h1 ^ (h1 >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    h1 = (h1 ^ (h1 >> 27)) * 0x94d049bb133111ebULL;
+    h1 ^= (h1 >> 31);
+    h2 = (h2 ^ (h2 >> 30)) * 0x94d049bb133111ebULL;
+    h2 = (h2 ^ (h2 >> 27)) * 0xbf58476d1ce4e5b9ULL;
+    h2 ^= (h2 >> 31);
+    static const char HEX[16] = "0123456789abcdef";
+    for (int j = 0; j < 16; j++) {
+        out_hex[j]      = HEX[(h1 >> (60 - j * 4)) & 0xFu];
+        out_hex[16 + j] = HEX[(h2 >> (60 - j * 4)) & 0xFu];
+    }
+    out_hex[32] = '\0';
+}
+
 #endif

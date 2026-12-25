@@ -561,7 +561,7 @@ class MetalDriver extends Driver {
 	}
 
 	override public function allocTexture(t:h3d.mat.Texture):Texture {
-		var fmtId = toFmtId(t.format);
+		var fmtId = (t.portPacked4444 && t.format == RGBA) ? 26 : toFmtId(t.format);
 		var fl = (t.flags.has(Cube) ? 1 : 0)
 			| (t.flags.has(IsArray) ? 2 : 0)
 			| (t.flags.has(Is3D) ? 4 : 0)

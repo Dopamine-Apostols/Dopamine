@@ -231,24 +231,51 @@ static uint32_t next_synth_playing_id(void) {
     return DOPAMINE_SYNTH_PLAY_MASK | seq;
 }
 
+static int post_event_is_music_obj(const void *args, uint32_t args_len) {
+    /* SoundEngineExtension.PostEvent(eventName:String, gameObj:UInt): keep gameObj == 2 (music) synchronous so bank-retry logic sees real 0 vs playingId. */
+    if (!args || args_len < 6u) return 1;
+    const uint8_t *p = (const uint8_t *)args;
+    if (p[0] != BHFRE_STRING) return 1;
+    uint32_t slen = 0;
+    memcpy(&slen, p + 1, 4);
+    uint32_t pos = 5u + slen;
+    if (pos >= args_len) return 1;
+    uint8_t tag = p[pos++];
+    if ((tag == BHFRE_UINT || tag == NCFRE_INT) && pos + 4u <= args_len) {
+        uint32_t obj = 0;
+        memcpy(&obj, p + pos, 4);
+        return obj == 2u;
+    }
+    if (tag == BHFRE_DOUBLE && pos + 8u <= args_len) {
+        double obj = 0.0;
+        memcpy(&obj, p + pos, 8);
+        return obj == 2.0;
+    }
+    return 1;
+}
+
 static int audio_helper_call_with_async_post(const char *fn, const void *args, uint32_t args_len, double *out_res) {
     uint8_t sync = dopamine_audio_fn_is_sync(fn);
     int32_t st = 0;
     if (!sync && strcmp(fn, "PostEvent") == 0) {
-        uint32_t synth_id = next_synth_playing_id();
-        uint8_t stack_buf[512];
-        size_t need = (size_t)args_len + 5u;
-        uint8_t *buf = need <= sizeof(stack_buf) ? stack_buf : (uint8_t *)malloc(need);
-        if (!buf) return 0;
-        if (args_len > 0 && args) memcpy(buf, args, args_len);
-        buf[args_len] = BHFRE_UINT;
-        memcpy(buf + args_len + 1, &synth_id, 4);
-        double dummy = 0.0;
-        int ok = dopamine_platform_audio_helper_call(fn, 0, buf, (uint32_t)need, &st, &dummy);
-        if (buf != stack_buf) free(buf);
-        if (!ok) return 0;
-        *out_res = (double)synth_id;
-        return 1;
+        if (post_event_is_music_obj(args, args_len)) {
+            sync = 1;
+        } else {
+            uint32_t synth_id = next_synth_playing_id();
+            uint8_t stack_buf[512];
+            size_t need = (size_t)args_len + 5u;
+            uint8_t *buf = need <= sizeof(stack_buf) ? stack_buf : (uint8_t *)malloc(need);
+            if (!buf) return 0;
+            if (args_len > 0 && args) memcpy(buf, args, args_len);
+            buf[args_len] = BHFRE_UINT;
+            memcpy(buf + args_len + 1, &synth_id, 4);
+            double dummy = 0.0;
+            int ok = dopamine_platform_audio_helper_call(fn, 0, buf, (uint32_t)need, &st, &dummy);
+            if (buf != stack_buf) free(buf);
+            if (!ok) return 0;
+            *out_res = (double)synth_id;
+            return 1;
+        }
     }
     double res = sync ? NAN : 1.0;
     if (!dopamine_platform_audio_helper_call(fn, sync, args, args_len, &st, &res)) return 0;
@@ -621,6 +648,7 @@ HL_PRIM void ncane_dispose(int handle) {
     if (e->ext_fin) { e->ext_fin(e->data); e->ext_fin = NULL; }
     e->funcs = NULL;
     e->count = 0;
+    e->fn_cache_len = 0;
 }
 
 HL_PRIM bool ncane_arg_is_string(vdynamic *fn, int index) {

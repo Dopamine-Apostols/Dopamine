@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <math.h>
 #include "dopamine_perf.h"
+#include "dopamine_fast.h"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -126,6 +127,44 @@ static void metrics_lock(void) { pthread_mutex_lock(&g_metrics_lock); }
 static void metrics_unlock(void) { pthread_mutex_unlock(&g_metrics_lock); }
 #endif
 
+static void atomic_write_file(const char *path, const char *data, int len) {
+    if (!path || !path[0] || !data || len < 0) return;
+    size_t plen = strlen(path);
+    char *tmp = (char *)malloc(plen + 32);
+    if (tmp) {
+#ifdef _WIN32
+        snprintf(tmp, plen + 32, "%s.tmp.%lu", path, (unsigned long)GetCurrentProcessId());
+#else
+        snprintf(tmp, plen + 32, "%s.tmp.%lu", path, (unsigned long)getpid());
+#endif
+        FILE *f = fopen(tmp, "wb");
+        if (f) {
+            size_t wrote = len > 0 ? fwrite(data, 1, (size_t)len, f) : 0;
+            int ok = (wrote == (size_t)len) && (fclose(f) == 0);
+            if (ok) {
+#ifdef _WIN32
+                if (!MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) {
+                    remove(tmp);
+                }
+#else
+                if (rename(tmp, path) != 0) {
+                    remove(tmp);
+                }
+#endif
+                free(tmp);
+                return;
+            }
+            remove(tmp);
+        }
+        free(tmp);
+    }
+    FILE *f = fopen(path, "wb");
+    if (f) {
+        if (len > 0) (void)fwrite(data, 1, (size_t)len, f);
+        fclose(f);
+    }
+}
+
 static void metrics_flush_pending_write(void) {
     char *path = NULL;
     char *data = NULL;
@@ -140,11 +179,7 @@ static void metrics_flush_pending_write(void) {
     metrics_unlock();
 
     if (path && data && len >= 0) {
-        FILE *f = fopen(path, "wb");
-        if (f) {
-            if (len > 0) (void)fwrite(data, 1, (size_t)len, f);
-            fclose(f);
-        }
+        atomic_write_file(path, data, len);
     }
     free(path);
     free(data);
@@ -223,15 +258,31 @@ static void metrics_wake(void) {
 
 void dopamine_metrics_stop(void) {
     if (!g_metrics_running) return;
+    /* Discard any queued async write so exit-time synchronous telemetry is never overwritten by an older snapshot. */
+    metrics_lock();
+    char *drop_p = g_pending_write_path;
+    char *drop_d = g_pending_write_data;
+    g_pending_write_path = NULL;
+    g_pending_write_data = NULL;
+    g_pending_write_len  = 0;
+    metrics_unlock();
+    free(drop_p);
+    free(drop_d);
+
     g_metrics_stop_req = 1;
     metrics_wake();
 #ifdef _WIN32
+    int joined = 1;
     if (g_metrics_thread) {
-        WaitForSingleObject(g_metrics_thread, 2000);
-        CloseHandle(g_metrics_thread);
-        g_metrics_thread = NULL;
+        DWORD wr = WaitForSingleObject(g_metrics_thread, 2000);
+        if (wr == WAIT_TIMEOUT) {
+            joined = 0;
+        } else {
+            CloseHandle(g_metrics_thread);
+            g_metrics_thread = NULL;
+        }
     }
-    if (g_metrics_event) {
+    if (joined && g_metrics_event) {
         CloseHandle(g_metrics_event);
         g_metrics_event = NULL;
     }
@@ -286,13 +337,8 @@ void dopamine_metrics_start(void) {
 
 void dopamine_write_file_async(const char *path, const char *data, int len) {
     if (!path || !path[0] || !data || len < 0) return;
-    if (!g_metrics_running) dopamine_metrics_start();
     if (!g_metrics_running) {
-        FILE *f = fopen(path, "wb");
-        if (f) {
-            if (len > 0) (void)fwrite(data, 1, (size_t)len, f);
-            fclose(f);
-        }
+        atomic_write_file(path, data, len);
         return;
     }
     size_t plen = strlen(path);
@@ -499,7 +545,10 @@ static DWORD WINAPI udp_io_loop(LPVOID arg) {
     while (ch->running) {
         DWORD wr = WSAWaitForMultipleEvents(2, evs, FALSE, WSA_INFINITE, FALSE);
         if (!ch->running || wr == WSA_WAIT_EVENT_0 + 1 || wr == WSA_WAIT_FAILED) break;
-        if (wr == WSA_WAIT_EVENT_0) WSAResetEvent(ch->sock_ev);
+        if (wr == WSA_WAIT_EVENT_0) {
+            WSANETWORKEVENTS net_ev;
+            WSAEnumNetworkEvents(ch->fd, ch->sock_ev, &net_ev);
+        }
 
         for (;;) {
             uint32_t h = udp_atomic_load_rlx(&ch->head);
@@ -510,14 +559,22 @@ static DWORD WINAPI udp_io_loop(LPVOID arg) {
 
             if ((h - t) >= UDP_RING_SLOTS) {
                 int n = recvfrom(ch->fd, (char *)tmp, (int)sizeof(tmp), 0, (struct sockaddr *)&from, &from_len);
-                if (n < 0) break;
+                if (n < 0) {
+                    int err = WSAGetLastError();
+                    if (err == WSAEMSGSIZE || err == WSAECONNRESET) continue;
+                    break;
+                }
                 perf_atomic_store_u64(&ch->packets_dropped, perf_atomic_load_u64(&ch->packets_dropped) + 1);
                 continue;
             }
 
             DopamineUdpSlot *slot = &ch->slots[h & (UDP_RING_SLOTS - 1)];
             int n = recvfrom(ch->fd, (char *)slot->data, UDP_MAX_PKT, 0, (struct sockaddr *)&from, &from_len);
-            if (n < 0) break;
+            if (n < 0) {
+                int err = WSAGetLastError();
+                if (err == WSAEMSGSIZE || err == WSAECONNRESET) continue;
+                break;
+            }
 
             uint64_t now = dopamine_now_ns();
             if (ch->last_recv_ns != 0) {
@@ -556,7 +613,21 @@ static void *udp_io_loop(void *arg) {
         pfds[1].revents = 0;
         int pr = poll(pfds, 2, -1);
         if (!ch->running || (pr > 0 && (pfds[1].revents & POLLIN))) break;
-        if (pr <= 0 || !(pfds[0].revents & POLLIN)) continue;
+        if (pr <= 0) continue;
+        if (pfds[0].revents & POLLNVAL) break;
+        if (pfds[0].revents & (POLLERR | POLLHUP)) {
+            int so_err = 0;
+            socklen_t so_len = sizeof(so_err);
+            (void)getsockopt(ch->fd, SOL_SOCKET, SO_ERROR, &so_err, &so_len);
+            if (!(pfds[0].revents & POLLIN)) {
+                struct sockaddr_in dummy_from;
+                socklen_t dummy_len = sizeof(dummy_from);
+                uint8_t dummy_buf[1];
+                (void)recvfrom(ch->fd, dummy_buf, sizeof(dummy_buf), 0, (struct sockaddr *)&dummy_from, &dummy_len);
+                continue;
+            }
+        }
+        if (!(pfds[0].revents & POLLIN)) continue;
 
         for (;;) {
             uint32_t h = udp_atomic_load_rlx(&ch->head);
@@ -796,6 +867,18 @@ HL_PRIM void HL_NAME(start_metrics)(void) {
     dopamine_metrics_start();
 }
 
+HL_PRIM void HL_NAME(stop_metrics)(void) {
+    dopamine_metrics_stop();
+}
+
+HL_PRIM vbyte *HL_NAME(hash128)(vbyte *data, int len) {
+    char hex[33];
+    dopamine_hash128_hex((const uint8_t *)data, len > 0 ? (size_t)len : 0u, hex);
+    vbyte *out = hl_alloc_bytes(33);
+    memcpy(out, hex, 33);
+    return out;
+}
+
 HL_PRIM void HL_NAME(write_bytes_async)(vbyte *path, vbyte *data, int len) {
     if (!path || !data || len < 0) return;
     dopamine_write_file_async((const char *)path, (const char *)data, len);
@@ -831,6 +914,8 @@ DEFINE_PRIM(_VOID, sleep_seconds, _F64);
 DEFINE_PRIM(_I32, boost_thread, _I32);
 DEFINE_PRIM(_I32, arch_tag, _NO_ARG);
 DEFINE_PRIM(_VOID, start_metrics, _NO_ARG);
+DEFINE_PRIM(_VOID, stop_metrics, _NO_ARG);
+DEFINE_PRIM(_BYTES, hash128, _BYTES _I32);
 DEFINE_PRIM(_VOID, write_bytes_async, _BYTES _BYTES _I32);
 DEFINE_PRIM(_I32, cpu_count, _NO_ARG);
 DEFINE_PRIM(_F64, cpu_percent, _NO_ARG);

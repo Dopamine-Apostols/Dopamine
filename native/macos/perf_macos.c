@@ -16,9 +16,14 @@
 #include "../common/dopamine_perf.h"
 
 static mach_timebase_info_data_t g_timebase = {0, 0};
+static pthread_once_t g_timebase_once = PTHREAD_ONCE_INIT;
+
+static void init_timebase_once(void) {
+    mach_timebase_info(&g_timebase);
+}
 
 static inline void init_timebase(void) {
-    if (g_timebase.denom == 0) mach_timebase_info(&g_timebase);
+    pthread_once(&g_timebase_once, init_timebase_once);
 }
 
 static inline uint64_t ns_to_mach(uint64_t ns) {

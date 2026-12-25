@@ -227,9 +227,11 @@ static void discord_worker_main(void) {
             }
         }
 
-        /* Event-driven idle: sleep indefinitely when nothing is pending, or only until next reconnect retry. */
+        /* Event-driven idle: sleep until next reconnect retry, or poll every 5s when connected to detect Discord restarts. */
         int wait_ms = -1;
-        if (dirty && pipe_h == (intptr_t)-1 && client_id[0]) {
+        if (pipe_h != (intptr_t)-1) {
+            wait_ms = 5000;
+        } else if (dirty && client_id[0]) {
             uint64_t now = dopamine_now_ns();
             if (now >= next_retry_ns) {
                 wait_ms = 0;

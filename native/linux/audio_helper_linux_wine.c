@@ -220,6 +220,7 @@ int main(int argc, char **argv) {
                     } else {
                         ctx_init(ext_data, (const uint8_t *)"", &ctx_token, &function_count, &functions);
                         fn_cache_len = 0;
+                        dopamine_playmap_clear(&play_map);
                         if (fre_reset) fre_reset();
                         if (sync) send_reply_sock(sock, 0, (double)function_count);
                     }
@@ -241,7 +242,7 @@ int main(int argc, char **argv) {
                     (fargv[fargc - 1]->u & DOPAMINE_SYNTH_PLAY_MASK) != 0) {
                     synth_id = fargv[--fargc]->u;
                 } else if (strcmp(name_buf, "StopPlaying") == 0 && fargc >= 1) {
-                    dopamine_playmap_rewrite_arg(&play_map, fargv[0]);
+                    dopamine_playmap_rewrite_and_consume(&play_map, fargv[0]);
                 } else if (strcmp(name_buf, "SetRtpcValueByPlayingID") == 0 && fargc >= 3) {
                     dopamine_playmap_rewrite_arg(&play_map, fargv[2]);
                 } else if ((strcmp(name_buf, "Init") == 0 || strcmp(name_buf, "SetBasePath") == 0) &&

@@ -7,6 +7,9 @@
 #include <psapi.h>
 #include <stdint.h>
 #include <stdlib.h>
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
 #include "../common/dopamine_perf.h"
 
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
@@ -28,7 +31,9 @@ static void win_atexit_timer_period(void) {
 }
 
 static inline void win_cpu_relax(void) {
-#if defined(_M_ARM64) || defined(__aarch64__)
+#if defined(_MSC_VER) && defined(_M_ARM64)
+    __yield();
+#elif defined(_M_ARM64) || defined(__aarch64__)
     __asm__ __volatile__("yield");
 #elif defined(_MSC_VER)
     _mm_pause();

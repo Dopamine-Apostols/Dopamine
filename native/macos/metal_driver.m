@@ -163,7 +163,9 @@ typedef struct {
     id<MTLBuffer> vb_buf[DMTL_MAX_VBUFFERS];
     uint32_t vb_off[DMTL_MAX_VBUFFERS];
     id<MTLBuffer> v_ubo[DMTL_MAX_UBO_SLOTS];
+    uint32_t v_ubo_off[DMTL_MAX_UBO_SLOTS];
     id<MTLBuffer> f_ubo[DMTL_MAX_UBO_SLOTS];
+    uint32_t f_ubo_off[DMTL_MAX_UBO_SLOTS];
     id<MTLTexture> v_tex[DMTL_MAX_TEX_SLOTS];
     int v_samp[DMTL_MAX_TEX_SLOTS];
     id<MTLTexture> f_tex[DMTL_MAX_TEX_SLOTS];
@@ -212,11 +214,6 @@ typedef struct {
     int default_depth_w;
     int default_depth_h;
     int default_depth_memoryless;
-
-    /* Triple-buffered dynamic upload ring buffers */
-    id<MTLBuffer> ring_bufs[DMTL_MAX_IN_FLIGHT];
-    int ring_slice;
-    uint32_t ring_offset;
 
     /* Frame / command buffer lifecycle */
     dispatch_semaphore_t in_flight_sem;
@@ -414,6 +411,7 @@ static MTLPixelFormat dmtl_to_mtl_format(int fmt_id) {
         case DMTL_FMT_BC5:         return MTLPixelFormatBC5_RGUnorm;
         case DMTL_FMT_BC6H:        return MTLPixelFormatBC6H_RGBUfloat;
         case DMTL_FMT_BC7:         return MTLPixelFormatBC7_RGBAUnorm;
+        case DMTL_FMT_ABGR4:       return G.is_apple_gpu ? MTLPixelFormatABGR4Unorm : MTLPixelFormatRGBA8Unorm;
         case DMTL_FMT_DEPTH16:     return MTLPixelFormatDepth16Unorm;
         case DMTL_FMT_DEPTH32F:    return MTLPixelFormatDepth32Float;
         case DMTL_FMT_DEPTH32F_S8: return MTLPixelFormatDepth32Float_Stencil8;
@@ -432,6 +430,7 @@ static int dmtl_format_bpp(int fmt_id) {
         case DMTL_FMT_R16F:
         case DMTL_FMT_R16U:
         case DMTL_FMT_DEPTH16:     return 2;
+        case DMTL_FMT_ABGR4:       return G.is_apple_gpu ? 2 : 4;
         case DMTL_FMT_RGBA8:
         case DMTL_FMT_BGRA8:
         case DMTL_FMT_SRGB_ALPHA:
@@ -627,7 +626,10 @@ static void dmtl_reset_enc_shadow(void) {
     G.enc.stencil_ref = 0xFFFFFFFFu;
     G.enc.raster_valid = 0;
     for (int i = 0; i < DMTL_MAX_VBUFFERS; i++) { G.enc.vb_buf[i] = nil; G.enc.vb_off[i] = 0xFFFFFFFFu; }
-    for (int i = 0; i < DMTL_MAX_UBO_SLOTS; i++) { G.enc.v_ubo[i] = nil; G.enc.f_ubo[i] = nil; }
+    for (int i = 0; i < DMTL_MAX_UBO_SLOTS; i++) {
+        G.enc.v_ubo[i] = nil; G.enc.v_ubo_off[i] = 0xFFFFFFFFu;
+        G.enc.f_ubo[i] = nil; G.enc.f_ubo_off[i] = 0xFFFFFFFFu;
+    }
     for (int i = 0; i < DMTL_MAX_TEX_SLOTS; i++) {
         G.enc.v_tex[i] = nil; G.enc.v_samp[i] = -1;
         G.enc.f_tex[i] = nil; G.enc.f_samp[i] = -1;
@@ -664,13 +666,9 @@ static void dmtl_ensure_default_depth(int w, int h) {
                                                                                         width:(NSUInteger)w
                                                                                        height:(NSUInteger)h
                                                                                     mipmapped:NO];
-        if (G.is_apple_gpu) {
-            desc.storageMode = MTLStorageModeMemoryless;
-            G.default_depth_memoryless = 1;
-        } else {
-            desc.storageMode = MTLStorageModePrivate;
-            G.default_depth_memoryless = 0;
-        }
+        /* Always Private so depth/stencil survives backbuffer render pass splits; lazy-allocated so 0 bytes if unused. */
+        desc.storageMode = MTLStorageModePrivate;
+        G.default_depth_memoryless = 0;
         desc.usage = MTLTextureUsageRenderTarget;
         G.default_depth = [G.device newTextureWithDescriptor:desc];
         G.default_depth_w = w;
@@ -855,12 +853,15 @@ static int dmtl_open_render_pass(void) {
             rt_w = G.bb_color_w;
             rt_h = G.bb_color_h;
 
+            int has_color_clear = (G.pending_clear_mask & DMTL_CLEAR_COLOR) != 0;
             rpd.colorAttachments[0].texture = G.bb_color;
-            rpd.colorAttachments[0].loadAction = (G.pending_clear_mask & DMTL_CLEAR_COLOR)
+            rpd.colorAttachments[0].loadAction = has_color_clear
                 ? MTLLoadActionClear
                 : (G.bb_has_drawn ? MTLLoadActionLoad : MTLLoadActionClear);
             rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
-            rpd.colorAttachments[0].clearColor = MTLClearColorMake(G.clear_r, G.clear_g, G.clear_b, G.clear_a);
+            rpd.colorAttachments[0].clearColor = has_color_clear
+                ? MTLClearColorMake(G.clear_r, G.clear_g, G.clear_b, G.clear_a)
+                : MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
             G.bb_has_drawn = 1;
 
             G.pass_num_targets = 1;
@@ -1217,6 +1218,8 @@ static int dmtl_core_init_device(void) {
         G.next_serial = 1;
         atomic_store(&G.completed_serial, 0);
         G.is_backbuffer = 1;
+        G.clear_depth = 1.0;
+        G.bb_clear_depth = 1.0;
         G.cur_color_mask = 15;
         G.cur_depth_cmp = 0;
         G.cur_depth_write = 0;
@@ -1314,7 +1317,6 @@ static void dmtl_core_dispose(void) {
             free(G.dss_cache);
             G.dss_cache = NULL;
         }
-        for (int i = 0; i < DMTL_MAX_IN_FLIGHT; i++) G.ring_bufs[i] = nil;
         for (int i = 0; i < 12; i++) G.samplers[i] = nil;
         G.last_pso = nil;
         G.last_dss = nil;
@@ -1399,44 +1401,7 @@ static void dmtl_upload_buffer(int hid, int offset, const void *src, int len) {
     DmtlBuffer *b = &G.buffers[hid];
     if ((uint32_t)offset + (uint32_t)len > b->size) return;
 
-    /* Fast path: sub-allocate full-overwrite Dynamic uploads from triple-buffered linear ring */
-    if ((b->flags & 1u) && offset == 0 && (uint32_t)len <= DMTL_RING_MAX_ALLOC) {
-        uint32_t aligned_off = (G.ring_offset + 255u) & ~255u;
-        if (aligned_off + (uint32_t)len <= DMTL_RING_CAPACITY) {
-            if (!G.ring_bufs[G.ring_slice]) {
-                G.ring_bufs[G.ring_slice] = [G.device newBufferWithLength:DMTL_RING_CAPACITY options:MTLResourceStorageModeShared];
-            }
-            if (G.ring_bufs[G.ring_slice]) {
-                memcpy((uint8_t *)G.ring_bufs[G.ring_slice].contents + aligned_off, src, (size_t)len);
-                b->active_buf = G.ring_bufs[G.ring_slice];
-                b->active_offset = aligned_off;
-                b->valid_len = (uint32_t)len;
-                G.ring_offset = aligned_off + (uint32_t)len;
-                return;
-            }
-        }
-    }
-
     uint64_t done = atomic_load_explicit(&G.completed_serial, memory_order_acquire);
-    if (b->active_buf != b->buf) {
-        /* Switching from ring slice back to dedicated buffer for a partial update */
-        id<MTLBuffer> old_ring = b->active_buf;
-        uint32_t old_off = b->active_offset;
-        uint32_t copy_n = b->valid_len < (uint32_t)offset ? b->valid_len : (uint32_t)offset;
-        if (b->last_used_serial > done) {
-            id<MTLBuffer> nb = dmtl_acquire_mtl_buffer(b->size);
-            if (!nb) return;
-            dmtl_retire_buffer(b->buf, b->size, b->last_used_serial);
-            b->buf = nb;
-            b->last_used_serial = 0;
-        }
-        if (copy_n > 0 && old_ring) {
-            memcpy(b->buf.contents, (uint8_t *)old_ring.contents + old_off, copy_n);
-        }
-        b->active_buf = b->buf;
-        b->active_offset = 0;
-    }
-
     if (b->last_used_serial > done) {
         id<MTLBuffer> nb = dmtl_acquire_mtl_buffer(b->size);
         if (!nb) return;
@@ -1578,19 +1543,39 @@ static void dmtl_upload_texture(int hid, int mip, int slice, int w, int h, const
         if (bytes_per_row <= 0) bytes_per_row = w * dmtl_format_bpp(t->fmt_id);
         if (total_bytes <= 0) total_bytes = bytes_per_row * h;
 
+        int pack_abgr4 = (t->fmt_id == DMTL_FMT_ABGR4 && G.is_apple_gpu && bytes_per_row >= w * 4);
+        int upload_bpr = pack_abgr4 ? (w * 2) : bytes_per_row;
+        int upload_total = pack_abgr4 ? (upload_bpr * h) : total_bytes;
+
         uint64_t done = atomic_load_explicit(&G.completed_serial, memory_order_acquire);
-        if (t->is_private || t->last_used_serial > done) {
+        if (t->is_private || t->last_used_serial > done || pack_abgr4) {
             /* Private or in-flight texture: order upload on GPU via staging blit */
             dmtl_end_encoder();
             dmtl_ensure_cmdbuf();
-            id<MTLBuffer> stage = dmtl_acquire_mtl_buffer((uint32_t)total_bytes);
+            id<MTLBuffer> stage = dmtl_acquire_mtl_buffer((uint32_t)upload_total);
             if (!stage) return;
-            memcpy(stage.contents, pixels, (size_t)total_bytes);
+            if (pack_abgr4) {
+                const uint8_t *src_rows = (const uint8_t *)pixels;
+                uint16_t *dst_px = (uint16_t *)stage.contents;
+                for (int y = 0; y < h; y++) {
+                    const uint8_t *row = src_rows + (size_t)y * (size_t)bytes_per_row;
+                    uint16_t *out_row = dst_px + (size_t)y * (size_t)w;
+                    for (int x = 0; x < w; x++) {
+                        uint16_t r = (uint16_t)(row[x * 4 + 0] >> 4);
+                        uint16_t g = (uint16_t)(row[x * 4 + 1] >> 4);
+                        uint16_t b = (uint16_t)(row[x * 4 + 2] >> 4);
+                        uint16_t a = (uint16_t)(row[x * 4 + 3] >> 4);
+                        out_row[x] = (uint16_t)((r << 12) | (g << 8) | (b << 4) | a);
+                    }
+                }
+            } else {
+                memcpy(stage.contents, pixels, (size_t)upload_total);
+            }
             id<MTLBlitCommandEncoder> blit = [G.cmd_buf blitCommandEncoder];
             [blit copyFromBuffer:stage
                     sourceOffset:0
-               sourceBytesPerRow:(NSUInteger)bytes_per_row
-             sourceBytesPerImage:(NSUInteger)total_bytes
+               sourceBytesPerRow:(NSUInteger)upload_bpr
+             sourceBytesPerImage:(NSUInteger)upload_total
                       sourceSize:MTLSizeMake((NSUInteger)w, (NSUInteger)h, 1)
                        toTexture:t->tex
                 destinationSlice:(NSUInteger)(t->is_3d ? 0 : slice)
@@ -1942,15 +1927,16 @@ static void dmtl_draw_indexed_internal(int ibuf_id, int index_is_32, int start_i
         G.enc.dirty_f_params = 0;
     }
 
-    /* Bind UBO/SSBOs (shadowed) */
+    /* Bind UBO/SSBOs (shadowed with offset) */
     for (int i = 0; i < G.v_ubo_count && i < DMTL_MAX_UBO_SLOTS; i++) {
         int bid = G.v_ubo_ids[i];
         if (bid > 0 && bid < G.buffers_cap && G.buffers[bid].alive) {
             DmtlBuffer *ub = &G.buffers[bid];
             if (ub->active_buf == ub->buf) ub->last_used_serial = G.next_serial;
-            if (G.enc.v_ubo[i] != ub->active_buf) {
+            if (G.enc.v_ubo[i] != ub->active_buf || G.enc.v_ubo_off[i] != ub->active_offset) {
                 [G.encoder setVertexBuffer:ub->active_buf offset:(NSUInteger)ub->active_offset atIndex:(NSUInteger)(DMTL_UBO_BASE_SLOT + i)];
                 G.enc.v_ubo[i] = ub->active_buf;
+                G.enc.v_ubo_off[i] = ub->active_offset;
             }
         }
     }
@@ -1959,9 +1945,10 @@ static void dmtl_draw_indexed_internal(int ibuf_id, int index_is_32, int start_i
         if (bid > 0 && bid < G.buffers_cap && G.buffers[bid].alive) {
             DmtlBuffer *ub = &G.buffers[bid];
             if (ub->active_buf == ub->buf) ub->last_used_serial = G.next_serial;
-            if (G.enc.f_ubo[i] != ub->active_buf) {
+            if (G.enc.f_ubo[i] != ub->active_buf || G.enc.f_ubo_off[i] != ub->active_offset) {
                 [G.encoder setFragmentBuffer:ub->active_buf offset:(NSUInteger)ub->active_offset atIndex:(NSUInteger)(DMTL_UBO_BASE_SLOT + i)];
                 G.enc.f_ubo[i] = ub->active_buf;
+                G.enc.f_ubo_off[i] = ub->active_offset;
             }
         }
     }
@@ -2114,7 +2101,6 @@ HL_PRIM void HL_NAME(mtl_begin_frame)(void) {
             G.sem_acquired = 1;
         }
         dmtl_prune_retired();
-        G.ring_offset = 0;
         G.bb_has_drawn = 0;
         G.bb_needs_depth = 0;
         G.bb_pending_clear_mask = 0;
@@ -2200,8 +2186,6 @@ HL_PRIM void HL_NAME(mtl_present)(void) {
             }
         }
         G.drawable = nil;
-        G.ring_slice = (G.ring_slice + 1) % DMTL_MAX_IN_FLIGHT;
-        G.ring_offset = 0;
     }
 }
 
