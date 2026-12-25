@@ -15,9 +15,8 @@ class OnlineTraining {
     public static var roomId:Int = 0;
 
     static var cachedFieldByClass:Map<String, String> = new Map();
+    static var candidateFieldsByClass:Map<String, Array<String>> = new Map();
     static var cachedHasField:Map<String, Bool> = new Map();
-
-    public static function clearNegativeCache():Void {}
 
     public static function core():Dynamic {
         try return ScreenManager.owner catch (_:Dynamic) return null;
@@ -50,15 +49,35 @@ class OnlineTraining {
         }
         var targetCls = Type.resolveClass(targetClassName);
         if (targetCls == null) return null;
+        var candidates = candidateFieldsByClass.get(cacheKey);
+        if (candidates != null) {
+            for (name in candidates) {
+                try {
+                    var val:Dynamic = Reflect.field(obj, name);
+                    if (val != null && Std.isOfType(val, targetCls)) {
+                        cachedFieldByClass.set(cacheKey, name);
+                        candidateFieldsByClass.remove(cacheKey);
+                        return name;
+                    }
+                } catch (_:Dynamic) {}
+            }
+            return null;
+        }
+        // First miss on this class: keep only null object fields as candidates (skips ~280 methods/primitives/other objects
+        // on every future tick while still detecting late mid-match attachment like bot takeover without pinning any Entity).
+        var nextCandidates:Array<String> = [];
         for (name in Type.getInstanceFields(cls)) {
             try {
                 var val:Dynamic = Reflect.field(obj, name);
-                if (val != null && !Reflect.isFunction(val) && Std.isOfType(val, targetCls)) {
+                if (val == null) {
+                    nextCandidates.push(name);
+                } else if (!Reflect.isFunction(val) && Std.isOfType(val, targetCls)) {
                     cachedFieldByClass.set(cacheKey, name);
                     return name;
                 }
             } catch (_:Dynamic) {}
         }
+        candidateFieldsByClass.set(cacheKey, nextCandidates);
         return null;
     }
 

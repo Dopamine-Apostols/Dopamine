@@ -72,6 +72,7 @@ class FileBuffer extends DataBuffer {
 
     function dropStreamToBuffer():Void {
         if (out == null) return;
+        var savedPos = streamOffset + pos;
         flushStream();
         try out.close() catch (_:Dynamic) {}
         out = null;
@@ -79,6 +80,7 @@ class FileBuffer extends DataBuffer {
         pos = 0;
         len = 0;
         load(false);
+        pos = savedPos;
     }
 
     function flushStream():Void {

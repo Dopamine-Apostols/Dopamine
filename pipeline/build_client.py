@@ -488,6 +488,8 @@ def assemble_official_overlay(
             changed = _patch_text(changed, old, new, f"game {rel}", optional=(rel.startswith("Class_")))
         changed, count = nc_layer.log_lines(changed)
         logged += count
+        changed = nc_layer.patch_csv_scanner(changed)
+        changed = nc_layer.patch_anm_spill(rel, changed)
         if changed != text:
             target = overlay / rel
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -870,6 +872,13 @@ def build_replay_sim(
     (sim_overlay / "bh" / "platform").mkdir(parents=True, exist_ok=True)
     for rf in review_files:
         shutil.copy2(rf, sim_overlay / "bh" / "platform" / rf.name)
+    # Include dead-3D stubs (VHACD/MeshOptimizer) so incremental replay-sim builds on older work dirs link cleanly.
+    hxd_stubs = ROOT / "engine" / "official" / "runtime" / "hxd"
+    if hxd_stubs.is_dir():
+        for sp in sorted(hxd_stubs.rglob("*.hx")):
+            dst = sim_overlay / "hxd" / sp.relative_to(hxd_stubs)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(sp, dst)
 
     hlc_dir = out / "c-sim"
     shutil.rmtree(hlc_dir, ignore_errors=True)

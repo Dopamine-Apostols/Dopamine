@@ -4,6 +4,7 @@ class Platform {
     public static final MATCH_RUNNING:UInt = 6;
     static inline var ONLINE_LOADING:UInt = 2;
     static inline var ONLINE_LIVE:UInt = 4;
+    static inline var MENU_OR_LOBBY:UInt = 1 | 8;
 
     public static var matchRunning:Bool = false;
 
@@ -43,6 +44,7 @@ class Platform {
     }
 
     public static function runningIn(state:UInt, flags:UInt):Bool {
+        if ((flags & MENU_OR_LOBBY) != 0) return false;
         return state == MATCH_RUNNING || (state == 3 && (flags & ONLINE_LIVE) != 0);
     }
 
@@ -51,6 +53,16 @@ class Platform {
         var state:UInt = port.runtime.As3.toUInt(core.gameState);
         var flags:UInt = port.runtime.As3.toUInt(core.mGameState);
         return runningIn(state, flags) && !(state == MATCH_RUNNING && (flags & ONLINE_LOADING) != 0);
+    }
+
+    public static function onMatchClockStarted(core:Dynamic):Void {
+        if (core != null && live(core)) {
+            port.runtime.DopaminePerf.setInMatch(true);
+            if (!matchRunning) {
+                matchRunning = true;
+                Hooks.matchStarted.fire0();
+            }
+        }
     }
 
     static function syncMatchState(core:Dynamic, toState:UInt):Void {
@@ -88,12 +100,8 @@ class Platform {
             if (menu != null && port.runtime.As3.toBool(menu.isActive)) {
                 mainMenuSeen = true;
                 port.runtime.DopaminePerf.markMainMenuReady();
-                // Drop uncompressed CPU copies of untouched file-backed PNG/JPG assets and sweep boot garbage once.
+                // Drop uncompressed CPU copies of untouched file-backed PNG/JPG assets before HeapsMain's single post-boot GC.
                 flash.display.BitmapData.releaseIdleFileBuffers();
-                port.runtime.swf.SwfSpill.flushIndex();
-                #if hl
-                hl.Gc.major();
-                #end
             }
         }
         var core:Dynamic = ScreenManager.owner;
@@ -101,7 +109,8 @@ class Platform {
         if (core != null) {
             var state:UInt = port.runtime.As3.toUInt(core.gameState);
             var flags:UInt = port.runtime.As3.toUInt(core.mGameState);
-            loading = state == MATCH_RUNNING && (flags & ONLINE_LOADING) != 0;
+            var previewLoading = port.runtime.As3.toUInt(core.mDisplayMatchPreviewTimeStamp) != 0;
+            loading = (state == MATCH_RUNNING && (flags & ONLINE_LOADING) != 0) || previewLoading;
             // Continuously reconcile live match state so EndStateCouch / disconnects / timeouts never leave inMatch stuck true.
             syncMatchState(core, state);
         } else if (matchRunning || port.runtime.DopaminePerf.inMatch) {

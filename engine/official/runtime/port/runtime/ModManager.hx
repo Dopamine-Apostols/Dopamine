@@ -283,7 +283,9 @@ class ModManager {
 
             var swfsObj:Dynamic = meta.swfs;
             if (swfsObj != null) {
-                var lazy = new LazySwf(modLabel, filePath, bytes, body);
+                var warmKey = port.runtime.swf.SwfSpill.keyForSource(bytes, bytes.length);
+                var keepInflated = !(warmKey != "" && port.runtime.swf.SwfSpill.hasMeta(warmKey));
+                var lazy = new LazySwf(modLabel, filePath, bytes, keepInflated ? body : null);
                 for (targetSwf in Reflect.fields(swfsObj)) {
                     var entry:Dynamic = Reflect.field(swfsObj, targetSwf);
                     if (entry == null) continue;

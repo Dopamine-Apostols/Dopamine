@@ -36,6 +36,9 @@ GAME_PATCHES = [
      "      public function EndStateCouch():Void\n      {\n",
      "      public function EndStateCouch():Void\n      {\n         bh.platform.Platform.onMatchEnded();\n"),
     ("GameCore.hx",
+     "         mGameStartTime = port.runtime.As3.toUInt(param1);\n",
+     "         mGameStartTime = port.runtime.As3.toUInt(param1);\n         bh.platform.Platform.onMatchClockStarted(this);\n"),
+    ("GameCore.hx",
      "      public function onKeyDown(param1:KeyboardEvent):Void\n      {\n",
      "      public function onKeyDown(param1:KeyboardEvent):Void\n      {\n         if(bh.platform.Hooks.keyDown.fireUntilHandled1(param1)) return;\n"),
     ("GameCore.hx",
@@ -445,3 +448,88 @@ def log_lines(text: str) -> tuple[str, int]:
             lines[i] = line.rstrip("\r\n") + f" port.runtime.NcLog.say({match.group(2)});\n"
             count += 1
     return "".join(lines), count
+
+
+def patch_csv_scanner(text: str) -> str:
+    """Replace Brawlhalla's Dynamic-boxing CSV row scanner (Class_103) with FastCsvScanner without FFDec IDs."""
+    if ("public var mData:String;" not in text
+            or "= 34;" not in text or "= 44;" not in text or "= 10;" not in text or "= 13;" not in text):
+        return text
+    pos_m = re.search(r'(\w+)\s*=\s*port\.runtime\.As3\.toInt\(param2\);', text)
+    len_m = re.search(r'(\w+)\s*=\s*port\.runtime\.As3\.toInt\(mData\.length\);', text)
+    cols_m = re.search(r'public var (\w+):Vector<Int>;', text)
+    if not (pos_m and len_m and cols_m):
+        return text
+    pos_f, len_f, cols_f = pos_m.group(1), len_m.group(1), cols_m.group(1)
+
+    scan_re = re.compile(
+        r'      public function (method_\d+)\(\):Bool\n'
+        r'      \{\n'
+        r'         var _loc3_:UInt = 0;\n'
+        r'         var _loc4_:Dynamic;\n'
+        r'         var _loc5_:Dynamic;\n'
+        r'         var _loc1_:Bool = false;\n'
+        r'.*?'
+        r'         return false;\n'
+        r'      \}',
+        re.S,
+    )
+    text, n_scan = scan_re.subn(
+        lambda m: (
+            f"      public function {m.group(1)}():Bool\n"
+            f"      {{\n"
+            f"         var _np:Int = port.runtime.FastCsvScanner.scanRow(mData, {pos_f}, {len_f}, {cols_f});\n"
+            f"         if(_np < 0)\n"
+            f"         {{\n"
+            f"            {pos_f} = {len_f};\n"
+            f"            return false;\n"
+            f"         }}\n"
+            f"         {pos_f} = _np;\n"
+            f"         return true;\n"
+            f"      }}"
+        ),
+        text,
+        count=1,
+    )
+    field_re = re.compile(
+        r'      public function (method_\d+)\(param1:Int, param2:Int\):String\n'
+        r'      \{\n'
+        r'.*?'
+        r'         var _loc3_:Int = port\.runtime\.As3\.toInt\(param2 - param1 - 1\);\n'
+        r'.*?'
+        r'         return port\.runtime\.As3\.stringSubstr\(mData, param1,_loc3_\);\n'
+        r'      \}',
+        re.S,
+    )
+    text, n_field = field_re.subn(
+        lambda m: (
+            f"      public function {m.group(1)}(param1:Int, param2:Int):String\n"
+            f"      {{\n"
+            f"         return port.runtime.FastCsvScanner.readField(mData, param1, param2);\n"
+            f"      }}"
+        ),
+        text,
+        count=1,
+    )
+    if n_scan == 1 and n_field == 1:
+        text = text.replace("         var _loc1_:Dynamic;\n         while(" + pos_f, "         var _loc1_:Int;\n         while(" + pos_f, 1)
+    return text
+
+
+def patch_anm_spill(rel: str, text: str) -> str:
+    """Spill uncompressed .anm ByteArray banks into SwfSpill after AnimDef indexing and restore on demand."""
+    if '= "anims";' in text and "AnimDef." in text and "param2:ByteArray" in text:
+        text = re.sub(
+            r'(_loc4_\.(?:var_\d+)\s*=\s*param2;\n         \}\n)',
+            r'\1         port.runtime.AnmSpill.spill(param2);\n',
+            text,
+            count=1,
+        )
+    elif rel == "AnimMove.hx" and "GetAnimFrame(" in text:
+        text = re.sub(
+            r'(_loc3_\s*=\s*)(var_\d+\.var_\d+)(;\n               _loc3_\.position\s*=\s*var_\d+;)',
+            r'\1port.runtime.AnmSpill.read(\2)\3',
+            text,
+            count=1,
+        )
+    return text

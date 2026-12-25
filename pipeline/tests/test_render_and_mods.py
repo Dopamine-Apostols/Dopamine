@@ -180,6 +180,103 @@ class TestModRuntimeHooks(unittest.TestCase):
         self.assertIn("function registerOverlay(", swf_syms)
         self.assertIn("function setSpriteOverride(", swf_lib)
 
+    def test_fast_csv_scanner_and_nc_patches(self):
+        import os as _os
+        import subprocess as _subprocess
+        import sys as _sys
+        import tempfile as _tempfile
+        tools_dir = str(ROOT / "engine" / "tools")
+        if tools_dir not in _sys.path:
+            _sys.path.insert(0, tools_dir)
+        import nc_layer
+
+        sample_csv_cls = (
+            '   class Class_103\n   {\n'
+            '      public static var var_1:Int = 34;\n'
+            '      public static var var_2:Int = 44;\n'
+            '      public static var var_3:Int = 10;\n'
+            '      public static var var_4:Int = 13;\n'
+            '      public var mData:String;\n'
+            '      public var var_7011:Vector<Int>;\n'
+            '      public function new(param1:String, param2:Int = 0) {\n'
+            '         var_3732 = port.runtime.As3.toInt(param2);\n'
+            '         var_12536 = port.runtime.As3.toInt(mData.length);\n'
+            '      }\n'
+            '      public function method_4433():Void {\n'
+            '         var _loc1_:Dynamic;\n'
+            '         while(var_3732 < var_12536) {}\n'
+            '      }\n'
+            '      public function method_907():Bool\n'
+            '      {\n'
+            '         var _loc3_:UInt = 0;\n'
+            '         var _loc4_:Dynamic;\n'
+            '         var _loc5_:Dynamic;\n'
+            '         var _loc1_:Bool = false;\n'
+            '         return false;\n'
+            '      }\n'
+            '      public function method_3235(param1:Int, param2:Int):String\n'
+            '      {\n'
+            '         var _loc3_:Int = port.runtime.As3.toInt(param2 - param1 - 1);\n'
+            '         return port.runtime.As3.stringSubstr(mData, param1,_loc3_);\n'
+            '      }\n'
+            '   }\n'
+        )
+        patched = nc_layer.patch_csv_scanner(sample_csv_cls)
+        self.assertIn("port.runtime.FastCsvScanner.scanRow(mData, var_3732, var_12536, var_7011)", patched)
+        self.assertIn("port.runtime.FastCsvScanner.readField(mData, param1, param2)", patched)
+        self.assertIn("var _loc1_:Int;", patched)
+
+        # Verify FastCsvScanner edge cases under haxe --interp
+        haxe_bin = ROOT / ".tools" / "haxe" / "haxe"
+        if not haxe_bin.is_file():
+            return
+        with _tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            (td_p / "Vector.hx").write_text(
+                "abstract Vector<T>(Array<T>) from Array<T> to Array<T> {\n"
+                "    public inline function new() this = [];\n"
+                "    @:arrayAccess public inline function get(i:Int):T return this[i];\n"
+                "    @:arrayAccess public inline function set(i:Int, v:T):T return this[i] = v;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (td_p / "TestCsvMain.hx").write_text(
+                'class TestCsvMain {\n'
+                '    static function assertEq(a:Dynamic, b:Dynamic, msg:String) {\n'
+                '        if (a != b) throw msg + ": got=" + Std.string(a) + " want=" + Std.string(b);\n'
+                '    }\n'
+                '    static function main() {\n'
+                '        var csv = "a,\\\"b,c\\\",\\\"d\\\"\\\"e\\\",\\r\\n1,\\\"line1\\nline2\\\",3\\ntrailing";\n'
+                '        var cols:Vector<Int> = [];\n'
+                '        var p = port.runtime.FastCsvScanner.scanRow(csv, 0, csv.length, cols);\n'
+                '        assertEq(port.runtime.FastCsvScanner.readField(csv, cols[0], cols[1]), "a", "r0c0");\n'
+                '        assertEq(port.runtime.FastCsvScanner.readField(csv, cols[1], cols[2]), "b,c", "r0c1");\n'
+                '        assertEq(port.runtime.FastCsvScanner.readField(csv, cols[2], cols[3]), "d\\"e", "r0c2");\n'
+                '        assertEq(port.runtime.FastCsvScanner.readField(csv, cols[3], cols[4]), "", "r0c3");\n'
+                '        p = port.runtime.FastCsvScanner.scanRow(csv, p, csv.length, cols);\n'
+                '        assertEq(port.runtime.FastCsvScanner.readField(csv, cols[0], cols[1]), "1", "r1c0");\n'
+                '        assertEq(port.runtime.FastCsvScanner.readField(csv, cols[1], cols[2]), "line1\\nline2", "r1c1");\n'
+                '        assertEq(port.runtime.FastCsvScanner.readField(csv, cols[2], cols[3]), "3", "r1c2");\n'
+                '        var eof = port.runtime.FastCsvScanner.scanRow(csv, p, csv.length, cols);\n'
+                '        assertEq(eof, -1, "eof");\n'
+                '    }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            res = _subprocess.run(
+                [
+                    str(haxe_bin),
+                    "-cp", str(td_p),
+                    "-cp", str(ROOT / "engine" / "official" / "runtime"),
+                    "--main", "TestCsvMain",
+                    "--interp",
+                ],
+                capture_output=True,
+                text=True,
+                env={**_os.environ, "HAXE_STD_PATH": str(ROOT / ".tools" / "haxe" / "std")},
+            )
+            self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

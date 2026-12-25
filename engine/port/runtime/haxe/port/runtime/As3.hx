@@ -594,6 +594,32 @@ class As3 {
         return target != null && Reflect.hasField(target, str(key));
     }
 
+    #if hl
+    public static inline function hasStringTableKey(target:Dynamic, key:String):Bool {
+        return Std.isOfType(target, port.runtime.HashTable.StringTable)
+            ? (cast target : port.runtime.HashTable.StringTable).hasText(key)
+            : hasKeyValue(target, key);
+    }
+
+    public static inline function hasStringTableDynKey(target:Dynamic, key:Dynamic):Bool {
+        return Std.isOfType(target, port.runtime.HashTable.StringTable)
+            ? (cast target : port.runtime.HashTable.StringTable).has(key)
+            : hasKeyValue(target, key);
+    }
+
+    public static inline function hasIntTableIntKey(target:Dynamic, key:Int):Bool {
+        return Std.isOfType(target, port.runtime.HashTable.IntTable)
+            ? (cast target : port.runtime.HashTable.IntTable).exists(key)
+            : hasKeyValue(target, key);
+    }
+
+    public static inline function hasIntTableDynKey(target:Dynamic, key:Dynamic):Bool {
+        return Std.isOfType(target, port.runtime.HashTable.IntTable)
+            ? (cast target : port.runtime.HashTable.IntTable).has(key)
+            : hasKeyValue(target, key);
+    }
+    #end
+
     public static function hasOwnPropertyValue(target:Dynamic, key:Dynamic):Bool {
         if (target == null) {
             throw "TypeError: Error #1009: Cannot access a property or method of a null object reference.";
@@ -2032,15 +2058,15 @@ class As3 {
             }
             if (stringMapTable(target)) {
                 return isStringTyped(key)
-                    ? macro (cast $target : port.runtime.HashTable.StringTable).hasText($key)
-                    : macro (cast $target : port.runtime.HashTable.StringTable).has($key);
+                    ? macro port.runtime.As3.hasStringTableKey($target, $key)
+                    : macro port.runtime.As3.hasStringTableDynKey($target, $key);
             }
             if (intMapTable(target)) {
                 var ktype = try Context.follow(Context.typeof(key)) catch (_:Dynamic) null;
                 if (ktype != null && (isBasicAbstract(ktype, "Int") || isBasicAbstract(ktype, "UInt"))) {
-                    return macro (cast $target : port.runtime.HashTable.IntTable).exists($key);
+                    return macro port.runtime.As3.hasIntTableIntKey($target, $key);
                 }
-                return macro (cast $target : port.runtime.HashTable.IntTable).has($key);
+                return macro port.runtime.As3.hasIntTableDynKey($target, $key);
             }
         }
         return Context.defined("flash") && nativeInTarget(target)

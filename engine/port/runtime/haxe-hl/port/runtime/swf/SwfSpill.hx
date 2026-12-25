@@ -17,7 +17,7 @@ class SwfSpill {
     public static var waitMs(default, null):Float = 0;
 
     static inline var FLUSH_BYTES = 8 << 20;
-    static inline var MAX_PERSISTENT_BYTES = 768 << 20;
+    static inline var MAX_PERSISTENT_BYTES = 1024 << 20;
     static inline var MAX_META_BYTES = 128 << 20;
     static inline var INDEX_HEADER = "DSPILL2";
 
@@ -137,24 +137,28 @@ class SwfSpill {
         return -1;
     }
 
-    /** Write a single contiguous SWF block and register it in the persistent index. */
-    public static function writeBlock(key:String, block:Bytes):Int {
-        if (block == null || block.length == 0) return -1;
-        var at = write(block, 0, block.length);
+    /** Write a single contiguous SWF/ANM block slice [0..length) and register it in the persistent index. */
+    public static function writeBlockSlice(key:String, block:Bytes, length:Int):Int {
+        if (block == null || length <= 0 || length > block.length) return -1;
+        var at = write(block, 0, length);
         if (at >= 0 && key != null && key != "" && persistable) {
-            blocks.set(key, new SpillBlockEntry(at, block.length));
+            blocks.set(key, new SpillBlockEntry(at, length));
             indexDirty = true;
         }
         return at;
     }
 
+    /** Write a single contiguous SWF block and register it in the persistent index. */
+    public static function writeBlock(key:String, block:Bytes):Int {
+        if (block == null || block.length == 0) return -1;
+        return writeBlockSlice(key, block, block.length);
+    }
+
     /** Persist index metadata once background writes reach current size so next launch skips inflating & rewriting. */
     public static function flushIndex():Void {
         if (state != 1 || !persistable || indexPath == null) return;
-        if (!indexDirty) {
-            releaseLock();
-            return;
-        }
+        touchLock();
+        if (!indexDirty) return;
         if (durableTo() < size) {
             var deadline = Sys.time() + 1.5;
             while (durableTo() < size && Sys.time() < deadline) Sys.sleep(0.001);
@@ -201,9 +205,32 @@ class SwfSpill {
             }
             if (committedSize >= size) {
                 indexDirty = false;
-                releaseLock();
             }
         } catch (_:Dynamic) {}
+    }
+
+    /** Final flush and cleanup at process exit: releases the write lock and removes instance-private spill files. */
+    public static function shutdown():Void {
+        if (state != 1) return;
+        flushIndex();
+        if (persistable) {
+            persistable = false;
+            if (metaOut != null) {
+                try metaOut.flush() catch (_:Dynamic) {}
+                try metaOut.close() catch (_:Dynamic) {}
+                metaOut = null;
+            }
+            releaseLock();
+        } else if (path != null && path.indexOf("swf-spill-inst-") >= 0) {
+            // Drain pending writes briefly before removing private instance spill file on clean exit.
+            var deadline = Sys.time() + 0.5;
+            while (durableTo() < size && Sys.time() < deadline) Sys.sleep(0.001);
+            if (input != null) {
+                try input.close() catch (_:Dynamic) {}
+                input = null;
+            }
+            try sys.FileSystem.deleteFile(path) catch (_:Dynamic) {}
+        }
     }
 
     public static function read(at:Int, length:Int):Bytes {
@@ -294,14 +321,19 @@ class SwfSpill {
             if (sys.FileSystem.exists(lockPath)) {
                 var st = sys.FileSystem.stat(lockPath);
                 var ageSec = Date.now().getTime() / 1000.0 - st.mtime.getTime() / 1000.0;
-                // Another instance recently acquired the write lock; fall back to read-only shared + isolated writes.
-                if (ageSec >= -5.0 && ageSec < 120.0) return false;
+                // Another instance holds the write lock; fall back to read-only shared + isolated writes.
+                if (ageSec >= -5.0 && ageSec < 1800.0) return false;
             }
             sys.io.File.saveContent(lockPath, instanceTag);
             return true;
         } catch (_:Dynamic) {
             return false;
         }
+    }
+
+    static function touchLock():Void {
+        if (lockPath == null || !persistable) return;
+        try sys.io.File.saveContent(lockPath, instanceTag) catch (_:Dynamic) {}
     }
 
     static function releaseLock():Void {
@@ -371,12 +403,18 @@ class SwfSpill {
             if (dir == null || dir == "") dir = haxe.io.Path.join([port.runtime.services.Launch.storageDirectory(), "BhPort", "Cache"]);
             sys.FileSystem.createDirectory(dir);
             instanceTag = Std.string(Std.int(Sys.time() * 1000)) + "_" + Std.string(Std.random(1000000));
-            // Clean up legacy per-launch swf-shapes-* and v1 spill files.
+            // Clean up legacy per-launch swf-shapes-* / v1 spill files and only stale (>24h) instance-private files.
+            var nowSec = Date.now().getTime() / 1000.0;
             for (name in sys.FileSystem.readDirectory(dir)) {
                 if (StringTools.startsWith(name, "swf-shapes-")
-                    || StringTools.startsWith(name, "swf-spill-v1.")
-                    || StringTools.startsWith(name, "swf-spill-inst-")) {
+                    || StringTools.startsWith(name, "swf-spill-v1.")) {
                     try sys.FileSystem.deleteFile(haxe.io.Path.join([dir, name])) catch (_:Dynamic) {}
+                } else if (StringTools.startsWith(name, "swf-spill-inst-")) {
+                    var fp = haxe.io.Path.join([dir, name]);
+                    try {
+                        var st = sys.FileSystem.stat(fp);
+                        if (nowSec - st.mtime.getTime() / 1000.0 > 86400.0) sys.FileSystem.deleteFile(fp);
+                    } catch (_:Dynamic) {}
                 }
             }
             sharedPath = haxe.io.Path.join([dir, "swf-spill-v2.bin"]);

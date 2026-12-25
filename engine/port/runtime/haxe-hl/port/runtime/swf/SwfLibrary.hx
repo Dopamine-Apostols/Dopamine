@@ -69,7 +69,7 @@ class SwfLibrary {
         var start = Sys.time();
         this.name = name;
         var key = sourceKey != null && sourceKey != "" ? sourceKey : SwfSpill.keyForSource(bytes, length);
-        if (inflated == null && key != "" && SwfSpill.hasMeta(key)) {
+        if (key != "" && SwfSpill.hasMeta(key)) {
             var meta = SwfSpill.readMeta(key);
             if (meta != null && decodeMeta(meta)) {
                 parseMs += (Sys.time() - start) * 1000;
@@ -179,14 +179,18 @@ class SwfLibrary {
 
     function decodeMeta(meta:Bytes):Bool {
         try {
+            var totalLen = meta.length;
             var inp = new haxe.io.BytesInput(meta);
             if (inp.readInt32() != 0x324D4653) return false;
             frameRate = inp.readDouble();
             tagCount = inp.readInt32();
             hasStaticText = inp.readByte() != 0;
+            if (tagCount < 0) return false;
 
+            inline function remaining():Int return totalLen - inp.position;
             inline function readStr():String {
                 var n = inp.readInt32();
+                if (n < 0 || n > remaining()) throw "corrupt";
                 return n > 0 ? inp.readString(n) : "";
             }
             inline function readTag():TagRef {
@@ -194,25 +198,31 @@ class SwfLibrary {
                 var pos = inp.readInt32();
                 var len = inp.readInt32();
                 var sp = inp.readInt32();
+                if (len < 0) throw "corrupt";
                 return new TagRef(code, pos, len, sp);
             }
 
             var nSym = inp.readInt32();
+            if (nSym < 0 || nSym > remaining()) return false;
             for (_ in 0...nSym) {
                 var k = readStr();
                 symbols.set(k, inp.readInt32());
             }
             var nDict = inp.readInt32();
+            if (nDict < 0 || nDict > Std.int(remaining() / 20)) return false;
             for (_ in 0...nDict) {
                 var id = inp.readInt32();
                 dictionary.set(id, readTag());
             }
             var nAbc = inp.readInt32();
+            if (nAbc < 0 || nAbc > Std.int(remaining() / 16)) return false;
             for (_ in 0...nAbc) abcBlocks.push(readTag());
             var nZone = inp.readInt32();
+            if (nZone < 0 || nZone > Std.int(remaining() / 16)) return false;
             for (_ in 0...nZone) zoneTags.push(readTag());
             if (inp.readByte() != 0) jpegTables = readTag();
             var nTs = inp.readInt32();
+            if (nTs < 0 || nTs > Std.int(remaining() / 25)) return false;
             for (_ in 0...nTs) {
                 var id = inp.readInt32();
                 var adv = inp.readByte() != 0;
@@ -222,6 +232,8 @@ class SwfLibrary {
                 textSettings.set(id, new TextSettings(adv, gf, th, sh));
             }
             var nFonts = inp.readInt32();
+            if (nFonts < 0 || nFonts > Std.int(remaining() / 13)) return false;
+            var pendingLazy:Array<{id:Int, name:String, bold:Bool, italic:Bool, zi:Int}> = [];
             for (_ in 0...nFonts) {
                 var id = inp.readInt32();
                 var fname = readStr();
@@ -230,16 +242,21 @@ class SwfLibrary {
                 var bold = (fl & 1) != 0;
                 var italic = (fl & 2) != 0;
                 fonts.set(id, new FontDef(fname, bold, italic));
-                var ref = dictionary.get(id);
+                pendingLazy.push({id: id, name: fname, bold: bold, italic: italic, zi: zi});
+            }
+            var bodyLen = inp.readInt32();
+            if (bodyLen < 0 || bodyLen > remaining()) return false;
+            body = bodyLen > 0 ? inp.read(bodyLen) : Bytes.alloc(0);
+            // Register lazy fonts only after the entire meta payload (including body) validated cleanly.
+            for (pf in pendingLazy) {
+                var ref = dictionary.get(pf.id);
                 if (ref != null && ref.code == 75) {
-                    var lf = SwfFonts.addLazy(fname, bold, italic, this, id, ref);
-                    if (zi >= 0 && zi < zoneTags.length) {
-                        SwfFonts.attachZonesLazy(fname, lf, zoneTags[zi]);
+                    var lf = SwfFonts.addLazy(pf.name, pf.bold, pf.italic, this, pf.id, ref);
+                    if (pf.zi >= 0 && pf.zi < zoneTags.length) {
+                        SwfFonts.attachZonesLazy(pf.name, lf, zoneTags[pf.zi]);
                     }
                 }
             }
-            var bodyLen = inp.readInt32();
-            body = bodyLen > 0 ? inp.read(bodyLen) : Bytes.alloc(0);
             return true;
         } catch (_:Dynamic) {
             return false;

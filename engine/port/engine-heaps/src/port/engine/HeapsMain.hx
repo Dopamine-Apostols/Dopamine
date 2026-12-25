@@ -104,7 +104,7 @@ class HeapsMain extends hxd.App {
 		};
 		port.runtime.DopaminePerf.onExitFlush = function() {
 			ShaderDiskCache.flush();
-			port.runtime.swf.SwfSpill.flushIndex();
+			port.runtime.swf.SwfSpill.shutdown();
 			InputTiming.flush(hxd.Window.getInstance().vsync);
 			BootLog.flush();
 		};
@@ -440,6 +440,7 @@ class HeapsMain extends hxd.App {
 		if (menu == null || Reflect.getProperty(menu, "isActive") != true) return;
 		menuReached = true;
 		ShaderDiskCache.flush();
+		flash.display.BitmapData.releaseIdleFileBuffers();
 		port.runtime.swf.SwfSpill.flushIndex();
 		// Reclaim transient boot load-set garbage once before entering menus/matches
 		#if hl
