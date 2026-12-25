@@ -207,8 +207,8 @@ pub fn render_log_box(ui: &mut egui::Ui, logs: &VecDeque<String>, accent: Color3
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let row_h = ui.text_style_height(&egui::TextStyle::Monospace).max(15.0);
-            egui::ScrollArea::vertical()
+            let row_h = 16.0_f32;
+            egui::ScrollArea::both()
                 .max_height(height)
                 .stick_to_bottom(true)
                 .show_rows(ui, row_h, logs.len(), |ui, range| {
@@ -223,7 +223,10 @@ pub fn render_log_box(ui: &mut egui::Ui, logs: &VecDeque<String>, accent: Color3
                         } else {
                             TEXT_SECONDARY
                         };
-                        ui.label(RichText::new(line).size(11.5).monospace().color(col));
+                        ui.add(
+                            egui::Label::new(RichText::new(line).size(11.5).monospace().color(col))
+                                .wrap_mode(egui::TextWrapMode::Extend),
+                        );
                     }
                 });
         });

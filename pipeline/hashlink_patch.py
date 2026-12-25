@@ -136,6 +136,8 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
     # 0c. Enable Win32 mbedTLS threading mutex callbacks under Clang/MinGW (_WIN32), not only MSVC (_MSC_VER).
     # mbedtls_user_config.h enables MBEDTLS_THREADING_ALT under _WIN32; without these callbacks, every TLS
     # connection fails with MBEDTLS_ERR_THREADING_BAD_INPUT_DATA.
+    # Also wrap blocking network recv/send in ssl.c and socket.c with hl_blocking(true/false) so HTTPS
+    # round-trips on worker threads never stall gc_stop_world() for 200-1000+ ms.
     ssl_c = staged / "libs" / "ssl" / "ssl.c"
     if ssl_c.exists():
         _replace_once(
@@ -149,6 +151,97 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
             "#if _MSC_VER\n\tmbedtls_threading_set_alt",
             "#ifdef _WIN32\n\tmbedtls_threading_set_alt",
             "ssl_win32_threading_init",
+        )
+        _replace_once(
+            ssl_c,
+            "static int net_read(void *fd, unsigned char *buf, size_t len) {\n"
+            "\tint r = recv((SOCKET)(int_val)fd, (char *)buf, (int)len, MSG_NOSIGNAL);\n"
+            "\tif( r == SOCKET_ERROR && is_block_error() )\n"
+            "\t\treturn MBEDTLS_ERR_SSL_WANT_READ;\n"
+            "\treturn r;\n"
+            "}",
+            "static int net_read(void *fd, unsigned char *buf, size_t len) {\n"
+            "\thl_blocking(true);\n"
+            "\tint r = recv((SOCKET)(int_val)fd, (char *)buf, (int)len, MSG_NOSIGNAL);\n"
+            "\tbool blocked = (r == SOCKET_ERROR && is_block_error());\n"
+            "\thl_blocking(false);\n"
+            "\tif( blocked )\n"
+            "\t\treturn MBEDTLS_ERR_SSL_WANT_READ;\n"
+            "\treturn r;\n"
+            "}",
+            "ssl_net_read_blocking",
+        )
+        _replace_once(
+            ssl_c,
+            "static int net_write(void *fd, const unsigned char *buf, size_t len) {\n"
+            "\tint r = send((SOCKET)(int_val)fd, (char *)buf, (int)len, MSG_NOSIGNAL);\n"
+            "\tif( r == SOCKET_ERROR && is_block_error() )\n"
+            "\t\treturn MBEDTLS_ERR_SSL_WANT_WRITE;\n"
+            "\treturn r;\n"
+            "}",
+            "static int net_write(void *fd, const unsigned char *buf, size_t len) {\n"
+            "\thl_blocking(true);\n"
+            "\tint r = send((SOCKET)(int_val)fd, (char *)buf, (int)len, MSG_NOSIGNAL);\n"
+            "\tbool blocked = (r == SOCKET_ERROR && is_block_error());\n"
+            "\thl_blocking(false);\n"
+            "\tif( blocked )\n"
+            "\t\treturn MBEDTLS_ERR_SSL_WANT_WRITE;\n"
+            "\treturn r;\n"
+            "}",
+            "ssl_net_write_blocking",
+        )
+    socket_c = staged / "src" / "std" / "socket.c"
+    if socket_c.exists():
+        _replace_once(
+            socket_c,
+            "HL_PRIM int hl_socket_send_char( hl_socket *s, int c ) {\n"
+            "\tchar cc;\n"
+            "\tcc = (char)(unsigned char)c;\n"
+            "\tif( !s )\n"
+            "\t\treturn -2;\n"
+            "\tif( send(s->sock,&cc,1,MSG_NOSIGNAL) == SOCKET_ERROR )\n"
+            "\t\treturn block_error();\n"
+            "\treturn 1;\n"
+            "}",
+            "HL_PRIM int hl_socket_send_char( hl_socket *s, int c ) {\n"
+            "\tchar cc;\n"
+            "\tcc = (char)(unsigned char)c;\n"
+            "\tif( !s )\n"
+            "\t\treturn -2;\n"
+            "\thl_blocking(true);\n"
+            "\tint r = send(s->sock,&cc,1,MSG_NOSIGNAL);\n"
+            "\tint err = (r == SOCKET_ERROR) ? block_error() : 0;\n"
+            "\thl_blocking(false);\n"
+            "\tif( r == SOCKET_ERROR )\n"
+            "\t\treturn err;\n"
+            "\treturn 1;\n"
+            "}",
+            "socket_send_char_blocking",
+        )
+        _replace_once(
+            socket_c,
+            "HL_PRIM int hl_socket_send( hl_socket *s, vbyte *buf, int pos, int len ) {\n"
+            "\tint r;\n"
+            "\tif( !s )\n"
+            "\t\treturn -2;\n"
+            "\tr = send(s->sock, (char*)buf + pos, len, MSG_NOSIGNAL);\n"
+            "\tif( r == SOCKET_ERROR )\n"
+            "\t\treturn block_error();\n"
+            "\treturn r;\n"
+            "}",
+            "HL_PRIM int hl_socket_send( hl_socket *s, vbyte *buf, int pos, int len ) {\n"
+            "\tint r;\n"
+            "\tif( !s )\n"
+            "\t\treturn -2;\n"
+            "\thl_blocking(true);\n"
+            "\tr = send(s->sock, (char*)buf + pos, len, MSG_NOSIGNAL);\n"
+            "\tint err = (r == SOCKET_ERROR) ? block_error() : 0;\n"
+            "\thl_blocking(false);\n"
+            "\tif( r == SOCKET_ERROR )\n"
+            "\t\treturn err;\n"
+            "\treturn r;\n"
+            "}",
+            "socket_send_blocking",
         )
 
     # 1. Cross-platform GC mark telemetry headers + monotonic timer
@@ -299,16 +392,27 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
         "\t\t\tif( !hl_mutex_try_acquire(gc_threads.global_lock) ) {\n"
         "\t\t\t\tgc_save_context(t,&lock);\n"
         "#if !defined(HL_VCC)\n"
-        "\t\t\t\t__atomic_thread_fence(__ATOMIC_RELEASE);\n"
-        "#endif\n"
+        "\t\t\t\t__atomic_store_n(&t->gc_blocking, t->gc_blocking + 1, __ATOMIC_SEQ_CST);\n"
+        "#else\n"
+        "\t\t\t\tMemoryBarrier();\n"
         "\t\t\t\tt->gc_blocking++;\n"
+        "\t\t\t\tMemoryBarrier();\n"
+        "#endif\n"
         "\t\t\t\thl_mutex_acquire(gc_threads.global_lock);\n"
         "\t\t\t\treturn;\n"
         "\t\t\t}\n"
         "\t\t}\n"
+        "#if !defined(HL_VCC)\n"
+        "\t\t__atomic_store_n(&t->gc_blocking, t->gc_blocking + 1, __ATOMIC_RELEASE);\n"
+        "#else\n"
         "\t\tt->gc_blocking++;\n"
+        "#endif\n"
         "\t} else {\n"
+        "#if !defined(HL_VCC)\n"
+        "\t\t__atomic_store_n(&t->gc_blocking, t->gc_blocking - 1, __ATOMIC_RELEASE);\n"
+        "#else\n"
         "\t\tt->gc_blocking--;\n"
+        "#endif\n"
         "\t\tif( mt ) hl_mutex_release(gc_threads.global_lock);\n"
         "\t}",
         "gc_trylock_defer_setjmp",
@@ -322,21 +426,19 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
         "\t\t}",
         "\t\tgc_save_context(current_thread,&b);\n"
         "#if !defined(HL_VCC)\n"
-        "\t\t__atomic_store_n(&gc_threads.stopping_world, true, __ATOMIC_RELEASE);\n"
+        "\t\t__atomic_store_n(&gc_threads.stopping_world, true, __ATOMIC_SEQ_CST);\n"
         "#else\n"
         "\t\tgc_threads.stopping_world = true;\n"
+        "\t\tMemoryBarrier();\n"
         "#endif\n"
         "\t\tfor(i=0;i<gc_threads.count;i++) {\n"
         "\t\t\thl_thread_info *t = gc_threads.threads[i];\n"
         "#if !defined(HL_VCC)\n"
-        "\t\t\twhile( __atomic_load_n(&t->gc_blocking, __ATOMIC_ACQUIRE) == 0 ) { dopamine_gc_cpu_relax(); }; // spinwait\n"
+        "\t\t\twhile( __atomic_load_n(&t->gc_blocking, __ATOMIC_SEQ_CST) == 0 ) { dopamine_gc_cpu_relax(); }; // spinwait\n"
         "#else\n"
-        "\t\t\twhile( t->gc_blocking == 0 ) { dopamine_gc_cpu_relax(); }; // spinwait\n"
+        "\t\t\twhile( t->gc_blocking == 0 ) { dopamine_gc_cpu_relax(); MemoryBarrier(); }; // spinwait\n"
         "#endif\n"
-        "\t\t}\n"
-        "#if !defined(HL_VCC)\n"
-        "\t\t__atomic_thread_fence(__ATOMIC_ACQUIRE);\n"
-        "#endif",
+        "\t\t}",
         "gc_stop_world_save_and_pause",
     )
     _replace_once(
@@ -345,8 +447,9 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
         "\t\tgc_threads.stopping_world = false;",
         "\t\t// releasing global lock will release all threads\n"
         "#if !defined(HL_VCC)\n"
-        "\t\t__atomic_store_n(&gc_threads.stopping_world, false, __ATOMIC_RELEASE);\n"
+        "\t\t__atomic_store_n(&gc_threads.stopping_world, false, __ATOMIC_SEQ_CST);\n"
         "#else\n"
+        "\t\tMemoryBarrier();\n"
         "\t\tgc_threads.stopping_world = false;\n"
         "#endif",
         "gc_stop_world_release",
@@ -361,15 +464,14 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
         "#\t\tifdef HL_THREADS\n"
         "\t\tif( t->gc_blocking == 0 ) {\n"
         "\t\t\tgc_save_context(t,&b);\n"
-        "#if !defined(HL_VCC)\n"
-        "\t\t\t__atomic_thread_fence(__ATOMIC_RELEASE);\n"
-        "#endif\n"
         "\t\t}\n"
         "#\t\tendif\n"
         "#if !defined(HL_VCC)\n"
-        "\t\t__atomic_store_n(&t->gc_blocking, t->gc_blocking + 1, __ATOMIC_RELEASE);\n"
+        "\t\t__atomic_store_n(&t->gc_blocking, t->gc_blocking + 1, __ATOMIC_SEQ_CST);\n"
         "#else\n"
+        "\t\tMemoryBarrier();\n"
         "\t\tt->gc_blocking++;\n"
+        "\t\tMemoryBarrier();\n"
         "#endif",
         "gc_hl_blocking_release",
     )
@@ -378,10 +480,11 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
         "\t\tt->gc_blocking--;\n"
         "\t\tif( t->gc_blocking == 0 && gc_threads.stopping_world ) {",
         "#if !defined(HL_VCC)\n"
-        "\t\t__atomic_store_n(&t->gc_blocking, t->gc_blocking - 1, __ATOMIC_RELEASE);\n"
-        "\t\tif( t->gc_blocking == 0 && __atomic_load_n(&gc_threads.stopping_world, __ATOMIC_ACQUIRE) ) {\n"
+        "\t\t__atomic_store_n(&t->gc_blocking, t->gc_blocking - 1, __ATOMIC_SEQ_CST);\n"
+        "\t\tif( t->gc_blocking == 0 && __atomic_load_n(&gc_threads.stopping_world, __ATOMIC_SEQ_CST) ) {\n"
         "#else\n"
         "\t\tt->gc_blocking--;\n"
+        "\t\tMemoryBarrier();\n"
         "\t\tif( t->gc_blocking == 0 && gc_threads.stopping_world ) {\n"
         "#endif",
         "gc_hl_unblocking_acquire",

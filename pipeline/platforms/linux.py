@@ -1063,10 +1063,10 @@ class LinuxPlatform(PlatformBackend):
             "-Wl,--gc-sections",
             *([] if os.environ.get("DOPAMINE_KEEP_SYMBOLS") == "1" else ["-Wl,--strip-all"]),
         ]
-        if self._linker_supports_pack_relr():
+        if os.environ.get("DOPAMINE_PORTABLE_BUILD") != "1" and self._linker_supports_pack_relr():
             flags.append("-Wl,-z,pack-relative-relocs")
         flags += [
-            "-lSDL2", "-lGL", "-lpng", "-ljpeg", "-lturbojpeg", "-luv", "-lz", "-lm", "-lpthread", "-ldl", "-lstdc++",
+            "-lSDL2", "-lGL", "-lpng", "-ljpeg", "-lturbojpeg", "-luv", "-lz", "-lm", "-lpthread", "-ldl",
         ]
         return flags
 

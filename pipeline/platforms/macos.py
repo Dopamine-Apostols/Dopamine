@@ -174,7 +174,7 @@ class MacOSPlatform(PlatformBackend):
         flags += [
             "-Wl,-dead_strip",
             "-Wl,-rpath,@executable_path",
-            "-lSDL2", "-lpng", "-ljpeg", "-lturbojpeg", "-luv", "-lz", "-lm", "-lpthread", "-ldl", "-lc++",
+            "-lSDL2", "-lpng", "-ljpeg", "-lturbojpeg", "-luv", "-lz", "-lm", "-lpthread", "-ldl",
             "-framework", "OpenGL",
             "-framework", "Metal",
             "-framework", "QuartzCore",
