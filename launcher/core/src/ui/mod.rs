@@ -185,7 +185,7 @@ pub(super) fn render_console_box(
                         );
                     });
             } else {
-                egui::ScrollArea::vertical()
+                egui::ScrollArea::both()
                     .stick_to_bottom(true)
                     .min_scrolled_height(height)
                     .max_height(height)
@@ -209,7 +209,12 @@ pub(super) fn render_console_box(
                             } else {
                                 TEXT_SECONDARY
                             };
-                            ui.label(RichText::new(line).monospace().size(11.5).color(col));
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(line).monospace().size(11.5).color(col),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend),
+                            );
                         }
                     });
             }

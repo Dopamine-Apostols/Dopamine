@@ -2,7 +2,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 #[cfg(windows)]
@@ -172,10 +172,11 @@ pub fn find_python() -> Option<(PathBuf, String)> {
     None
 }
 
-static CACHED_PYTHON: OnceLock<Option<(PathBuf, String)>> = OnceLock::new();
+static CACHED_PYTHON: Mutex<Option<(PathBuf, String)>> = Mutex::new(None);
 
 /// Resolves a Python executable path for launching `dopamine.py`, honoring `DOPAMINE_PYTHON`
-/// and explicit path fallbacks before probing installed Python 3.11+ interpreters (cached once).
+/// and explicit path fallbacks before probing installed Python 3.11+ interpreters.
+/// Only caches positive hits so installing Python while Studio is open takes effect immediately.
 pub fn resolve_python(fallback: &str) -> String {
     if let Ok(explicit) = std::env::var("DOPAMINE_PYTHON") {
         let p = PathBuf::from(explicit.trim());
@@ -186,8 +187,19 @@ pub fn resolve_python(fallback: &str) -> String {
     if fallback.contains('/') || fallback.contains('\\') {
         return fallback.to_string();
     }
-    if let Some((py, _)) = CACHED_PYTHON.get_or_init(find_python) {
-        return py.to_string_lossy().to_string();
+    if let Ok(guard) = CACHED_PYTHON.lock() {
+        if let Some((ref py, _)) = *guard {
+            if py.is_file() {
+                return py.to_string_lossy().to_string();
+            }
+        }
+    }
+    if let Some((py, ver)) = find_python() {
+        let out = py.to_string_lossy().to_string();
+        if let Ok(mut guard) = CACHED_PYTHON.lock() {
+            *guard = Some((py, ver));
+        }
+        return out;
     }
     fallback.to_string()
 }
@@ -391,6 +403,23 @@ pub enum TaskEvent {
 
 pub type WakeFn = Arc<dyn Fn() + Send + Sync>;
 
+/// Sender wrapper that also wakes the egui repaint loop on every event.
+#[derive(Clone)]
+pub struct TaskTx {
+    tx: Sender<TaskEvent>,
+    wake: Option<WakeFn>,
+}
+
+impl TaskTx {
+    pub fn send(&self, ev: TaskEvent) -> Result<(), mpsc::SendError<TaskEvent>> {
+        let res = self.tx.send(ev);
+        if let Some(ref w) = self.wake {
+            w();
+        }
+        res
+    }
+}
+
 pub struct TaskRunner {
     pub active_name: Option<String>,
     rx: Option<Receiver<TaskEvent>>,
@@ -516,7 +545,7 @@ impl TaskRunner {
 
     pub fn start_task<F>(&mut self, label: &str, task: F)
     where
-        F: FnOnce(Sender<TaskEvent>) + Send + 'static,
+        F: FnOnce(TaskTx) + Send + 'static,
     {
         if self.is_busy() {
             return;
@@ -525,8 +554,9 @@ impl TaskRunner {
         self.active_name = Some(label.to_string());
         self.rx = Some(rx);
         let wake = self.wake.clone();
+        let task_tx = TaskTx { tx, wake: wake.clone() };
         thread::spawn(move || {
-            task(tx);
+            task(task_tx);
             if let Some(ref w) = wake {
                 w();
             }
@@ -556,7 +586,7 @@ pub fn stream_command(
     program: &Path,
     args: &[String],
     cwd: &Path,
-    tx: &Sender<TaskEvent>,
+    tx: &TaskTx,
 ) -> Result<i32, String> {
     let mut cmd = Command::new(program);
     cmd.args(args).current_dir(cwd);
