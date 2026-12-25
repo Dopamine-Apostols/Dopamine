@@ -19,8 +19,12 @@ class DisplayRenderer {
 	public static var filterReadSeconds(default, null) = 0.0;
 	public static var filterMathSeconds(default, null) = 0.0;
 
-	static inline var KEEP = 120;
+	static inline var KEEP_SEC = 6.0;
+	static inline var BITMAP_KEEP_SEC = 30.0;
+	static inline var BITMAP_BUDGET:Float = 96.0 * 1024 * 1024;
 	static inline var MAX_LAYER = 4096;
+	static inline var MAX_BATCH_QUADS = 16384;
+	static inline var GPU_DEFER_FRAMES = 3;
 
 	var engine:h3d.Engine;
 	var raster:VectorRaster;
@@ -40,6 +44,17 @@ class DisplayRenderer {
 	}
 	static inline var VARIANTS = 32;
 	var retired:Array<Cached> = [];
+	var retiredFrames:Array<Int> = [];
+	var deferredBuffers:Array<h3d.Buffer> = [];
+	var deferredBufferFrames:Array<Int> = [];
+	var deferredIndexes:Array<h3d.Indexes> = [];
+	var deferredIndexFrames:Array<Int> = [];
+	var deferredTextures:Array<h3d.mat.Texture> = [];
+	var deferredTextureFrames:Array<Int> = [];
+	var nowSec:Float = 0.0;
+	var lastEvictSec:Float = 0.0;
+	var lastEvictFrame:Int = 0;
+	var fpsSmooth:Float = 60.0;
 	public static var variantHits(default, null) = 0;
 	public static var rasterReasons(default, null) = new Map<String, Int>();
 
@@ -133,6 +148,11 @@ class DisplayRenderer {
 
 	public function render(stage:flash.display.Stage):Void {
 		frame++;
+		nowSec = haxe.Timer.stamp();
+		if (lastEvictSec == 0.0) {
+			lastEvictSec = nowSec;
+			lastEvictFrame = frame;
+		}
 		width = engine.width;
 		height = engine.height;
 		ySign = 1;
@@ -160,10 +180,18 @@ class DisplayRenderer {
 		port.engine.art.FxContext.leave(entered);
 		for (t in lent) poolPut(t);
 		lent.resize(0);
-		for (r in retired) r.disposeChain();
-		retired.resize(0);
+		drainDeferredDisposals();
 		atlas.pruneEmptyPages(frame);
-		if (frame % 60 == 0) evict();
+		if (nowSec - lastEvictSec >= 1.0) {
+			var dt = nowSec - lastEvictSec;
+			var instFps = (frame - lastEvictFrame) / dt;
+			if (instFps < 30.0) instFps = 30.0;
+			else if (instFps > 480.0) instFps = 480.0;
+			fpsSmooth = fpsSmooth * 0.6 + instFps * 0.4;
+			lastEvictSec = nowSec;
+			lastEvictFrame = frame;
+			evict();
+		}
 		if (traceRasters && rasterTrace.iterator().hasNext()) {
 			var parts = [for (k => v in rasterTrace) k + " x" + v];
 			parts.sort(Reflect.compare);
@@ -172,16 +200,79 @@ class DisplayRenderer {
 		}
 	}
 
+	inline function retireCached(c:Cached):Void {
+		retired.push(c);
+		retiredFrames.push(frame);
+	}
+
+	inline function deferBuffer(b:h3d.Buffer):Void {
+		if (b != null) {
+			deferredBuffers.push(b);
+			deferredBufferFrames.push(frame);
+		}
+	}
+
+	inline function deferIndexes(idx:h3d.Indexes):Void {
+		if (idx != null) {
+			deferredIndexes.push(idx);
+			deferredIndexFrames.push(frame);
+		}
+	}
+
+	inline function deferTexture(t:h3d.mat.Texture):Void {
+		if (t != null) {
+			deferredTextures.push(t);
+			deferredTextureFrames.push(frame);
+		}
+	}
+
+	function drainDeferredDisposals():Void {
+		var i = retired.length;
+		while (--i >= 0) {
+			if (frame - retiredFrames[i] >= GPU_DEFER_FRAMES) {
+				retired[i].disposeChain();
+				retired.splice(i, 1);
+				retiredFrames.splice(i, 1);
+			}
+		}
+		i = deferredBuffers.length;
+		while (--i >= 0) {
+			if (frame - deferredBufferFrames[i] >= GPU_DEFER_FRAMES) {
+				deferredBuffers[i].dispose();
+				deferredBuffers.splice(i, 1);
+				deferredBufferFrames.splice(i, 1);
+			}
+		}
+		i = deferredIndexes.length;
+		while (--i >= 0) {
+			if (frame - deferredIndexFrames[i] >= GPU_DEFER_FRAMES) {
+				deferredIndexes[i].dispose();
+				deferredIndexes.splice(i, 1);
+				deferredIndexFrames.splice(i, 1);
+			}
+		}
+		i = deferredTextures.length;
+		while (--i >= 0) {
+			if (frame - deferredTextureFrames[i] >= GPU_DEFER_FRAMES) {
+				deferredTextures[i].dispose();
+				deferredTextures.splice(i, 1);
+				deferredTextureFrames.splice(i, 1);
+			}
+		}
+	}
+
 	static inline function sameClip(a:Array<Float>, b:Array<Float>):Bool {
 		return a == b || (a != null && b != null && a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]);
 	}
 
 	function ensureFlushIndexes(quadCount:Int):h3d.Indexes {
-		var needed = quadCount * 6;
+		var clamped = quadCount > MAX_BATCH_QUADS ? MAX_BATCH_QUADS : quadCount;
+		var needed = clamped * 6;
 		if (flushIndexes != null && !flushIndexes.isDisposed() && flushIndexes.count >= needed) return flushIndexes;
-		if (flushIndexes != null) flushIndexes.dispose();
+		if (flushIndexes != null) deferIndexes(flushIndexes);
 		var quadsCap = 256;
-		while (quadsCap < quadCount) quadsCap *= 2;
+		while (quadsCap < clamped && quadsCap < MAX_BATCH_QUADS) quadsCap *= 2;
+		if (quadsCap > MAX_BATCH_QUADS) quadsCap = MAX_BATCH_QUADS;
 		var idxBuf = new hxd.IndexBuffer(quadsCap * 6);
 		var p = 0;
 		for (q in 0...quadsCap) {
@@ -201,13 +292,25 @@ class DisplayRenderer {
 
 	function flush(list:Array<Quad>, ox:Float, oy:Float, w:Float, h:Float, ys:Float):Void {
 		if (list.length == 0) return;
-		var count = list.length * 4;
+		var base = 0;
+		var total = list.length;
+		while (base < total) {
+			var chunk = total - base;
+			if (chunk > MAX_BATCH_QUADS) chunk = MAX_BATCH_QUADS;
+			flushSlice(list, base, chunk, ox, oy, w, h, ys);
+			base += chunk;
+		}
+	}
+
+	function flushSlice(list:Array<Quad>, base:Int, chunkLen:Int, ox:Float, oy:Float, w:Float, h:Float, ys:Float):Void {
+		var count = chunkLen * 4;
 		var floatsNeeded = count * 12;
 		var v = flushFloats;
 		if (v.length < floatsNeeded) v.grow(floatsNeeded);
 		var n = 0;
 		var invW = 2.0 / w, invH = 2.0 / h;
-		for (q in list) {
+		for (qi in base...(base + chunkLen)) {
+			var q = list[qi];
 			var r = q.uv, p = q.p;
 			var mul = q.mul, add = q.add;
 			var mr = mul[0], mg = mul[1], mb = mul[2], ma = mul[3];
@@ -235,9 +338,9 @@ class DisplayRenderer {
 			}
 		}
 		var buffer:h3d.Buffer;
-		if (keepFlushBuffer) {
+		if (keepFlushBuffer && base == 0) {
 			if (flushBuffer == null || flushBuffer.isDisposed() || flushBuffer.vertices < count) {
-				if (flushBuffer != null) flushBuffer.dispose();
+				if (flushBuffer != null) deferBuffer(flushBuffer);
 				var room = 1024;
 				while (room < count) room *= 2;
 				flushBuffer = new h3d.Buffer(room, QUAD_FORMAT, [Dynamic]);
@@ -250,14 +353,13 @@ class DisplayRenderer {
 			buffer = h3d.Buffer.ofFloats(own, QUAD_FORMAT);
 		}
 		range.source = buffer;
-		range.quadIndexes = ensureFlushIndexes(list.length);
+		range.quadIndexes = ensureFlushIndexes(chunkLen);
 		var zone:Array<Float> = null;
 		var zoneSet = false;
 		var empty = false;
 		var i = 0;
-		var len = list.length;
-		while (i < len) {
-			var q = list[i];
+		while (i < chunkLen) {
+			var q = list[base + i];
 			if (!zoneSet || !sameClip(q.clip, zone)) {
 				zoneSet = true;
 				zone = q.clip;
@@ -287,8 +389,8 @@ class DisplayRenderer {
 			var premul = q.premultiplied;
 			var smooth = q.smooth;
 			var j = i + 1;
-			while (j < len) {
-				var nq = list[j];
+			while (j < chunkLen) {
+				var nq = list[base + j];
 				var ntex = nq.layer != null ? nq.layer.out : nq.texture;
 				var nmask = nq.layer != null ? nq.layer.mask : null;
 				if (ntex != texture || nmask != mask || nq.premultiplied != premul || nq.smooth != smooth
@@ -306,7 +408,7 @@ class DisplayRenderer {
 			i = j;
 		}
 		engine.setRenderZone();
-		if (buffer != flushBuffer) buffer.dispose();
+		if (buffer != flushBuffer) deferBuffer(buffer);
 	}
 
 	static var CORNERS = [0, 1, 2, 0, 2, 3];
@@ -476,46 +578,75 @@ class DisplayRenderer {
 	}
 
 	function evict():Void {
-		var oldBitmaps = [for (k => e in bitmaps) if (frame - e.used > KEEP) k];
+		var keepFrames = Std.int(fpsSmooth * KEEP_SEC);
+		if (keepFrames < 180) keepFrames = 180;
+		var bitmapKeepFrames = Std.int(fpsSmooth * BITMAP_KEEP_SEC);
+		if (bitmapKeepFrames < 900) bitmapKeepFrames = 900;
+
+		var oldBitmaps:Array<flash.display.BitmapData> = [];
+		var bitmapBytes = 0.0;
+		for (k => e in bitmaps) {
+			if (frame - e.used > bitmapKeepFrames) {
+				oldBitmaps.push(k);
+			} else {
+				bitmapBytes += e.width * e.height * 4.0;
+			}
+		}
 		for (k in oldBitmaps) {
-			bitmaps.get(k).dispose();
+			var c = bitmaps.get(k);
+			if (c != null) {
+				if (c.texture != null) deferTexture(c.texture);
+				c.texture = null;
+			}
 			bitmaps.remove(k);
 		}
-		var oldTexts = [for (k => e in texts) if (frame - e.used > KEEP) k];
+		if (bitmapBytes > BITMAP_BUDGET) {
+			var bmLru:Array<{k:flash.display.BitmapData, e:Cached}> = [];
+			for (k => e in bitmaps) if (frame - e.used > keepFrames) bmLru.push({k: k, e: e});
+			bmLru.sort((a, b) -> a.e.used - b.e.used);
+			for (item in bmLru) {
+				if (bitmapBytes <= BITMAP_BUDGET * 0.75) break;
+				bitmapBytes -= item.e.width * item.e.height * 4.0;
+				if (item.e.texture != null) deferTexture(item.e.texture);
+				item.e.texture = null;
+				bitmaps.remove(item.k);
+			}
+		}
+		var oldTexts = [for (k => e in texts) if (frame - e.used > keepFrames) k];
 		for (k in oldTexts) texts.remove(k);
 		// LRU-evict layer scratch pool instead of nuking every texture every 60 frames.
 		for (key => free in pool) {
 			var i = free.length;
 			while (--i >= 0) {
-				if (frame - free[i].used > KEEP) {
+				if (frame - free[i].used > keepFrames) {
 					var pt = free[i];
 					free.splice(i, 1);
 					poolBytes -= pt.tex.width * pt.tex.height * 4.0;
-					pt.tex.dispose();
+					deferTexture(pt.tex);
 				}
 			}
 		}
 		if (poolBytes > POOL_BUDGET) {
 			var allPool:Array<{key:Int, pt:PoolTex}> = [];
-			for (key => free in pool) for (pt in free) if (frame - pt.used > 3) allPool.push({key: key, pt: pt});
+			for (key => free in pool) for (pt in free) if (frame - pt.used > GPU_DEFER_FRAMES) allPool.push({key: key, pt: pt});
 			allPool.sort((a, b) -> a.pt.used - b.pt.used);
 			for (item in allPool) {
 				if (poolBytes <= POOL_BUDGET * 0.75) break;
 				var free = pool.get(item.key);
 				if (free != null && free.remove(item.pt)) {
 					poolBytes -= item.pt.tex.width * item.pt.tex.height * 4.0;
-					item.pt.tex.dispose();
+					deferTexture(item.pt.tex);
 				}
 			}
 		}
-		var oldMasks = [for (k => used in opaqueMaskUsed) if (frame - used > KEEP) k];
+		var oldMasks = [for (k => used in opaqueMaskUsed) if (frame - used > keepFrames) k];
 		for (k in oldMasks) {
 			opaqueMasks.remove(k);
 			opaqueMaskUsed.remove(k);
 		}
-		var oldKeys = [for (k => e in layerKeys) if (frame - e.used > KEEP) k];
+		var oldKeys = [for (k => e in layerKeys) if (frame - e.used > keepFrames) k];
 		for (k in oldKeys) layerKeys.remove(k);
-		var oldLayers = [for (k => e in layerCaches) if (frame - e.used > KEEP) k];
+		var oldLayers = [for (k => e in layerCaches) if (frame - e.used > keepFrames) k];
 		for (k in oldLayers) {
 			keepSpare(layerCaches.get(k));
 			layerCaches.remove(k);
@@ -526,13 +657,13 @@ class DisplayRenderer {
 		rasterBytes = total;
 		if (total > rasterBudget) {
 			var old:Array<{g:flash.display.Graphics, used:Int, bytes:Float}> = [];
-			for (k => e in vectors) if (frame - e.used > 2) old.push({g: k, used: e.used, bytes: e.chainBytes()});
+			for (k => e in vectors) if (frame - e.used > GPU_DEFER_FRAMES) old.push({g: k, used: e.used, bytes: e.chainBytes()});
 			rasterBudgetPass(total, old);
 			atlas.pruneEmptyPages(frame);
 		}
 		var oldDrawings:Array<String> = null;
 		for (k in textDrawings.keys()) {
-			if (!vectors.exists(textDrawings.get(k)) && frame - (textUsed.exists(k) ? textUsed.get(k) : 0) > KEEP) {
+			if (!vectors.exists(textDrawings.get(k)) && frame - (textUsed.exists(k) ? textUsed.get(k) : 0) > keepFrames) {
 				if (oldDrawings == null) oldDrawings = [];
 				oldDrawings.push(k);
 			}
@@ -1031,7 +1162,7 @@ class DisplayRenderer {
 		}
 		var e = bitmaps.get(data);
 		if (e == null || e.width != data.width || e.height != data.height) {
-			if (e != null && e.texture != null) e.texture.dispose();
+			if (e != null && e.texture != null) deferTexture(e.texture);
 			e = new Cached();
 			e.width = data.width;
 			e.height = data.height;
@@ -1056,13 +1187,14 @@ class DisplayRenderer {
 	static function upload(texture:h3d.mat.Texture, data:flash.display.BitmapData):Void {
 		var w = data.width, h = data.height;
 		var bytes:haxe.io.Bytes;
-		if (data.__hasPixels()) {
+		var src = data.__pixelsReadOnly();
+		if (src != null) {
 			var n = w * h * 4;
 			if (n > UPLOAD_SCRATCH_MAX) {
-				bytes = data.pixels.sub(0, n);
+				bytes = src.sub(0, n);
 			} else {
 				if (uploadScratch == null || uploadScratch.length < n) uploadScratch = haxe.io.Bytes.alloc(n);
-				uploadScratch.blit(0, data.pixels, 0, n);
+				uploadScratch.blit(0, src, 0, n);
 				bytes = uploadScratch;
 			}
 		} else {
@@ -1082,7 +1214,7 @@ class DisplayRenderer {
 		var head = vectors.get(g);
 		var redrawn = false;
 		if (head != null && head.version != g.__version) {
-			retired.push(head);
+			retireCached(head);
 			head = null;
 			vectors.remove(g);
 			redrawn = true;
@@ -1091,7 +1223,7 @@ class DisplayRenderer {
 		while (e != null && !(sameLinear(e, m) && e.fx == fx && e.fy == fy && (!e.pinned || (e.px == px && e.py == py)))) {
 			count++;
 			if (count == VARIANTS && e.next != null) {
-				retired.push(e.next);
+				retireCached(e.next);
 				e.next = null;
 			}
 			e = e.next;

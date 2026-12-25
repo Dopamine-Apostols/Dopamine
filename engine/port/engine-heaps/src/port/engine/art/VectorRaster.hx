@@ -768,7 +768,7 @@ class VectorRaster {
 				}
 				var w = b.width, h = b.height;
 				var bytes = haxe.io.Bytes.alloc(w * h * 4);
-				var pixels = b.pixels;
+				var pixels = b.__pixelsReadOnly();
 				if (pixels != null) bytes.blit(0, pixels, 0, w * h * 4);
 				else for (i in 0...w * h) bytes.setInt32(i * 4, @:privateAccess b.fill);
 				tex = new h3d.mat.Texture(w, h);

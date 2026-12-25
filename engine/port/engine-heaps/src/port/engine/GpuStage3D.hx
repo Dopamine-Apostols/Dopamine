@@ -457,7 +457,7 @@ class GpuStage3D implements Stage3DBackend {
 			if (rectTex != null) {
 				if (rectTex.source != null) {
 					fromBitmap = true;
-					var src = rectTex.source, pixels = rectTex.source.pixels;
+					var src = rectTex.source, pixels = rectTex.source.__pixelsReadOnly();
 					var cw = src.width < w ? src.width : w, ch = src.height < h ? src.height : h;
 					if (pixels != null) {
 						for (y in 0...ch) bytes.blit(y * w * 4, pixels, y * src.width * 4, cw * 4);

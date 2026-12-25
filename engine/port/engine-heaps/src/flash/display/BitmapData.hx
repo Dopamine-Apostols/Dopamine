@@ -134,30 +134,54 @@ class BitmapData implements flash.display.IBitmapDrawable {
 
 	@:noCompletion public function __setEncodedSource(bytes:haxe.io.Bytes, png:Bool):Void {
 		if (bytes == null || bytes.length == 0 || width <= 0 || height <= 0) return;
-		if (__encodedBytes == null) fileBackedList.push(this);
 		__encodedBytes = bytes;
 		__encodedPng = png;
+		if (buffer != null && fileBackedList.indexOf(this) < 0) fileBackedList.push(this);
 	}
 
 	@:noCompletion public function __releaseCpuPixels():Void {
 		if (__encodedBytes != null && buffer != null && __gpu == null) {
 			buffer = null;
+			fileBackedList.remove(this);
 		}
 	}
 
 	public static function releaseIdleFileBuffers():Void {
-		for (b in fileBackedList) {
-			if (b != null && b.readable) b.__releaseCpuPixels();
+		var list = fileBackedList;
+		fileBackedList = [];
+		for (b in list) {
+			if (b != null && b.readable && b.__encodedBytes != null && b.__gpu == null) {
+				b.buffer = null;
+			}
 		}
 	}
 
 	function ensureDecoded():Void {
 		if (buffer != null || __encodedBytes == null || !readable || width <= 0 || height <= 0) return;
-		var out = haxe.io.Bytes.alloc(width * height * 4);
-		var ok = __encodedPng
-			? hl.Format.decodePNG(__encodedBytes.getData(), __encodedBytes.length, out.getData(), width, height, width * 4, hl.Format.PixelFormat.BGRA, 0)
-			: hl.Format.decodeJPG(__encodedBytes.getData(), __encodedBytes.length, out.getData(), width, height, width * 4, hl.Format.PixelFormat.BGRA, 0);
-		if (ok) buffer = out;
+		var ok = false;
+		var out:haxe.io.Bytes = null;
+		try {
+			out = haxe.io.Bytes.alloc(width * height * 4);
+			ok = __encodedPng
+				? hl.Format.decodePNG(__encodedBytes.getData(), __encodedBytes.length, out.getData(), width, height, width * 4, hl.Format.PixelFormat.BGRA, 0)
+				: hl.Format.decodeJPG(__encodedBytes.getData(), __encodedBytes.length, out.getData(), width, height, width * 4, hl.Format.PixelFormat.BGRA, 0);
+		} catch (_:Dynamic) {
+			ok = false;
+		}
+		if (ok && out != null) {
+			buffer = out;
+			if (fileBackedList.indexOf(this) < 0) fileBackedList.push(this);
+		} else {
+			// Corrupt or unsupported image: drop encoded source permanently so we never retry failing decodes.
+			detachEncoded();
+		}
+	}
+
+	/** Read-only access to decoded CPU pixels without bumping __version or detaching encoded source. */
+	@:noCompletion public function __pixelsReadOnly():haxe.io.Bytes {
+		if (__gpu != null) port.engine.art.GpuBitmaps.sync(this, "pixels");
+		ensureDecoded();
+		return buffer;
 	}
 
 	function detachEncoded():Void {
@@ -208,6 +232,8 @@ class BitmapData implements flash.display.IBitmapDrawable {
 	function get_pixels():haxe.io.Bytes {
 		if (__gpu != null) port.engine.art.GpuBitmaps.sync(this, "pixels");
 		ensureDecoded();
+		// Direct .pixels access may mutate CPU bytes in place; detach encoded source so release never reverts edits.
+		detachEncoded();
 		__version = __nextVersion();
 		if (buffer == null && width > 0 && height > 0) {
 			if (tracePixels) __pixelsBy = caller();
@@ -279,14 +305,18 @@ class BitmapData implements flash.display.IBitmapDrawable {
 			port.engine.art.GpuBitmaps.cloneInto(this, copy);
 			return copy;
 		}
-		if (!valid()) {
+		if (!readable || width <= 0 || height <= 0) {
 			copy.readable = readable;
 			return copy;
 		}
+		if (__gpu != null) port.engine.art.GpuBitmaps.sync(this, "cpu");
 		copy.fill = fill;
-		if (buffer != null) copy.buffer = buffer.sub(0, buffer.length);
-		else if (__encodedBytes != null) copy.__setEncodedSource(__encodedBytes, __encodedPng);
-		if (tracePixels && buffer != null) copy.__pixelsBy = "clone: " + caller();
+		if (buffer != null) {
+			copy.buffer = buffer.sub(0, buffer.length);
+		} else if (__encodedBytes != null) {
+			copy.__setEncodedSource(__encodedBytes, __encodedPng);
+		}
+		if (tracePixels && copy.buffer != null) copy.__pixelsBy = "clone: " + caller();
 		return copy;
 	}
 
