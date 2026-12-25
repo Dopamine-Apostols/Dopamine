@@ -191,9 +191,30 @@ class FileBuffer extends DataBuffer {
         }
     }
 
+    override public function contents():Bytes {
+        #if sys
+        if (out != null) dropStreamToBuffer();
+        #end
+        return super.contents();
+    }
+
+    override public function clear():Void {
+        #if sys
+        if (out != null) {
+            try out.close() catch (_:Dynamic) {}
+            out = null;
+            streamOffset = 0;
+            openStream(false);
+        }
+        #end
+        super.clear();
+        dirty = true;
+    }
+
     public function close():Void {
         if (!open) return;
-        flush();
+        var flushErr:Dynamic = null;
+        try flush() catch (e:Dynamic) flushErr = e;
         #if sys
         if (out != null) {
             try out.close() catch (_:Dynamic) {}
@@ -201,5 +222,6 @@ class FileBuffer extends DataBuffer {
         }
         #end
         open = false;
+        if (flushErr != null) throw flushErr;
     }
 }

@@ -36,10 +36,17 @@ class RankedPreview {
     static var layoutDirty = true;
     static var lastSw:Int = -1;
     static var lastSh:Int = -1;
+    static var lastHx:Float = Math.NaN;
+    static var lastHy:Float = Math.NaN;
+    static var lastHsx:Float = Math.NaN;
+    static var lastHsy:Float = Math.NaN;
     static var lastFx:Float = Math.NaN;
     static var lastFy:Float = Math.NaN;
     static var lastFs:Float = Math.NaN;
     static var lastSx:Float = Math.NaN;
+    static var lastSy:Float = Math.NaN;
+    static var lastHas3:Bool = false;
+    static var lastHas4:Bool = false;
     static var lastTx:Float = Math.NaN;
     static var lastQx:Float = Math.NaN;
     static final PT_ORIGIN:Point = new Point(0, 0);
@@ -334,18 +341,30 @@ class RankedPreview {
         var sh = holder.stage.stageHeight;
         var third = screenMode == MODE_2V2 ? previewClip(screen, 2) : null;
         var fourth = screenMode == MODE_2V2 ? previewClip(screen, 3) : null;
-        var tx = third != null ? third.x : 0.0;
-        var qx = fourth != null ? fourth.x : 0.0;
-        if (!layoutDirty && sw == lastSw && sh == lastSh && first.x == lastFx && first.y == lastFy
-            && first.scaleX == lastFs && second.x == lastSx && tx == lastTx && qx == lastQx) {
+        var has3 = third != null;
+        var has4 = fourth != null;
+        var tx = has3 ? third.x : 0.0;
+        var qx = has4 ? fourth.x : 0.0;
+        if (!layoutDirty && sw == lastSw && sh == lastSh
+            && holder.x == lastHx && holder.y == lastHy && holder.scaleX == lastHsx && holder.scaleY == lastHsy
+            && first.x == lastFx && first.y == lastFy && first.scaleX == lastFs
+            && second.x == lastSx && second.y == lastSy
+            && has3 == lastHas3 && has4 == lastHas4 && tx == lastTx && qx == lastQx) {
             return;
         }
         lastSw = sw;
         lastSh = sh;
+        lastHx = holder.x;
+        lastHy = holder.y;
+        lastHsx = holder.scaleX;
+        lastHsy = holder.scaleY;
         lastFx = first.x;
         lastFy = first.y;
         lastFs = first.scaleX;
         lastSx = second.x;
+        lastSy = second.y;
+        lastHas3 = has3;
+        lastHas4 = has4;
         lastTx = tx;
         lastQx = qx;
         layoutDirty = false;

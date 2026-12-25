@@ -16,15 +16,8 @@ class OnlineTraining {
 
     static var cachedFieldByClass:Map<String, String> = new Map();
     static var cachedHasField:Map<String, Bool> = new Map();
-    static var negativeScanned:haxe.ds.ObjectMap<Dynamic, Map<String, Bool>> = new haxe.ds.ObjectMap();
-    static var negativeScanCount:Int = 0;
 
-    public static function clearNegativeCache():Void {
-        if (negativeScanCount > 0) {
-            negativeScanned = new haxe.ds.ObjectMap();
-            negativeScanCount = 0;
-        }
-    }
+    public static function clearNegativeCache():Void {}
 
     public static function core():Dynamic {
         try return ScreenManager.owner catch (_:Dynamic) return null;
@@ -55,10 +48,6 @@ class OnlineTraining {
         if (cachedFieldByClass.exists(cacheKey)) {
             return cachedFieldByClass.get(cacheKey);
         }
-        var negMap = negativeScanned.get(obj);
-        if (negMap != null && negMap.exists(targetClassName)) {
-            return null;
-        }
         var targetCls = Type.resolveClass(targetClassName);
         if (targetCls == null) return null;
         for (name in Type.getInstanceFields(cls)) {
@@ -70,18 +59,6 @@ class OnlineTraining {
                 }
             } catch (_:Dynamic) {}
         }
-        // Cache negative miss per object instance (capped to avoid pinning dead entities).
-        if (negativeScanCount >= 32) {
-            negativeScanned = new haxe.ds.ObjectMap();
-            negativeScanCount = 0;
-        }
-        negMap = negativeScanned.get(obj);
-        if (negMap == null) {
-            negMap = new Map();
-            negativeScanned.set(obj, negMap);
-            negativeScanCount++;
-        }
-        negMap.set(targetClassName, true);
         return null;
     }
 

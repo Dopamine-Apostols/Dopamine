@@ -227,6 +227,7 @@ class NcOverlay {
         if (hxd.Key.isPressed(hxd.Key.F10)) {
             mode = (mode + 1) % 3;
             DopaminePerf.overlayVisible = (mode != MODE_OFF);
+            if (mode != MODE_OFF) DopaminePerf.recomputeNow();
             lastRefreshAt = -10.0;
         }
         if (drawnThisTick) {

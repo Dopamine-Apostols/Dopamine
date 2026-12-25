@@ -218,15 +218,18 @@ class NcTrainLink {
         }
     }
 
+    static var udpBuf:haxe.io.Bytes = null;
+    static var udpFrom:sys.net.Address = null;
+
     static function poll():Void {
         if (udp != null) {
-            var buf = haxe.io.Bytes.alloc(4096);
-            var from = new sys.net.Address();
+            if (udpBuf == null) udpBuf = haxe.io.Bytes.alloc(4096);
+            if (udpFrom == null) udpFrom = new sys.net.Address();
             for (_ in 0...256) {
-                var n = try udp.readFrom(buf, 0, buf.length, from) catch (_:Dynamic) -1;
+                var n = try udp.readFrom(udpBuf, 0, udpBuf.length, udpFrom) catch (_:Dynamic) -1;
                 if (n <= 0) break;
                 if (partner == null && udpRole != "") partner = "udp";
-                received("udp", buf.get(0), buf.sub(1, n - 1));
+                received("udp", udpBuf.get(0), udpBuf.sub(1, n - 1));
             }
             return;
         }
@@ -258,7 +261,12 @@ class NcTrainLink {
             for (f in friends(true)) if (f.id != partner && NcSteam.accept(f.id)) heardFrom(f.id, "friend poll");
         }
         drainChannel(CONTROL);
-        if (state == "running") drainChannel(GAME);
+        if (state == "running") {
+            drainChannel(GAME);
+        } else {
+            // Drain and discard any stale GAME packets arriving during leaving/idle so they never leak into the next session.
+            for (_ in 0...64) if (NcSteam.receive(GAME) == null) break;
+        }
     }
 
     static function heardFrom(id:String, how:String):Void {

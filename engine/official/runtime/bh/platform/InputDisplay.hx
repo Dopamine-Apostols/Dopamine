@@ -270,6 +270,12 @@ class InputDisplay {
         }
     }
 
+    static final BOX_MAT:flash.geom.Matrix = new flash.geom.Matrix();
+    static final PANEL_W:Float = 6 * (CELL + GAP) - GAP + PAD * 2;
+    static final PANEL_H:Float = 3 * (CELL + GAP) - GAP + PAD * 2 + TITLE;
+    static final traceInputEnv:Bool = Sys.getEnv("BH_PORT_TRACE_INPUT") == "1";
+
+    @:access(flash.display.DisplayObject)
     static function dim(core:Dynamic):Void {
         if (root == null || !root.visible || stage == null || order.length == 0) return;
         bodiesSeen.resize(0);
@@ -303,10 +309,18 @@ class InputDisplay {
         } catch (_:Dynamic) {}
         for (p in order) {
             var box = p.box;
-            var area = box.getBounds(stage);
+            var m = box.__concatenatedInto(BOX_MAT);
+            var x0 = m.tx;
+            var y0 = m.ty;
+            var x1 = m.a * PANEL_W + m.c * PANEL_H + m.tx;
+            var y1 = m.b * PANEL_W + m.d * PANEL_H + m.ty;
+            var ax0 = x0 < x1 ? x0 : x1;
+            var ax1 = x0 < x1 ? x1 : x0;
+            var ay0 = y0 < y1 ? y0 : y1;
+            var ay1 = y0 < y1 ? y1 : y0;
             var covered = false;
             for (b in bodiesSeen) {
-                if (area.intersects(b)) {
+                if (ax0 < b.x + b.width && ax1 > b.x && ay0 < b.y + b.height && ay1 > b.y) {
                     covered = true;
                     break;
                 }
@@ -387,7 +401,7 @@ class InputDisplay {
         var changed:UInt = (p.bits ^ bits) & 0x3DF;
         if (changed == 0) return;
         p.bits = bits;
-        if (logged < 40) {
+        if (traceInputEnv && logged < 40) {
             logged++;
             Platform.log("input display: " + p.title.text + " shows 0x" + StringTools.hex(bits));
         }

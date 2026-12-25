@@ -29,6 +29,7 @@ class GameReviewRecorder {
     static var throwSeqByEnt:Map<Int, Int> = new Map();
 
     static var recording:Bool = false;
+    static var matchEndedPending:Bool = false;
     static var startTick:Int = -1;
     static var lastRecordedTick:Int = -1;
     static var recordedStartTime:Int = -1;
@@ -46,9 +47,6 @@ class GameReviewRecorder {
     static var lastInputTickByEnt:Map<Int, Int> = new Map();
     static var apiEloByUserId:Map<Int, {elo:Int, peak:Int, tier:String}> = new Map();
     static var apiEloPending:Map<Int, Bool> = new Map();
-    static var apiEloInFlight:Int = 0;
-    static var apiEloDirty:Bool = false;
-    static var apiFetchEpoch:Int = 0;
 
     /** Pure power-name resolver (testable in Haxe `--interp` without game classes). */
     public static function resolveLabel(
@@ -84,6 +82,7 @@ class GameReviewRecorder {
         attackSeqByEnt = new Map();
         throwSeqByEnt = new Map();
         recording = false;
+        matchEndedPending = false;
         startTick = -1;
         lastRecordedTick = -1;
         recordedStartTime = -1;
@@ -103,9 +102,7 @@ class GameReviewRecorder {
         lastInputTickByEnt = new Map();
         apiEloByUserId = new Map();
         apiEloPending = new Map();
-        apiEloInFlight = 0;
-        apiEloDirty = false;
-        apiFetchEpoch++;
+        activeReplayRef = null;
     }
 
     static function isOffStagePos(px:Float, py:Float, air:Bool, wall:Bool):Bool {
@@ -141,12 +138,13 @@ class GameReviewRecorder {
     }
 
     public static function onMatchEnded():Void {
-        // Drop live Entity references immediately so dead match graphs are never pinned between matches.
+        // Drop live Entity references immediately so dead match graphs are never pinned between matches,
+        // and mark matchEndedPending so a subsequent match cannot merge into this one even if finalize() hasn't run yet.
+        matchEndedPending = true;
         rosterEntityRefs = new Map();
         entStates = new Map();
         lastInputMaskByEnt = new Map();
         lastInputTickByEnt = new Map();
-        OnlineTraining.clearNegativeCache();
         if (finalized != null) {
             releaseLiveRefs();
         }
@@ -169,15 +167,16 @@ class GameReviewRecorder {
         var t = port.runtime.As3.toInt(tickTime);
         if (finalized != null) {
             // Do not mutate a finished match; only start fresh if new match start time or a backward clock indicates a new match.
-            if ((lastRecordedTick >= 0 && t + 500 < lastRecordedTick) || isNewMatchByStartTime(core, true)) {
+            if (matchEndedPending || (lastRecordedTick >= 0 && t + 500 < lastRecordedTick) || isNewMatchByStartTime(core, true)) {
                 onMatchStart();
             } else {
                 return;
             }
-        } else if (recording && ((lastRecordedTick >= 0 && t + 2000 < lastRecordedTick) || isNewMatchByStartTime(core, false))) {
+        } else if (recording && (matchEndedPending || (lastRecordedTick >= 0 && t + 2000 < lastRecordedTick) || isNewMatchByStartTime(core, false))) {
             // Handle back-to-back match / spectate swaps that skipped explicit reset hooks.
             onMatchStart();
         }
+        matchEndedPending = false;
         lastRecordedTick = t;
         var gst = try port.runtime.As3.toInt(core.mGameStartTime) catch (_:Dynamic) 0;
         if (gst > 0 && recordedStartTime <= 0) recordedStartTime = gst;
@@ -515,28 +514,29 @@ class GameReviewRecorder {
         fold.recordKill(port.runtime.As3.toInt(tickTime), vicId, killerId, Math.round(vx), Math.round(vy), true);
     }
 
-    static function fetchPlayerApiElo(userId:Int):Void {
+    static function fetchPlayerApiElo(userId:Int, matchRef:GameReviewMatch, replayPathGetter:Void->Null<String>, batch:{remaining:Int, dirty:Bool}):Void {
         if (userId <= 0 || apiEloByUserId.exists(userId) || apiEloPending.exists(userId)) return;
         apiEloPending.set(userId, true);
-        apiEloInFlight++;
-        var epoch = apiFetchEpoch;
+        batch.remaining++;
         var line = new RankedLine();
         line.userId = userId;
         RankedStats.fetch(line, function():Void {
-            if (epoch != apiFetchEpoch) return;
             apiEloPending.remove(userId);
-            if (apiEloInFlight > 0) apiEloInFlight--;
+            if (batch.remaining > 0) batch.remaining--;
             if (line.elo > 0 || line.peak > 0) {
                 var tier = line.tierStar() > 0 ? RankedStats.tierLabel(line.tierStar()) : "";
                 apiEloByUserId.set(userId, {elo: line.elo, peak: line.peak, tier: tier});
-                if (finalized != null && applyApiElos(finalized)) {
-                    apiEloDirty = true;
+                if (applyApiElos(matchRef)) {
+                    batch.dirty = true;
                 }
             }
-            // Coalesce sidecar writes: save once when all post-match Elo fetches finish.
-            if (apiEloInFlight == 0 && apiEloDirty && finalized != null && savedReplayPath != null && savedReplayPath != "") {
-                apiEloDirty = false;
-                GameReviewStore.save(savedReplayPath, finalized);
+            // Save sidecar cleanly for this specific match even if a rematch already started or one player finishes late.
+            if (batch.dirty && (batch.remaining == 0 || matchRef != finalized)) {
+                var rp = replayPathGetter();
+                if (rp != null && rp != "") {
+                    batch.dirty = false;
+                    GameReviewStore.save(rp, matchRef);
+                }
             }
         });
     }
@@ -584,13 +584,16 @@ class GameReviewRecorder {
             } catch (_:Dynamic) {}
         }
 
-        for (e in roster) {
-            if (e.userId > 0) fetchPlayerApiElo(e.userId);
-        }
-
         finalized = fold.build(matchMode, matchMap, matchIsTeams, roster, startTick);
         applyApiElos(finalized);
         lastMatchReview = finalized;
+        var capturedMatch = finalized;
+        var capturedReplayRef = { path: savedReplayPath };
+        activeReplayRef = capturedReplayRef;
+        var eloBatch = { remaining: 0, dirty: false };
+        for (e in roster) {
+            if (e.userId > 0) fetchPlayerApiElo(e.userId, capturedMatch, function() return capturedReplayRef.path, eloBatch);
+        }
         Platform.log("game review finalized (" + roster.length + " players, " + finalized.events.length + " events)");
         if (savedReplayPath != null && savedReplayPath != "") {
             finalized.replayFile = haxe.io.Path.withoutDirectory(savedReplayPath);
@@ -601,11 +604,14 @@ class GameReviewRecorder {
         return finalized;
     }
 
+    static var activeReplayRef:{path:Null<String>} = null;
+
     public static function onReplaySaved(replayPath:String):Void {
         if (replayPath == null || replayPath == "") return;
         savedReplayPath = replayPath;
         lastReplayPath = replayPath;
         if (finalized == null) finalize();
+        if (activeReplayRef != null) activeReplayRef.path = replayPath;
         if (finalized != null) {
             finalized.replayFile = haxe.io.Path.withoutDirectory(replayPath);
             var ok = GameReviewStore.save(replayPath, finalized);

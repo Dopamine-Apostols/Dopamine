@@ -53,12 +53,47 @@ class Platform {
         return runningIn(state, flags) && !(state == MATCH_RUNNING && (flags & ONLINE_LOADING) != 0);
     }
 
+    static function syncMatchState(core:Dynamic, toState:UInt):Void {
+        var nowLive = live(core);
+        var inCombat = nowLive && port.runtime.As3.toUInt(core.mGameStartTime) > 0;
+        port.runtime.DopaminePerf.setInMatch(inCombat);
+        var was = matchRunning;
+        matchRunning = nowLive;
+        if (matchRunning && !was) {
+            Hooks.matchStarted.fire0();
+        } else if (was && !matchRunning) {
+            Hooks.matchEnded.fire1(toState);
+            if (port.runtime.DopaminePerf.consumeDeferredGc()) {
+                openfl.system.System.gc();
+            }
+        }
+    }
+
+    public static function onMatchEnded():Void {
+        var core:Dynamic = ScreenManager.owner;
+        var toState:UInt = core != null ? port.runtime.As3.toUInt(core.gameState) : 0;
+        port.runtime.DopaminePerf.setInMatch(false);
+        if (matchRunning) {
+            matchRunning = false;
+            Hooks.matchEnded.fire1(toState);
+            if (port.runtime.DopaminePerf.consumeDeferredGc()) {
+                openfl.system.System.gc();
+            }
+        }
+    }
+
     static function onFrameStarting():Void {
         if (!mainMenuSeen) {
             var menu:Dynamic = ScreenManager.screenMainMenu;
             if (menu != null && port.runtime.As3.toBool(menu.isActive)) {
                 mainMenuSeen = true;
                 port.runtime.DopaminePerf.markMainMenuReady();
+                // Drop uncompressed CPU copies of untouched file-backed PNG/JPG assets and sweep boot garbage once.
+                flash.display.BitmapData.releaseIdleFileBuffers();
+                port.runtime.swf.SwfSpill.flushIndex();
+                #if hl
+                hl.Gc.major();
+                #end
             }
         }
         var core:Dynamic = ScreenManager.owner;
@@ -67,6 +102,10 @@ class Platform {
             var state:UInt = port.runtime.As3.toUInt(core.gameState);
             var flags:UInt = port.runtime.As3.toUInt(core.mGameState);
             loading = state == MATCH_RUNNING && (flags & ONLINE_LOADING) != 0;
+            // Continuously reconcile live match state so EndStateCouch / disconnects / timeouts never leave inMatch stuck true.
+            syncMatchState(core, state);
+        } else if (matchRunning || port.runtime.DopaminePerf.inMatch) {
+            onMatchEnded();
         }
         port.runtime.DopaminePerf.sessionPaused = loading;
     }
@@ -74,9 +113,11 @@ class Platform {
     static function onGameStateChanging(from:UInt, to:UInt):Void {
         var core:Dynamic = ScreenManager.owner;
         var flags:UInt = core != null ? port.runtime.As3.toUInt(core.mGameState) : 0;
+        var nowRunning = runningIn(to, flags) && !(to == MATCH_RUNNING && (flags & ONLINE_LOADING) != 0);
+        var inCombat = nowRunning && core != null && port.runtime.As3.toUInt(core.mGameStartTime) > 0;
+        port.runtime.DopaminePerf.setInMatch(inCombat);
         var was = matchRunning;
-        matchRunning = runningIn(to, flags);
-        port.runtime.DopaminePerf.setInMatch(matchRunning);
+        matchRunning = nowRunning;
         if (matchRunning && !was) Hooks.matchStarted.fire0();
         else if (was && !matchRunning) {
             Hooks.matchEnded.fire1(to);

@@ -487,8 +487,12 @@ class ReplayCoachOverlay {
         var timeTxt = actions.length > 0
             ? ((currentIdx >= 0 ? (currentIdx + 1) : 0) + "/" + actions.length)
             : GameReviewData.formatDuration(lastRelMs);
-        UiKit.textAt(cardHost, timeTxt, w - 44, by + bh * 0.5, 13, UiKit.WHITE, UiKit.HEAVY);
+        clockText = UiKit.textAt(cardHost, timeTxt, w - 44, by + bh * 0.5, 13, UiKit.WHITE, UiKit.HEAVY);
+        lastClockSec = Std.int(lastRelMs / 1000);
     }
+
+    static var clockText:Null<flash.text.TextField> = null;
+    static var lastClockSec:Int = -1;
 
     static function updatePlayhead():Void {
         if (meterFill == null || playheadBar == null) return;
@@ -499,6 +503,13 @@ class ReplayCoachOverlay {
         meterFill.scaleX = frac;
         meterFill.visible = frac > 0.001;
         playheadBar.x = barX + frac * barW;
+        if (actions.length == 0 && clockText != null) {
+            var sec = Std.int(lastRelMs / 1000);
+            if (sec != lastClockSec) {
+                lastClockSec = sec;
+                clockText.text = GameReviewData.formatDuration(lastRelMs);
+            }
+        }
     }
 
     static function isReplayPaused():Bool {

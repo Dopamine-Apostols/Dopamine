@@ -5,6 +5,7 @@ import flash.display.DisplayObjectContainer;
 import flash.display.Stage;
 import flash.geom.Matrix;
 
+@:access(flash.display.DisplayObject)
 class Layers {
     static final scratchMatrix = new Matrix();
 
@@ -28,14 +29,9 @@ class Layers {
         if (holder == s) {
             m.a = 1.0; m.b = 0.0; m.c = 0.0; m.d = 1.0; m.tx = 0.0; m.ty = 0.0;
         } else {
-            var cm = holder.transform.concatenatedMatrix;
-            m.a = cm.a; m.b = cm.b; m.c = cm.c; m.d = cm.d; m.tx = cm.tx; m.ty = cm.ty;
+            holder.__concatenatedInto(m);
             m.invert();
         }
-        var now = layer.transform.matrix;
-        if (now.a != m.a || now.b != m.b || now.c != m.c || now.d != m.d || now.tx != m.tx || now.ty != m.ty) {
-            now.a = m.a; now.b = m.b; now.c = m.c; now.d = m.d; now.tx = m.tx; now.ty = m.ty;
-            layer.transform.matrix = now;
-        }
+        layer.__setMatrix(m.a, m.b, m.c, m.d, m.tx, m.ty);
     }
 }

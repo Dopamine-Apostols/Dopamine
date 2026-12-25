@@ -65,14 +65,10 @@ class DopaminePerf {
     public static var inMatch:Bool = false;
     public static var overlayVisible:Bool = false;
 
-    static inline var MATCH_GC_CEILING_BYTES:Float = 192.0 * 1048576.0;
     static inline var LIVE_FLUSH_INTERVAL_SEC:Float = 3.0;
     static inline var OVERLAY_RECOMPUTE_SEC:Float = 0.25;
 
     static var gcDeferEnabled:Bool = true;
-    static var autoGcDeferEnabled:Bool = true;
-    static var autoGcDisabled:Bool = false;
-    static var matchStartGcBytes:Float = 0.0;
     static var deferredGcPending:Bool = false;
     static var liveTelemetry:Bool = false;
     static var telemetryDirReady:Bool = false;
@@ -100,7 +96,6 @@ class DopaminePerf {
         sessionReadyAt = -1.0;
         sessionPaused = false;
         gcDeferEnabled = Sys.getEnv("DOPAMINE_GC_DEFER") != "0";
-        autoGcDeferEnabled = Sys.getEnv("DOPAMINE_AUTO_GC_DEFER") != "0";
         var rt = Sys.getEnv("DOPAMINE_REALTIME_QOS") != "0" ? 1 : 0;
         var ok = boostThread(rt);
         #if hl
@@ -183,27 +178,28 @@ class DopaminePerf {
         #end
     }
 
-    /** Toggle active match state for mid-match GC deferral and optional auto-GC pause. */
-    public static function setInMatch(active:Bool):Void {
-        if (inMatch == active) return;
-        inMatch = active;
+    public static function hash128(bytes:haxe.io.Bytes, length:Int):String {
         #if hl
-        if (active) {
-            if (gcDeferEnabled && autoGcDeferEnabled && !autoGcDisabled) {
-                matchStartGcBytes = hl.Gc.stats().currentMemory;
-                hl.Gc.enable(false);
-                autoGcDisabled = true;
-            }
-        } else {
-            if (autoGcDisabled) {
-                hl.Gc.enable(true);
-                autoGcDisabled = false;
-                if (hl.Gc.stats().currentMemory - matchStartGcBytes > 32.0 * 1048576.0) {
-                    deferredGcPending = true;
-                }
-            }
-        }
+        if (bytes == null || length <= 0) return "00000000000000000000000000000000";
+        var n = length < bytes.length ? length : bytes.length;
+        var raw = Native.hash128(bytes.getData(), n);
+        return raw != null ? @:privateAccess String.fromUTF8(raw) : haxe.crypto.Md5.make(bytes.sub(0, n)).toHex();
+        #else
+        return bytes != null ? haxe.crypto.Md5.make(length < bytes.length ? bytes.sub(0, length) : bytes).toHex() : "0";
         #end
+    }
+
+    /** Toggle active match state for mid-match explicit System.gc() deferral. */
+    public static function setInMatch(active:Bool):Void {
+        inMatch = active;
+    }
+
+    /** Force an immediate stats refresh (e.g. when toggling NcOverlay visible via F10). */
+    public static function recomputeNow():Void {
+        if (sampleCount > 0) {
+            lastRecomputeAt = nowSeconds();
+            recomputeStats();
+        }
     }
 
     /** Returns true once after a match ends if deferred GC work should be coalesced now. */
@@ -415,17 +411,6 @@ class DopaminePerf {
         lastFrameNs = now;
 
         if (totalFrames % 30 == 0 && sampleCount > 0) {
-            #if hl
-            if (autoGcDisabled) {
-                var curMem = hl.Gc.stats().currentMemory;
-                if (curMem - matchStartGcBytes > MATCH_GC_CEILING_BYTES) {
-                    hl.Gc.enable(true);
-                    hl.Gc.major();
-                    matchStartGcBytes = hl.Gc.stats().currentMemory;
-                    hl.Gc.enable(false);
-                }
-            }
-            #end
             if (overlayVisible && now - lastRecomputeAt >= OVERLAY_RECOMPUTE_SEC) {
                 lastRecomputeAt = now;
                 recomputeStats();
@@ -542,13 +527,11 @@ class DopaminePerf {
     }
 
     public static function flushAllForExit():Void {
-        #if hl
-        if (autoGcDisabled) {
-            hl.Gc.enable(true);
-            autoGcDisabled = false;
-        }
-        #end
         if (onPlatformExit != null) onPlatformExit();
+        #if hl
+        // Stop background metrics thread BEFORE writing final sync telemetry so atexit cannot overwrite it with a stale snapshot.
+        Native.stop_metrics();
+        #end
         recomputeStats();
         flushTelemetry(nowSeconds(), false);
         flushBenchCsv();
@@ -612,7 +595,12 @@ class DopaminePerf {
                 return;
             }
             #end
-            sys.io.File.saveContent(telemetryPath, json);
+            var tmp = telemetryPath + ".tmp";
+            sys.io.File.saveContent(tmp, json);
+            try sys.FileSystem.rename(tmp, telemetryPath) catch (_:Dynamic) {
+                sys.io.File.saveContent(telemetryPath, json);
+                try sys.FileSystem.deleteFile(tmp) catch (_:Dynamic) {}
+            }
         } catch (_:Dynamic) {}
     }
 
@@ -633,6 +621,8 @@ private extern class Native {
     static function boost_thread(realtimeHint:Int):Int;
     static function arch_tag():Int;
     static function start_metrics():Void;
+    static function stop_metrics():Void;
+    static function hash128(data:hl.Bytes, len:Int):hl.Bytes;
     static function write_bytes_async(path:hl.Bytes, data:hl.Bytes, len:Int):Void;
     static function cpu_count():Int;
     static function cpu_percent():Float;
