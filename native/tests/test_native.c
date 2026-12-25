@@ -152,8 +152,18 @@ static void test_ipc_codec(void) {
         memset(&v, 0, sizeof(v));
         v.type = BHFRE_UINT;
         v.u = sid;
-        dopamine_playmap_rewrite_arg(&pm, &v);
+        assert(dopamine_playmap_rewrite_arg(&pm, &v) == 1);
         assert(v.u == 99123u);
+        /* Consuming unknown synthetic ID must return 0 (skip call) instead of forwarding 0 to Wwise. */
+        v.u = DOPAMINE_SYNTH_PLAY_MASK | 9999u;
+        assert(dopamine_playmap_rewrite_and_consume(&pm, &v) == 0);
+        assert(v.u == 0u);
+        /* Consuming known synthetic ID resolves it once, then frees the slot. */
+        v.u = sid;
+        assert(dopamine_playmap_rewrite_and_consume(&pm, &v) == 1);
+        assert(v.u == 99123u);
+        v.u = sid;
+        assert(dopamine_playmap_rewrite_and_consume(&pm, &v) == 0);
     }
 
     uint8_t wire[32];
@@ -784,6 +794,20 @@ static void test_fast_crypto_and_swz(void) {
     assert(memcmp(msg, orig, 37) != 0);
     int idx2 = dopamine_swz_xor_bytes(msg, 37, st2, 0);
     assert(idx1 == idx2 && memcmp(msg, orig, 37) == 0);
+    /* NULL-data guard and full 128-bit avalanche in dopamine_sha256_bytes_hex / dopamine_hash128_hex */
+    dopamine_sha256_bytes_hex(NULL, 128, hex);
+    assert(strcmp(hex, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") == 0);
+    char h128_null[33], h128_a[33], h128_b[33];
+    dopamine_hash128_hex(NULL, 64, h128_null);
+    uint8_t blk_a[32], blk_b[32];
+    memset(blk_a, 0x42, sizeof(blk_a));
+    memset(blk_b, 0x42, sizeof(blk_b));
+    blk_b[0] ^= 0x01; /* even-word-only diff must change both 64-bit halves */
+    dopamine_hash128_hex(blk_a, sizeof(blk_a), h128_a);
+    dopamine_hash128_hex(blk_b, sizeof(blk_b), h128_b);
+    assert(memcmp(h128_a, h128_b, 16) != 0);
+    assert(memcmp(h128_a + 16, h128_b + 16, 16) != 0);
+
     printf("[PASS] Native C SHA-256 (bytes + words) & WELL512 SWZ XOR\n");
 }
 

@@ -140,19 +140,17 @@ static void atomic_write_file(const char *path, const char *data, int len) {
         FILE *f = fopen(tmp, "wb");
         if (f) {
             size_t wrote = len > 0 ? fwrite(data, 1, (size_t)len, f) : 0;
-            int ok = (wrote == (size_t)len) && (fclose(f) == 0);
-            if (ok) {
+            int closed = fclose(f);
+            if (wrote == (size_t)len && closed == 0) {
 #ifdef _WIN32
-                if (!MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) {
-                    remove(tmp);
-                }
+                int moved = MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING) != 0;
 #else
-                if (rename(tmp, path) != 0) {
-                    remove(tmp);
-                }
+                int moved = rename(tmp, path) == 0;
 #endif
-                free(tmp);
-                return;
+                if (moved) {
+                    free(tmp);
+                    return;
+                }
             }
             remove(tmp);
         }
@@ -257,7 +255,7 @@ static void metrics_wake(void) {
 }
 
 void dopamine_metrics_stop(void) {
-    if (!g_metrics_running) return;
+    if (!g_metrics_running || g_metrics_stop_req) return;
     /* Discard any queued async write so exit-time synchronous telemetry is never overwritten by an older snapshot. */
     metrics_lock();
     char *drop_p = g_pending_write_path;
@@ -282,16 +280,21 @@ void dopamine_metrics_stop(void) {
             g_metrics_thread = NULL;
         }
     }
-    if (joined && g_metrics_event) {
-        CloseHandle(g_metrics_event);
-        g_metrics_event = NULL;
+    if (joined) {
+        if (g_metrics_event) {
+            CloseHandle(g_metrics_event);
+            g_metrics_event = NULL;
+        }
+        g_metrics_running = 0;
     }
+    /* If the PDH worker timed out, keep g_metrics_running = 1 so exit queries read cached atomics
+       instead of invoking unsynchronized PDH on the main thread concurrently with the worker. */
 #else
     pthread_join(g_metrics_thread, NULL);
     if (g_metrics_pipe[0] >= 0) { close(g_metrics_pipe[0]); g_metrics_pipe[0] = -1; }
     if (g_metrics_pipe[1] >= 0) { close(g_metrics_pipe[1]); g_metrics_pipe[1] = -1; }
-#endif
     g_metrics_running = 0;
+#endif
 }
 
 void dopamine_metrics_start(void) {
@@ -619,11 +622,21 @@ static void *udp_io_loop(void *arg) {
             int so_err = 0;
             socklen_t so_len = sizeof(so_err);
             (void)getsockopt(ch->fd, SOL_SOCKET, SO_ERROR, &so_err, &so_len);
+#ifdef MSG_ERRQUEUE
+            /* Drain socket error queue without touching or discarding real incoming datagrams. */
             if (!(pfds[0].revents & POLLIN)) {
-                struct sockaddr_in dummy_from;
-                socklen_t dummy_len = sizeof(dummy_from);
-                uint8_t dummy_buf[1];
-                (void)recvfrom(ch->fd, dummy_buf, sizeof(dummy_buf), 0, (struct sockaddr *)&dummy_from, &dummy_len);
+                struct sockaddr_in err_from;
+                socklen_t err_len = sizeof(err_from);
+                uint8_t err_buf[64];
+                while (recvfrom(ch->fd, err_buf, sizeof(err_buf), MSG_ERRQUEUE | MSG_DONTWAIT,
+                                (struct sockaddr *)&err_from, &err_len) >= 0) {}
+            }
+#endif
+            if (!(pfds[0].revents & POLLIN)) {
+                if (so_err == 0 && (pfds[0].revents & POLLHUP)) {
+                    struct timespec ts = {0, 1000000L};
+                    nanosleep(&ts, NULL);
+                }
                 continue;
             }
         }

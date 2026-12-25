@@ -35,9 +35,10 @@ static inline uint8_t dopamine_audio_fn_is_sync(const char *fn) {
             strcmp(fn, "RegisterGameObj") == 0) ? 1 : 0;
 }
 
-/* Synthetic playing IDs (bit 30 set) allow async PostEvent while StopPlaying / SetRtpcValueByPlayingID resolve cleanly. */
+/* Synthetic playing IDs (bit 30 set) allow async PostEvent while StopPlaying / SetRtpcValueByPlayingID resolve in O(1). */
 #define DOPAMINE_SYNTH_PLAY_MASK 0x40000000u
 #define DOPAMINE_PLAYMAP_SIZE    2048u
+#define DOPAMINE_PLAYMAP_PROBE   8u
 
 typedef struct {
     uint32_t synth[DOPAMINE_PLAYMAP_SIZE];
@@ -50,28 +51,36 @@ static inline void dopamine_playmap_clear(DopaminePlayMap *m) {
 }
 
 static inline void dopamine_playmap_put(DopaminePlayMap *m, uint32_t synth_id, uint32_t real_id) {
-    uint32_t idx = m->next_slot++ & (DOPAMINE_PLAYMAP_SIZE - 1u);
-    m->synth[idx] = synth_id;
-    m->real[idx] = real_id;
+    if (synth_id == 0u || real_id == 0u) return;
+    uint32_t base = synth_id & (DOPAMINE_PLAYMAP_SIZE - 1u);
+    /* Prefer updating an existing entry or taking a freed empty slot before overwriting. */
+    for (uint32_t p = 0; p < DOPAMINE_PLAYMAP_PROBE; p++) {
+        uint32_t idx = (base + p) & (DOPAMINE_PLAYMAP_SIZE - 1u);
+        if (m->synth[idx] == 0u || m->synth[idx] == synth_id) {
+            m->synth[idx] = synth_id;
+            m->real[idx] = real_id;
+            return;
+        }
+    }
+    m->synth[base] = synth_id;
+    m->real[base] = real_id;
 }
 
 static inline uint32_t dopamine_playmap_resolve(const DopaminePlayMap *m, uint32_t id) {
-    if ((id & DOPAMINE_SYNTH_PLAY_MASK) == 0) return id;
-    /* Search newest-first so wrapped slots prefer the most recent binding. */
-    uint32_t start = m->next_slot;
-    for (uint32_t n = 1; n <= DOPAMINE_PLAYMAP_SIZE; n++) {
-        uint32_t idx = (start - n) & (DOPAMINE_PLAYMAP_SIZE - 1u);
+    if ((id & DOPAMINE_SYNTH_PLAY_MASK) == 0u) return id;
+    uint32_t base = id & (DOPAMINE_PLAYMAP_SIZE - 1u);
+    for (uint32_t p = 0; p < DOPAMINE_PLAYMAP_PROBE; p++) {
+        uint32_t idx = (base + p) & (DOPAMINE_PLAYMAP_SIZE - 1u);
         if (m->synth[idx] == id) return m->real[idx];
     }
-    /* Evicted or unknown synthetic ID: return 0 so Wwise safely no-ops instead of receiving a bogus ID. */
     return 0u;
 }
 
 static inline uint32_t dopamine_playmap_take(DopaminePlayMap *m, uint32_t id) {
-    if ((id & DOPAMINE_SYNTH_PLAY_MASK) == 0) return id;
-    uint32_t start = m->next_slot;
-    for (uint32_t n = 1; n <= DOPAMINE_PLAYMAP_SIZE; n++) {
-        uint32_t idx = (start - n) & (DOPAMINE_PLAYMAP_SIZE - 1u);
+    if ((id & DOPAMINE_SYNTH_PLAY_MASK) == 0u) return id;
+    uint32_t base = id & (DOPAMINE_PLAYMAP_SIZE - 1u);
+    for (uint32_t p = 0; p < DOPAMINE_PLAYMAP_PROBE; p++) {
+        uint32_t idx = (base + p) & (DOPAMINE_PLAYMAP_SIZE - 1u);
         if (m->synth[idx] == id) {
             uint32_t r = m->real[idx];
             m->synth[idx] = 0u;
@@ -82,24 +91,39 @@ static inline uint32_t dopamine_playmap_take(DopaminePlayMap *m, uint32_t id) {
     return 0u;
 }
 
-static inline void dopamine_playmap_rewrite_arg(const DopaminePlayMap *m, BhFreValue *v) {
-    if (!v) return;
+/* Returns 1 if the Wwise call should proceed, 0 if a synthetic playing ID was unknown/evicted and must be skipped. */
+static inline int dopamine_playmap_rewrite_arg(const DopaminePlayMap *m, BhFreValue *v) {
+    if (!v) return 1;
     if (v->type == BHFRE_UINT || v->type == NCFRE_INT) {
-        v->u = dopamine_playmap_resolve(m, v->u);
+        uint32_t raw = v->u;
+        if ((raw & DOPAMINE_SYNTH_PLAY_MASK) == 0u) return 1;
+        uint32_t resolved = dopamine_playmap_resolve(m, raw);
+        v->u = resolved;
+        return resolved != 0u ? 1 : 0;
     } else if (v->type == BHFRE_DOUBLE && v->d >= (double)DOPAMINE_SYNTH_PLAY_MASK && v->d <= 4294967295.0) {
         uint32_t raw = (uint32_t)v->d;
-        v->d = (double)dopamine_playmap_resolve(m, raw);
+        uint32_t resolved = dopamine_playmap_resolve(m, raw);
+        v->d = (double)resolved;
+        return resolved != 0u ? 1 : 0;
     }
+    return 1;
 }
 
-static inline void dopamine_playmap_rewrite_and_consume(DopaminePlayMap *m, BhFreValue *v) {
-    if (!v) return;
+static inline int dopamine_playmap_rewrite_and_consume(DopaminePlayMap *m, BhFreValue *v) {
+    if (!v) return 1;
     if (v->type == BHFRE_UINT || v->type == NCFRE_INT) {
-        v->u = dopamine_playmap_take(m, v->u);
+        uint32_t raw = v->u;
+        if ((raw & DOPAMINE_SYNTH_PLAY_MASK) == 0u) return 1;
+        uint32_t resolved = dopamine_playmap_take(m, raw);
+        v->u = resolved;
+        return resolved != 0u ? 1 : 0;
     } else if (v->type == BHFRE_DOUBLE && v->d >= (double)DOPAMINE_SYNTH_PLAY_MASK && v->d <= 4294967295.0) {
         uint32_t raw = (uint32_t)v->d;
-        v->d = (double)dopamine_playmap_take(m, raw);
+        uint32_t resolved = dopamine_playmap_take(m, raw);
+        v->d = (double)resolved;
+        return resolved != 0u ? 1 : 0;
     }
+    return 1;
 }
 
 /* Aligned 4 KiB inline bump arena (zero malloc/free on typical IPC calls), with overflow list for huge payloads. */

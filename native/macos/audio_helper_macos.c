@@ -176,28 +176,34 @@ int main(int argc, char **argv) {
                     fargv[fargc++] = dopamine_decode_fre_arg(&arena, payload_buf, (int)payload_len, &pos);
                 }
                 uint32_t synth_id = 0;
+                int skip_call = 0;
                 if (strcmp(name_buf, "PostEvent") == 0 && !sync && fargc >= 3 &&
                     fargv[fargc - 1] && fargv[fargc - 1]->type == BHFRE_UINT &&
                     (fargv[fargc - 1]->u & DOPAMINE_SYNTH_PLAY_MASK) != 0) {
                     synth_id = fargv[--fargc]->u;
                 } else if (strcmp(name_buf, "StopPlaying") == 0 && fargc >= 1) {
-                    dopamine_playmap_rewrite_and_consume(&play_map, fargv[0]);
+                    if (!dopamine_playmap_rewrite_and_consume(&play_map, fargv[0])) skip_call = 1;
                 } else if (strcmp(name_buf, "SetRtpcValueByPlayingID") == 0 && fargc >= 3) {
-                    dopamine_playmap_rewrite_arg(&play_map, fargv[2]);
+                    if (!dopamine_playmap_rewrite_arg(&play_map, fargv[2])) skip_call = 1;
                 }
-                const FRENamedFunction *entry = lookup_fn(functions, function_count, fn_cache, &fn_cache_len, name_buf);
-                if (entry) {
+                if (skip_call) {
                     found = 0;
-                    BhFreValue *ret = (BhFreValue *)entry->function(
-                        &ctx_token, entry->functionData, fargc, (FREObject *)fargv);
-                    if (ret) {
-                        if (ret->type == BHFRE_UINT) res = (double)ret->u;
-                        else if (ret->type == NCFRE_INT) res = (double)(int32_t)ret->u;
-                        else if (ret->type == BHFRE_DOUBLE) res = ret->d;
-                        else if (ret->type == NCFRE_BOOL) res = ret->u ? 1.0 : 0.0;
-                    }
-                    if (synth_id != 0 && isfinite(res) && res > 0.0 && res <= 4294967295.0) {
-                        dopamine_playmap_put(&play_map, synth_id, (uint32_t)res);
+                    res = 0.0;
+                } else {
+                    const FRENamedFunction *entry = lookup_fn(functions, function_count, fn_cache, &fn_cache_len, name_buf);
+                    if (entry) {
+                        found = 0;
+                        BhFreValue *ret = (BhFreValue *)entry->function(
+                            &ctx_token, entry->functionData, fargc, (FREObject *)fargv);
+                        if (ret) {
+                            if (ret->type == BHFRE_UINT) res = (double)ret->u;
+                            else if (ret->type == NCFRE_INT) res = (double)(int32_t)ret->u;
+                            else if (ret->type == BHFRE_DOUBLE) res = ret->d;
+                            else if (ret->type == NCFRE_BOOL) res = ret->u ? 1.0 : 0.0;
+                        }
+                        if (synth_id != 0 && isfinite(res) && res > 0.0 && res <= 4294967295.0) {
+                            dopamine_playmap_put(&play_map, synth_id, (uint32_t)res);
+                        }
                     }
                 }
                 dopamine_arena_free(&arena);

@@ -890,6 +890,14 @@ static int dmtl_open_render_pass(void) {
                     G.pass_has_depth = 1;
                     G.pass_has_stencil = 1;
                 }
+            } else {
+                /* Preserve unconsumed backbuffer depth/stencil clear for any later depth-enabled pass in this frame. */
+                int ds_pending = G.pending_clear_mask & (DMTL_CLEAR_DEPTH | DMTL_CLEAR_STENCIL);
+                if (ds_pending != 0) {
+                    G.bb_pending_clear_mask |= ds_pending;
+                    if (ds_pending & DMTL_CLEAR_DEPTH) G.bb_clear_depth = G.clear_depth;
+                    if (ds_pending & DMTL_CLEAR_STENCIL) G.bb_clear_stencil = G.clear_stencil;
+                }
             }
         } else {
             int got_size = 0;
@@ -1635,12 +1643,14 @@ static int dmtl_capture_pixels(int hid, int layer, int mip, int x, int y, int w,
         if (hid <= 0 || hid >= G.textures_cap || !G.textures[hid].alive || !dst) return 0;
         DmtlTexture *t = &G.textures[hid];
         if (t->is_depth) return 0;
-        if (bytes_per_row <= 0) bytes_per_row = w * dmtl_format_bpp(t->fmt_id);
+        int unpack_abgr4 = (t->fmt_id == DMTL_FMT_ABGR4);
+        int dst_bpr = bytes_per_row > 0 ? bytes_per_row : (unpack_abgr4 ? (w * 4) : (w * dmtl_format_bpp(t->fmt_id)));
+        int read_bpr = unpack_abgr4 ? (w * 2) : dst_bpr;
         if (t->is_private) {
             dmtl_flush_pending_clear();
             dmtl_end_encoder();
             dmtl_ensure_cmdbuf();
-            uint32_t total = (uint32_t)bytes_per_row * (uint32_t)h;
+            uint32_t total = (uint32_t)read_bpr * (uint32_t)h;
             id<MTLBuffer> stage = dmtl_acquire_mtl_buffer(total);
             if (!stage) return 0;
             id<MTLBlitCommandEncoder> blit = [G.cmd_buf blitCommandEncoder];
@@ -1651,19 +1661,60 @@ static int dmtl_capture_pixels(int hid, int layer, int mip, int x, int y, int w,
                        sourceSize:MTLSizeMake((NSUInteger)w, (NSUInteger)h, 1)
                          toBuffer:stage
                 destinationOffset:0
-           destinationBytesPerRow:(NSUInteger)bytes_per_row
+           destinationBytesPerRow:(NSUInteger)read_bpr
          destinationBytesPerImage:(NSUInteger)total];
             [blit endEncoding];
             dmtl_flush_and_wait();
-            memcpy(dst, stage.contents, total);
+            if (unpack_abgr4) {
+                const uint16_t *src_px = (const uint16_t *)stage.contents;
+                uint8_t *dst_rows = (uint8_t *)dst;
+                for (int ry = 0; ry < h; ry++) {
+                    const uint16_t *in_row = src_px + (size_t)ry * (size_t)w;
+                    uint8_t *out_row = dst_rows + (size_t)ry * (size_t)dst_bpr;
+                    for (int rx = 0; rx < w; rx++) {
+                        uint16_t p = in_row[rx];
+                        out_row[rx * 4 + 0] = (uint8_t)(((p >> 12) & 0xFu) * 17u);
+                        out_row[rx * 4 + 1] = (uint8_t)(((p >> 8)  & 0xFu) * 17u);
+                        out_row[rx * 4 + 2] = (uint8_t)(((p >> 4)  & 0xFu) * 17u);
+                        out_row[rx * 4 + 3] = (uint8_t)(( p        & 0xFu) * 17u);
+                    }
+                }
+            } else {
+                memcpy(dst, stage.contents, total);
+            }
             dmtl_retire_buffer(stage, (uint32_t)stage.length, atomic_load_explicit(&G.completed_serial, memory_order_relaxed));
             return 1;
         }
         dmtl_flush_and_wait();
         MTLRegion reg = MTLRegionMake2D((NSUInteger)x, (NSUInteger)y, (NSUInteger)w, (NSUInteger)h);
+        if (unpack_abgr4) {
+            size_t total = (size_t)read_bpr * (size_t)h;
+            uint16_t *tmp = (uint16_t *)malloc(total > 0 ? total : 2);
+            if (!tmp) return 0;
+            [t->tex getBytes:tmp
+                 bytesPerRow:(NSUInteger)read_bpr
+               bytesPerImage:(NSUInteger)total
+                  fromRegion:reg
+                 mipmapLevel:(NSUInteger)mip
+                       slice:(NSUInteger)layer];
+            uint8_t *dst_rows = (uint8_t *)dst;
+            for (int ry = 0; ry < h; ry++) {
+                const uint16_t *in_row = tmp + (size_t)ry * (size_t)w;
+                uint8_t *out_row = dst_rows + (size_t)ry * (size_t)dst_bpr;
+                for (int rx = 0; rx < w; rx++) {
+                    uint16_t p = in_row[rx];
+                    out_row[rx * 4 + 0] = (uint8_t)(((p >> 12) & 0xFu) * 17u);
+                    out_row[rx * 4 + 1] = (uint8_t)(((p >> 8)  & 0xFu) * 17u);
+                    out_row[rx * 4 + 2] = (uint8_t)(((p >> 4)  & 0xFu) * 17u);
+                    out_row[rx * 4 + 3] = (uint8_t)(( p        & 0xFu) * 17u);
+                }
+            }
+            free(tmp);
+            return 1;
+        }
         [t->tex getBytes:dst
-             bytesPerRow:(NSUInteger)bytes_per_row
-           bytesPerImage:(NSUInteger)(bytes_per_row * h)
+             bytesPerRow:(NSUInteger)dst_bpr
+           bytesPerImage:(NSUInteger)(dst_bpr * h)
               fromRegion:reg
              mipmapLevel:(NSUInteger)mip
                    slice:(NSUInteger)layer];
@@ -1744,7 +1795,8 @@ static int dmtl_compile_shader(const char *vert_src, const char *frag_src) {
 }
 
 static void dmtl_set_render_target_internal(int is_bb, int count, const int *tids, int layer, int mip, int depth_id, int depth_binding) {
-    if (G.is_backbuffer && !is_bb && G.pending_clear_mask != 0 && !G.encoder && !G.bb_has_drawn) {
+    if (G.is_backbuffer && !is_bb && G.pending_clear_mask != 0 && !G.encoder
+        && (!G.bb_has_drawn || (G.pending_clear_mask & DMTL_CLEAR_COLOR) == 0)) {
         /* Keep backbuffer clear lazy across offscreen RT passes instead of splitting passes early */
         G.bb_pending_clear_mask |= G.pending_clear_mask;
         if (G.pending_clear_mask & DMTL_CLEAR_COLOR) {
@@ -2127,7 +2179,7 @@ HL_PRIM void HL_NAME(mtl_end_frame)(void) {
 HL_PRIM void HL_NAME(mtl_present)(void) {
     @autoreleasepool {
         if (!G.initialized) return;
-        if (G.bb_pending_clear_mask != 0 && !G.bb_has_drawn) {
+        if ((G.bb_pending_clear_mask & DMTL_CLEAR_COLOR) != 0 && !G.bb_has_drawn) {
             G.is_backbuffer = 1;
             if (dmtl_open_render_pass()) dmtl_end_encoder();
         }

@@ -115,6 +115,7 @@ static inline void dopamine_sha256_words_hex(const uint32_t *words, int word_cou
 
 /* Standard FIPS-180-4 SHA-256 on raw bytes -> 64 lowercase hex chars + NUL */
 static inline void dopamine_sha256_bytes_hex(const uint8_t *data, size_t len, char out_hex[65]) {
+    if (!data) len = 0;
     uint32_t h[8] = {
         0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
         0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
@@ -151,8 +152,9 @@ static inline void dopamine_sha256_bytes_hex(const uint8_t *data, size_t len, ch
     dopamine_sha256_hex(h, out_hex);
 }
 
-/* Fast full-buffer 128-bit content hash (2 independent 64-bit SplitMix/Murmur lanes, >8 GB/s) -> 32 hex chars + NUL */
+/* Fast full-buffer 128-bit content hash (2 cross-mixed 64-bit SplitMix/Murmur lanes, >8 GB/s) -> 32 hex chars + NUL */
 static inline void dopamine_hash128_hex(const uint8_t *data, size_t len, char out_hex[33]) {
+    if (!data) len = 0;
     uint64_t h1 = 0x9e3779b97f4a7c15ULL ^ (uint64_t)len;
     uint64_t h2 = 0xbf58476d1ce4e5b9ULL ^ ((uint64_t)len * 0x94d049bb133111ebULL);
     size_t i = 0;
@@ -165,6 +167,7 @@ static inline void dopamine_hash128_hex(const uint8_t *data, size_t len, char ou
         h2 ^= v2;
         h2 = (h2 ^ (h2 >> 27)) * 0x94d049bb133111ebULL;
         h1 += h2;
+        h2 += h1;
         i += 16;
     }
     if (i + 8 <= len) {
@@ -172,16 +175,18 @@ static inline void dopamine_hash128_hex(const uint8_t *data, size_t len, char ou
         memcpy(&v1, data + i, 8);
         h1 ^= v1;
         h1 = (h1 ^ (h1 >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        h2 ^= h1;
         i += 8;
     }
     uint64_t tail = 0;
     size_t rem = len - i;
-    if (rem > 0 && data) memcpy(&tail, data + i, rem);
+    if (rem > 0) memcpy(&tail, data + i, rem);
     h2 ^= tail ^ ((uint64_t)rem << 56);
     h1 ^= h2;
     h1 = (h1 ^ (h1 >> 30)) * 0xbf58476d1ce4e5b9ULL;
     h1 = (h1 ^ (h1 >> 27)) * 0x94d049bb133111ebULL;
     h1 ^= (h1 >> 31);
+    h2 ^= h1;
     h2 = (h2 ^ (h2 >> 30)) * 0x94d049bb133111ebULL;
     h2 = (h2 ^ (h2 >> 27)) * 0xbf58476d1ce4e5b9ULL;
     h2 ^= (h2 >> 31);
