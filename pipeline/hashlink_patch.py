@@ -156,6 +156,9 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
         gc_c,
         '#include "hl.h"',
         '#include "hl.h"\n'
+        "#if defined(_MSC_VER)\n"
+        "#include <intrin.h>\n"
+        "#endif\n"
         "#if defined(__APPLE__)\n"
         "#include <mach/mach_time.h>\n"
         "#include <pthread.h>\n"
@@ -165,7 +168,9 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
         "#include <unistd.h>\n"
         "#endif\n"
         "static inline void dopamine_gc_cpu_relax(void) {\n"
-        "#if defined(__aarch64__) || defined(_M_ARM64)\n"
+        "#if defined(_MSC_VER) && defined(_M_ARM64)\n"
+        "    __yield();\n"
+        "#elif defined(__aarch64__) || defined(_M_ARM64)\n"
         "    __asm__ __volatile__(\"yield\");\n"
         "#elif defined(__x86_64__) || defined(_M_X64) || defined(__i386__)\n"
         "#ifdef _MSC_VER\n"
@@ -316,15 +321,70 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
         "\t\t\twhile( t->gc_blocking == 0 ) {}; // spinwait\n"
         "\t\t}",
         "\t\tgc_save_context(current_thread,&b);\n"
+        "#if !defined(HL_VCC)\n"
+        "\t\t__atomic_store_n(&gc_threads.stopping_world, true, __ATOMIC_RELEASE);\n"
+        "#else\n"
         "\t\tgc_threads.stopping_world = true;\n"
+        "#endif\n"
         "\t\tfor(i=0;i<gc_threads.count;i++) {\n"
         "\t\t\thl_thread_info *t = gc_threads.threads[i];\n"
+        "#if !defined(HL_VCC)\n"
+        "\t\t\twhile( __atomic_load_n(&t->gc_blocking, __ATOMIC_ACQUIRE) == 0 ) { dopamine_gc_cpu_relax(); }; // spinwait\n"
+        "#else\n"
         "\t\t\twhile( t->gc_blocking == 0 ) { dopamine_gc_cpu_relax(); }; // spinwait\n"
+        "#endif\n"
         "\t\t}\n"
         "#if !defined(HL_VCC)\n"
         "\t\t__atomic_thread_fence(__ATOMIC_ACQUIRE);\n"
         "#endif",
         "gc_stop_world_save_and_pause",
+    )
+    _replace_once(
+        gc_c,
+        "\t\t// releasing global lock will release all threads\n"
+        "\t\tgc_threads.stopping_world = false;",
+        "\t\t// releasing global lock will release all threads\n"
+        "#if !defined(HL_VCC)\n"
+        "\t\t__atomic_store_n(&gc_threads.stopping_world, false, __ATOMIC_RELEASE);\n"
+        "#else\n"
+        "\t\tgc_threads.stopping_world = false;\n"
+        "#endif",
+        "gc_stop_world_release",
+    )
+    _replace_once(
+        gc_c,
+        "#\t\tifdef HL_THREADS\n"
+        "\t\tif( t->gc_blocking == 0 )\n"
+        "\t\t\tgc_save_context(t,&b);\n"
+        "#\t\tendif\n"
+        "\t\tt->gc_blocking++;",
+        "#\t\tifdef HL_THREADS\n"
+        "\t\tif( t->gc_blocking == 0 ) {\n"
+        "\t\t\tgc_save_context(t,&b);\n"
+        "#if !defined(HL_VCC)\n"
+        "\t\t\t__atomic_thread_fence(__ATOMIC_RELEASE);\n"
+        "#endif\n"
+        "\t\t}\n"
+        "#\t\tendif\n"
+        "#if !defined(HL_VCC)\n"
+        "\t\t__atomic_store_n(&t->gc_blocking, t->gc_blocking + 1, __ATOMIC_RELEASE);\n"
+        "#else\n"
+        "\t\tt->gc_blocking++;\n"
+        "#endif",
+        "gc_hl_blocking_release",
+    )
+    _replace_once(
+        gc_c,
+        "\t\tt->gc_blocking--;\n"
+        "\t\tif( t->gc_blocking == 0 && gc_threads.stopping_world ) {",
+        "#if !defined(HL_VCC)\n"
+        "\t\t__atomic_store_n(&t->gc_blocking, t->gc_blocking - 1, __ATOMIC_RELEASE);\n"
+        "\t\tif( t->gc_blocking == 0 && __atomic_load_n(&gc_threads.stopping_world, __ATOMIC_ACQUIRE) ) {\n"
+        "#else\n"
+        "\t\tt->gc_blocking--;\n"
+        "\t\tif( t->gc_blocking == 0 && gc_threads.stopping_world ) {\n"
+        "#endif",
+        "gc_hl_unblocking_acquire",
     )
     _replace_once(gc_c, "#define REGULAR_BITS 16", "#define REGULAR_BITS 12", "gc_regular_bits")
     _replace_once(
@@ -376,6 +436,7 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
         gc_c,
         "\tmunmap(ptr,size);\n#endif\n}",
         "#if defined(__linux__) && defined(MADV_DONTNEED)\n"
+        "\tif( !ptr || size <= 0 ) return;\n"
         "\tif( size <= 262144 && g_page_cache_count < DOPAMINE_PAGE_CACHE_MAX ) {\n"
         "\t\tmadvise(ptr, (size_t)size, MADV_DONTNEED);\n"
         "\t\tg_page_cache[g_page_cache_count].ptr = ptr;\n"
@@ -388,8 +449,8 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
         "gc_page_cache_free",
     )
 
-    # 6. Allocator page cap (default 256 KiB), skip O(N) walk when capped, default HL_GC_FILL=1,
-    #    and fix upstream freelist leak when k > fl->current empties in gc_alloc_var
+    # 6. Allocator page cap (default 64 KiB to minimize non-moving page pinning), skip O(N) walk when capped,
+    #    default HL_GC_FILL=1, and fix upstream freelist leak preserving ascending pos sort order in gc_alloc_var
     _replace_once(
         alloc_c,
         "\tif( block < 256 ) {\n"
@@ -404,7 +465,7 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
         "\tstatic int page_cap = -1;\n"
         "\tif( page_cap < 0 ) {\n"
         "\t\tchar *cap = getenv(\"HL_GC_PAGE_CAP\");\n"
-        "\t\tpage_cap = cap ? atoi(cap) : 262144;\n"
+        "\t\tpage_cap = cap ? atoi(cap) : 65536;\n"
         "\t\tif( page_cap < 0 ) page_cap = 0;\n"
         "\t}\n"
         "\tif( block < 256 && (page_cap == 0 || (size<<1) <= page_cap) ) {\n"
@@ -446,7 +507,9 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
         alloc_c,
         "\t\t\t\tif( c->count == 0 ) fl->current++;",
         "\t\t\t\tif( c->count == 0 ) {\n"
-        "\t\t\t\t\tif( k != fl->current ) *c = *GET_FL(fl, fl->current);\n"
+        "\t\t\t\t\tif( k != fl->current ) {\n"
+        "\t\t\t\t\t\tmemmove(GET_FL(fl, fl->current + 1), GET_FL(fl, fl->current), (size_t)(k - fl->current) * sizeof(gc_fl));\n"
+        "\t\t\t\t\t}\n"
         "\t\t\t\t\tfl->current++;\n"
         "\t\t\t\t}",
         "alloc_var_freelist_leak",
@@ -640,7 +703,22 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
             "\tdesc.OutputWindow = window;\n"
             "\tif( restrictLevel >= maxLevels ) restrictLevel = maxLevels - 1;\n"
             "\td->init_flags = flags;\n"
-            "\tresult = D3D11CreateDeviceAndSwapChain(NULL,D3D_DRIVER_TYPE_HARDWARE,NULL,flags,levels + restrictLevel,maxLevels - restrictLevel,D3D11_SDK_VERSION,&desc,&d->swapchain,&d->device,&d->feature,&d->context);",
+            "\tresult = D3D11CreateDeviceAndSwapChain(NULL,D3D_DRIVER_TYPE_HARDWARE,NULL,flags,levels + restrictLevel,maxLevels - restrictLevel,D3D11_SDK_VERSION,&desc,&d->swapchain,&d->device,&d->feature,&d->context);\n\n"
+            "#ifdef HL_WIN_DESKTOP\n"
+            "\tif( result == E_INVALIDARG ) {\n"
+            "\t\t// disable flags not available in DX<11.1\n"
+            "\t\tflags &= ~D3D11_CREATE_DEVICE_DISABLE_GPU_TIMEOUT;\n"
+            "\t\td->init_flags = flags;\n"
+            "\t}\n"
+            "\tif( result == DXGI_ERROR_SDK_COMPONENT_MISSING && (flags & D3D11_CREATE_DEVICE_DEBUG) != 0 ) {\n"
+            "\t\t// no debug driver available, retry\n"
+            "\t\tflags &= ~D3D11_CREATE_DEVICE_DEBUG;\n"
+            "\t\td->init_flags = flags;\n"
+            "\t\tresult = E_INVALIDARG;\n"
+            "\t}\n"
+            "#endif\n\n"
+            "\tif( result == E_INVALIDARG ) // most likely no DX11.1 support, try again\n"
+            "\t\tresult = D3D11CreateDeviceAndSwapChain(NULL,D3D_DRIVER_TYPE_HARDWARE,NULL,flags,NULL,0,D3D11_SDK_VERSION, &desc, &d->swapchain, &d->device, &d->feature, &d->context);",
             "#ifdef HL_WIN_DESKTOP\n"
             "\tg_dx_flip_model = false;\n"
             "\tg_dx_allow_tearing = false;\n"
@@ -664,17 +742,38 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
             "\tdesc.OutputWindow = window;\n"
             "\tif( restrictLevel >= maxLevels ) restrictLevel = maxLevels - 1;\n"
             "\td->init_flags = flags;\n"
-            "\tresult = D3D11CreateDeviceAndSwapChain(NULL,D3D_DRIVER_TYPE_HARDWARE,NULL,flags,levels + restrictLevel,maxLevels - restrictLevel,D3D11_SDK_VERSION,&desc,&d->swapchain,&d->device,&d->feature,&d->context);\n"
+            "\tresult = D3D11CreateDeviceAndSwapChain(NULL,D3D_DRIVER_TYPE_HARDWARE,NULL,flags,levels + restrictLevel,maxLevels - restrictLevel,D3D11_SDK_VERSION,&desc,&d->swapchain,&d->device,&d->feature,&d->context);\n\n"
             "#ifdef HL_WIN_DESKTOP\n"
-            "\tif( result == S_OK ) {\n"
-            "\t\tg_dx_flip_model = true;\n"
-            "\t} else if( result != DXGI_ERROR_SDK_COMPONENT_MISSING ) {\n"
+            "\tif( result == E_INVALIDARG ) {\n"
+            "\t\t// disable flags not available in DX<11.1\n"
+            "\t\tflags &= ~D3D11_CREATE_DEVICE_DISABLE_GPU_TIMEOUT;\n"
+            "\t\td->init_flags = flags;\n"
+            "\t}\n"
+            "\tif( result == DXGI_ERROR_SDK_COMPONENT_MISSING && (flags & D3D11_CREATE_DEVICE_DEBUG) != 0 ) {\n"
+            "\t\t// no debug driver available, retry\n"
+            "\t\tflags &= ~D3D11_CREATE_DEVICE_DEBUG;\n"
+            "\t\td->init_flags = flags;\n"
+            "\t\tresult = E_INVALIDARG;\n"
+            "\t}\n"
+            "#endif\n\n"
+            "\tif( result == E_INVALIDARG ) // most likely no DX11.1 support, try again\n"
+            "\t\tresult = D3D11CreateDeviceAndSwapChain(NULL,D3D_DRIVER_TYPE_HARDWARE,NULL,flags,NULL,0,D3D11_SDK_VERSION, &desc, &d->swapchain, &d->device, &d->feature, &d->context);\n"
+            "#ifdef HL_WIN_DESKTOP\n"
+            "\tif( result != S_OK && desc.SwapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD ) {\n"
             "\t\t// Fallback to legacy BitBlt DISCARD swapchain if FLIP_DISCARD is unsupported\n"
             "\t\tdesc.BufferCount = 1;\n"
             "\t\tdesc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;\n"
             "\t\tdesc.Flags = 0;\n"
             "\t\tg_dx_allow_tearing = false;\n"
-            "\t\tresult = D3D11CreateDeviceAndSwapChain(NULL,D3D_DRIVER_TYPE_HARDWARE,NULL,flags,levels + restrictLevel,maxLevels - restrictLevel,D3D11_SDK_VERSION,&desc,&d->swapchain,&d->device,&d->feature,&d->context);\n"
+            "\t\tresult = D3D11CreateDeviceAndSwapChain(NULL,D3D_DRIVER_TYPE_HARDWARE,NULL,flags,NULL,0,D3D11_SDK_VERSION, &desc, &d->swapchain, &d->device, &d->feature, &d->context);\n"
+            "\t}\n"
+            "\tg_dx_flip_model = (result == S_OK && desc.SwapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD);\n"
+            "\tif( g_dx_flip_model ) {\n"
+            "\t\tIDXGIFactory *sc_factory = NULL;\n"
+            "\t\tif( d->swapchain && SUCCEEDED(d->swapchain->GetParent(__uuidof(IDXGIFactory), (void**)&sc_factory)) && sc_factory ) {\n"
+            "\t\t\tsc_factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER);\n"
+            "\t\t\tsc_factory->Release();\n"
+            "\t\t}\n"
             "\t}\n"
             "#endif",
             "dx_flip_create",
@@ -691,8 +790,11 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
             "\tHRESULT ret = driver->swapchain->Present(interval, flags);",
             "HL_PRIM void HL_NAME(present)( int interval, int flags ) {\n"
             "#ifdef HL_WIN_DESKTOP\n"
-            "\tif( interval == 0 && g_dx_flip_model && g_dx_allow_tearing && (flags & DXGI_PRESENT_TEST) == 0 )\n"
-            "\t\tflags |= DXGI_PRESENT_ALLOW_TEARING;\n"
+            "\tif( interval == 0 && g_dx_flip_model && g_dx_allow_tearing && (flags & DXGI_PRESENT_TEST) == 0 ) {\n"
+            "\t\tBOOL fullscreen = FALSE;\n"
+            "\t\tif( SUCCEEDED(driver->swapchain->GetFullscreenState(&fullscreen, NULL)) && !fullscreen )\n"
+            "\t\t\tflags |= DXGI_PRESENT_ALLOW_TEARING;\n"
+            "\t}\n"
             "#endif\n"
             "\tHRESULT ret = driver->swapchain->Present(interval, flags);",
             "dx_flip_present",
@@ -808,26 +910,8 @@ def build_native_hl_static(src_orig: Path, out_dir: Path, arch: str | None = Non
     uv_sources = [staged / "libs" / "uv" / "uv.c"]
     ui_sources = plat.hashlink_ui_sources(staged)
     heaps_c_sources = [staged / "libs" / "heaps" / "mikkt.c"]
-    heaps_cpp_sources = [
-        staged / "libs" / "heaps" / "meshoptimizer.cpp",
-        staged / "libs" / "heaps" / "vhacd.cpp",
-        staged / "include" / "meshoptimizer" / "allocator.cpp",
-        staged / "include" / "meshoptimizer" / "overdrawoptimizer.cpp",
-        staged / "include" / "meshoptimizer" / "vcacheoptimizer.cpp",
-        staged / "include" / "meshoptimizer" / "clusterizer.cpp",
-        staged / "include" / "meshoptimizer" / "quantization.cpp",
-        staged / "include" / "meshoptimizer" / "vertexcodec.cpp",
-        staged / "include" / "meshoptimizer" / "indexcodec.cpp",
-        staged / "include" / "meshoptimizer" / "simplifier.cpp",
-        staged / "include" / "meshoptimizer" / "vertexfilter.cpp",
-        staged / "include" / "meshoptimizer" / "indexgenerator.cpp",
-        staged / "include" / "meshoptimizer" / "spatialorder.cpp",
-        staged / "include" / "meshoptimizer" / "vfetchanalyzer.cpp",
-        staged / "include" / "meshoptimizer" / "stripifier.cpp",
-        staged / "include" / "meshoptimizer" / "vfetchoptimizer.cpp",
-        staged / "include" / "meshoptimizer" / "overdrawanalyzer.cpp",
-        staged / "include" / "meshoptimizer" / "vcacheanalyzer.cpp",
-    ]
+    # VHACD and meshoptimizer are unused 3D authoring tools stubbed out in Haxe overlay.
+    heaps_cpp_sources: list[Path] = []
 
     jobs: list[tuple[str, Path, list[str]]] = []
 

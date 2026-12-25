@@ -106,6 +106,8 @@ class WindowsPlatform(PlatformBackend):
             "-DUNICODE", "-D_UNICODE", "-D_WIN32_WINNT=0x0A00",
             f"-I{staged / 'src'}", f"-I{staged / 'include'}",
         ]
+        if os.environ.get("DOPAMINE_PORTABLE_BUILD") != "1":
+            flags.append("-march=native")
         sysroot = self._sysroot_dir()
         if sysroot is not None:
             flags.append(f"-I{sysroot / 'include'}")
@@ -125,7 +127,7 @@ class WindowsPlatform(PlatformBackend):
         return []
 
     def native_compile_flags(self, hl_src_patched: Path, native_dir: Path) -> list[str]:
-        return [
+        flags = [
             "-O3", "-DNDEBUG", "-fno-strict-aliasing",
             "-ffunction-sections", "-fdata-sections",
             "-DLIBHL_STATIC",
@@ -135,6 +137,9 @@ class WindowsPlatform(PlatformBackend):
             f"-I{native_dir}",
             "-DDOPAMINE_HL_NATIVE",
         ]
+        if os.environ.get("DOPAMINE_PORTABLE_BUILD") != "1":
+            flags.append("-march=native")
+        return flags
 
     def hlc_compile_flags(self, hlc_dir: Path, hl_src_patched: Path, cc: str) -> list[str]:
         warn_suppress = "-Wno-everything" if "clang" in Path(cc).name.lower() else "-w"

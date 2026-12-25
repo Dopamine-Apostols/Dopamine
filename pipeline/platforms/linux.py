@@ -82,21 +82,23 @@ mkdir -p "$(dirname "$WINEPREFIX")"
 trim_private_prefix_services() {
     if [ -n "${DOPAMINE_WINEPREFIX:-}" ]; then return 0; fi
     REG="$WINEPREFIX/system.reg"
-    STAMP="$WINEPREFIX/.dopamine-services-trimmed-v1"
+    STAMP="$WINEPREFIX/.dopamine-services-trimmed-v2"
     if [ ! -f "$REG" ] || [ -f "$STAMP" ]; then return 0; fi
     if command -v awk >/dev/null 2>&1; then
         TMP="$REG.dopamine.tmp.$$"
         if awk '
-            BEGIN { disable = 0 }
+            BEGIN { disable = 0; changed = 0 }
             /^\\[/ {
                 low = tolower($0)
-                disable = (low ~ /^\\[system\\\\\\\\currentcontrolset\\\\\\\\services\\\\\\\\(eventlog|plugplay|lanmanserver|lanmanworkstation|spooler|winebus|winehid|winebth|wineusb|mountmgr|ndis|termservice|fontcache|w32time|themes)\\]/)
+                disable = (low ~ /^\\[system\\\\\\\\(currentcontrolset|controlset[0-9]+)\\\\\\\\services\\\\\\\\(eventlog|plugplay|lanmanserver|lanmanworkstation|spooler|winebus|winehid|winebth|wineusb|mountmgr|ndis|termservice|fontcache|w32time|themes)\\]/)
             }
             disable && /^"Start"=dword:[0-9a-fA-F]+/ {
                 print "\\"Start\\"=dword:00000004"
+                changed = 1
                 next
             }
             { print }
+            END { if (!changed) exit 2 }
         ' "$REG" > "$TMP" 2>/dev/null && [ -s "$TMP" ]; then
             mv -f "$TMP" "$REG" && : > "$STAMP"
         else
@@ -115,7 +117,6 @@ unset DISPLAY
 unset WAYLAND_DISPLAY
 
 if [ "${1:-}" = "--shutdown-server" ]; then
-    trim_private_prefix_services || true
     if [ -z "${DOPAMINE_WINEPREFIX:-}" ]; then
         WS="$WINE_BIN_DIR/wineserver"
         if [ ! -x "$WS" ] && command -v wineserver >/dev/null 2>&1; then
@@ -123,7 +124,10 @@ if [ "${1:-}" = "--shutdown-server" ]; then
         fi
         if [ -x "${WS:-}" ]; then
             "$WS" -k >/dev/null 2>&1 || true
+            "$WS" -w >/dev/null 2>&1 || true
         fi
+        # Trim only AFTER wineserver exits so wineserver does not overwrite system.reg on flush.
+        trim_private_prefix_services || true
     fi
     exit 0
 fi
@@ -696,12 +700,14 @@ class LinuxPlatform(PlatformBackend):
     def hashlink_base_flags(self, staged: Path, arch: str) -> list[str]:
         del arch
         flags = [
-            "-O3", "-DNDEBUG", "-std=c11", "-fPIC", "-fno-strict-aliasing",
+            "-O3", "-DNDEBUG", "-std=c11", "-fPIC", "-ftls-model=initial-exec", "-fno-strict-aliasing",
             "-fvisibility=hidden", "-ffunction-sections", "-fdata-sections",
             "-DLIBHL_STATIC", "-DHL_STATIC",
             "-D_GNU_SOURCE",
             f"-I{staged / 'src'}", f"-I{staged / 'include'}",
         ]
+        if os.environ.get("DOPAMINE_PORTABLE_BUILD") != "1" and not paths.is_flatpak():
+            flags.append("-march=native")
         if paths.is_flatpak() and Path("/app/include").is_dir():
             flags.append("-I/app/include")
         brew = _linuxbrew_root()
@@ -773,6 +779,8 @@ class LinuxPlatform(PlatformBackend):
             f"-I{native_dir}",
             "-DDOPAMINE_HL_NATIVE",
         ]
+        if os.environ.get("DOPAMINE_PORTABLE_BUILD") != "1" and not paths.is_flatpak():
+            flags.append("-march=native")
         if paths.is_flatpak() and Path("/app/include").is_dir():
             flags.append("-I/app/include")
         brew = _linuxbrew_root()
@@ -1054,9 +1062,26 @@ class LinuxPlatform(PlatformBackend):
         flags += [
             "-Wl,--gc-sections",
             *([] if os.environ.get("DOPAMINE_KEEP_SYMBOLS") == "1" else ["-Wl,--strip-all"]),
+        ]
+        if self._linker_supports_pack_relr():
+            flags.append("-Wl,-z,pack-relative-relocs")
+        flags += [
             "-lSDL2", "-lGL", "-lpng", "-ljpeg", "-lturbojpeg", "-luv", "-lz", "-lm", "-lpthread", "-ldl", "-lstdc++",
         ]
         return flags
+
+    def _linker_supports_pack_relr(self) -> bool:
+        try:
+            res = subprocess.run(
+                [self.c_compiler(), "-x", "c", "-", "-Wl,-z,pack-relative-relocs", "-o", "/dev/null"],
+                input="int main(void){return 0;}\n",
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            return res.returncode == 0
+        except OSError:
+            return False
 
     def test_native_flags(self, native_dir: Path) -> list[str]:
         return [

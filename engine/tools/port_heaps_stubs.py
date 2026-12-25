@@ -867,6 +867,11 @@ HEAPS_PATCHES: dict[str, list[tuple[str, str]]] = {
          "var res = b.flags.has(UniformBuffer) ? dx.Driver.createBuffer(size, Dynamic, ConstantBuffer, CpuWrite, None, 0, null) :"
          " b.flags.has(Dynamic) && port.engine.StagingPool.dynamicBuffers ? dx.Driver.createBuffer(size, Dynamic,"
          " b.flags.has(IndexBuffer) ? IndexBuffer : VertexBuffer, CpuWrite, None, 0, null) :"),
+        ("\t\tupdateBuffer(i.vbuf, hl.Bytes.getArray(buf.getNative()).offset(bufPos << bits), startIndice << bits, indiceCount << bits);",
+         "\t\tif( i.flags.has(Dynamic) && port.engine.StagingPool.dynamicBuffers ) {\n"
+         "\t\t\tport.engine.StagingPool.mapBuffer(i.vbuf, hl.Bytes.getArray(buf.getNative()).offset(bufPos << bits), startIndice << bits, indiceCount << bits);\n"
+         "\t\t\treturn;\n\t\t}\n"
+         "\t\tupdateBuffer(i.vbuf, hl.Bytes.getArray(buf.getNative()).offset(bufPos << bits), startIndice << bits, indiceCount << bits);"),
         ("\t\tupdateBuffer(b.vbuf, data, startVertex * b.format.strideBytes, vertexCount * b.format.strideBytes);",
          "\t\tif( b.flags.has(Dynamic) && port.engine.StagingPool.dynamicBuffers ) {\n"
          "\t\t\tport.engine.StagingPool.mapBuffer(b.vbuf, data, startVertex * b.format.strideBytes, vertexCount * b.format.strideBytes);\n"
@@ -929,18 +934,17 @@ HEAPS_PATCHES: dict[str, list[tuple[str, str]]] = {
     "h3d/impl/GlDriver.hx": [
         ("public static var outOfMemoryCheck = #if js false #else true #end;",
          "public static var outOfMemoryCheck = false;"),
-        ("\t\tcurShader = p;\n"
-         "\t\tcurBuffer = null;\n"
-         "\t\tfor( i in 0...boundTextures.length )\n"
-         "\t\t\tboundTextures[i] = null;",
-         "\t\tcurShader = p;\n"
-         "\t\tcurBuffer = null;"),
         ("\t\tcase RGBA:\n"
          "\t\t\t// default",
          "\t\tcase RGBA:\n"
          "\t\t\tif( t.portPacked4444 ) tt.internalFmt = 0x8056; // GL_RGBA4 (16-bit VRAM for BGRA_PACKED)"),
-        ("\t\tcase GL.RGBA8: GL.BGRA;",
-         "\t\tcase GL.RGBA8, 0x8056: GL.BGRA;"),
+        ("\t\tcase GL.RGBA: GL.RGBA;",
+         "\t\tcase GL.RGBA, 0x8056: GL.RGBA;"),
+        ("\t\t\t\t\tvar mode = pt.mode;\n"
+         "\t\t\t\t\tgl.texParameteri(mode, GL.TEXTURE_MAG_FILTER, flags[0]);",
+         "\t\t\t\t\tvar mode = pt.mode;\n"
+         "\t\t\t\t\tif( lastActiveIndex != idx ) { gl.activeTexture(GL.TEXTURE0 + idx); lastActiveIndex = idx; }\n"
+         "\t\t\t\t\tgl.texParameteri(mode, GL.TEXTURE_MAG_FILTER, flags[0]);"),
         ("\tfunction expandStream(needed:Int) {\n"
          "\t\tGL.finish();\n\n"
          "\t\t// too much data in our tmp buffer, let's flush it\n"

@@ -1,6 +1,7 @@
 """macOS platform backend (Apple Silicon ARM64 & Intel x86_64)."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from .base import PlatformBackend, RunCmdFn
@@ -72,19 +73,22 @@ class MacOSPlatform(PlatformBackend):
 
     def hashlink_base_flags(self, staged: Path, arch: str) -> list[str]:
         brew = _brew_root()
-        return [
+        flags = [
             "-O3", "-DNDEBUG", "-std=c11", "-fPIC", "-fno-strict-aliasing",
             "-fvisibility=hidden", "-ffunction-sections", "-fdata-sections",
             "-DLIBHL_STATIC", "-DHL_STATIC",
             f"-I{staged / 'src'}", f"-I{staged / 'include'}",
             "-arch", arch, f"-I{brew}/include", "-DGL_SILENCE_DEPRECATION",
         ]
+        if os.environ.get("DOPAMINE_PORTABLE_BUILD") != "1" and arch == "arm64":
+            flags.append("-mcpu=native")
+        return flags
 
     def sdl2_cflags(self) -> list[str]:
         return [f"-I{_brew_root()}/include/SDL2"]
 
     def native_compile_flags(self, hl_src_patched: Path, native_dir: Path) -> list[str]:
-        return [
+        flags = [
             "-arch", self.clang_arch,
             "-O3", "-DNDEBUG", "-fPIC", "-fno-strict-aliasing",
             "-fvisibility=hidden", "-ffunction-sections", "-fdata-sections",
@@ -95,6 +99,9 @@ class MacOSPlatform(PlatformBackend):
             f"-I{_brew_root()}/include",
             "-DDOPAMINE_HL_NATIVE",
         ]
+        if os.environ.get("DOPAMINE_PORTABLE_BUILD") != "1" and self.clang_arch == "arm64":
+            flags.append("-mcpu=native")
+        return flags
 
     def hlc_compile_flags(self, hlc_dir: Path, hl_src_patched: Path, cc: str) -> list[str]:
         flags = [
