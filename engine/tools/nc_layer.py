@@ -533,3 +533,30 @@ def patch_anm_spill(rel: str, text: str) -> str:
             count=1,
         )
     return text
+
+
+def patch_sound_unload_delay(rel: str, text: str) -> str:
+    """Delay match-end bulk UnloadBank by 100ms via Brawlhalla's DelayedSoundEvent queue so scoreboard/menu music
+    PostEvent reaches the audio helper immediately instead of blocking behind 9 UnloadBank calls."""
+    if rel != "SoundManager.hx":
+        return text
+    return re.sub(
+        r'(SoundManager\.UnloadBank\(port\.runtime\.As3\.stringParam\(port\.runtime\.As3\.index\(SoundManager\.var_\d+, _loc\d+_\)\))\);',
+        r'\1, 100);',
+        text,
+        count=1,
+    )
+
+
+def patch_match_precacher_batch(text: str) -> str:
+    """Reduce MatchPrecacher's inner per-step frame batch from 20 to 2 so its 24ms frame budget works."""
+    if "MatchPrecacher is now at the end of the item list of " not in text:
+        return text
+    return re.sub(
+        r'(         var _loc1_:Int = )20;(\n         var _loc2_:Int = 0;\n'
+        r'         var _loc3_:Int = _loc1_;\n'
+        r'         while\(_loc2_ < _loc3_\))',
+        r'\g<1>2;\2',
+        text,
+        count=1,
+    )

@@ -490,6 +490,8 @@ def assemble_official_overlay(
         logged += count
         changed = nc_layer.patch_csv_scanner(changed)
         changed = nc_layer.patch_anm_spill(rel, changed)
+        changed = nc_layer.patch_sound_unload_delay(rel, changed)
+        changed = nc_layer.patch_match_precacher_batch(changed)
         if changed != text:
             target = overlay / rel
             target.parent.mkdir(parents=True, exist_ok=True)

@@ -191,6 +191,64 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
             "}",
             "ssl_net_write_blocking",
         )
+        _replace_once(
+            ssl_c,
+            "\tmbedtls_x509_crt_init(x);\n"
+            "\tif ((r = mbedtls_x509_crt_parse_file(x, (char*)file)) != 0) {",
+            "\tmbedtls_x509_crt_init(x);\n"
+            "\thl_blocking(true);\n"
+            "\tr = mbedtls_x509_crt_parse_file(x, (char*)file);\n"
+            "\thl_blocking(false);\n"
+            "\tif (r != 0) {",
+            "ssl_cert_load_file_blocking",
+        )
+        _replace_once(
+            ssl_c,
+            "\tmbedtls_x509_crt_init(x);\n"
+            "\tif ((r = mbedtls_x509_crt_parse_path(x, (char*)path)) != 0) {",
+            "\tmbedtls_x509_crt_init(x);\n"
+            "\thl_blocking(true);\n"
+            "\tr = mbedtls_x509_crt_parse_path(x, (char*)path);\n"
+            "\thl_blocking(false);\n"
+            "\tif (r != 0) {",
+            "ssl_cert_load_path_blocking",
+        )
+        _replace_once(
+            ssl_c,
+            "HL_PRIM hl_ssl_cert *HL_NAME(cert_load_defaults)() {\n"
+            "\thl_ssl_cert *v = NULL;\n"
+            "\tmbedtls_x509_crt *chain = NULL;\n"
+            "#if defined(HL_WIN)",
+            "HL_PRIM hl_ssl_cert *HL_NAME(cert_load_defaults)() {\n"
+            "\thl_ssl_cert *v = NULL;\n"
+            "\tmbedtls_x509_crt *chain = NULL;\n"
+            "\thl_blocking(true);\n"
+            "#if defined(HL_WIN)",
+            "ssl_cert_load_defaults_blocking_enter",
+        )
+        _replace_once(
+            ssl_c,
+            "\tif (SecTrustCopyAnchorCertificates(&certs) != errSecSuccess)\n"
+            "\t\treturn NULL;",
+            "\tif (SecTrustCopyAnchorCertificates(&certs) != errSecSuccess) {\n"
+            "\t\thl_blocking(false);\n"
+            "\t\treturn NULL;\n"
+            "\t}",
+            "ssl_cert_load_defaults_mac_leave",
+        )
+        _replace_once(
+            ssl_c,
+            "#elif defined(HL_CONSOLE)\n"
+            "\tchain = hl_init_cert_chain();\n"
+            "#endif\n"
+            "\tif (chain != NULL) {",
+            "#elif defined(HL_CONSOLE)\n"
+            "\tchain = hl_init_cert_chain();\n"
+            "#endif\n"
+            "\thl_blocking(false);\n"
+            "\tif (chain != NULL) {",
+            "ssl_cert_load_defaults_blocking_leave",
+        )
     socket_c = staged / "src" / "std" / "socket.c"
     if socket_c.exists():
         _replace_once(
@@ -596,7 +654,7 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
         "\tfl_cursor nblocks = (fl_cursor)(size >> GC_SBITS[part]);\n"
         "\tint bid = -1;\n"
         "\tstatic int fill = -1;\n"
-        "\tif( fill < 0 ) { char *f = getenv(\"HL_GC_FILL\"); fill = (!f || atoi(f) != 0) ? 1 : 0; }\n"
+        "\tif( fill < 0 ) { char *f = getenv(\"HL_GC_FILL\"); fill = f && atoi(f) > 0 ? 1 : 0; }\n"
         "\tgc_pheader *first_open = NULL;\n"
         "\twhile( ph ) {\n"
         "\t\tp = &ph->alloc;\n"
@@ -638,6 +696,47 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
         "\tpstat st;\n\treturn stat((pchar*)path,&st) == 0;",
         "\tpstat st;\n\thl_blocking(true);\n\tbool found = stat((pchar*)path,&st) == 0;\n\thl_blocking(false);\n\treturn found;",
         "sys_exists_blocking",
+    )
+    _replace_once(
+        sys_c,
+        "HL_PRIM bool hl_sys_rename( vbyte *path, vbyte *newname ) {\n\treturn rename((pchar*)path,(pchar*)newname) == 0;\n}",
+        "HL_PRIM bool hl_sys_rename( vbyte *path, vbyte *newname ) {\n\thl_blocking(true);\n\tbool ok = rename((pchar*)path,(pchar*)newname) == 0;\n\thl_blocking(false);\n\treturn ok;\n}",
+        "sys_rename_blocking",
+    )
+    _replace_once(
+        sys_c,
+        "HL_PRIM varray *hl_sys_stat( vbyte *path ) {\n\tpstat s;\n\tvarray *a;\n\tint *i;\n\tif( stat((pchar*)path,&s) != 0 )\n\t\treturn NULL;",
+        "HL_PRIM varray *hl_sys_stat( vbyte *path ) {\n\tpstat s;\n\tvarray *a;\n\tint *i;\n\thl_blocking(true);\n\tint r = stat((pchar*)path,&s);\n\thl_blocking(false);\n\tif( r != 0 )\n\t\treturn NULL;",
+        "sys_stat_blocking",
+    )
+    _replace_once(
+        file_c,
+        "HL_PRIM hl_fdesc *hl_file_open( vbyte *name, int mode, bool binary ) {\n"
+        "#\tifdef HL_UFOPEN\n"
+        "\tstatic const uchar *MODES[] = { USTR(\"r\"), USTR(\"w\"), USTR(\"a\"), USTR(\"r+\"), USTR(\"rb\"), USTR(\"wb\"), USTR(\"ab\"), USTR(\"rb+\") };\n"
+        "\tFILE *f = fopen((uchar*)name,MODES[mode|(binary?4:0)]);\n"
+        "#\telse\n"
+        "\tstatic const char *MODES[] = { \"r\", \"w\", \"a\", \"r+\", \"rb\", \"wb\", \"ab\", \"rb+\" };\n"
+        "\tFILE *f = fopen((char*)name,MODES[mode|(binary?4:0)]);\n"
+        "#\tendif",
+        "HL_PRIM hl_fdesc *hl_file_open( vbyte *name, int mode, bool binary ) {\n"
+        "\tFILE *f;\n"
+        "\thl_blocking(true);\n"
+        "#\tifdef HL_UFOPEN\n"
+        "\tstatic const uchar *MODES[] = { USTR(\"r\"), USTR(\"w\"), USTR(\"a\"), USTR(\"r+\"), USTR(\"rb\"), USTR(\"wb\"), USTR(\"ab\"), USTR(\"rb+\") };\n"
+        "\tf = fopen((uchar*)name,MODES[mode|(binary?4:0)]);\n"
+        "#\telse\n"
+        "\tstatic const char *MODES[] = { \"r\", \"w\", \"a\", \"r+\", \"rb\", \"wb\", \"ab\", \"rb+\" };\n"
+        "\tf = fopen((char*)name,MODES[mode|(binary?4:0)]);\n"
+        "#\tendif\n"
+        "\thl_blocking(false);",
+        "file_open_blocking",
+    )
+    _replace_once(
+        file_c,
+        "HL_PRIM void hl_file_close( hl_fdesc *f ) {\n\tif( !f ) return;\n\tif( f->f ) fclose(f->f);\n\tf->f = NULL;\n\tf->finalize = NULL;\n}",
+        "HL_PRIM void hl_file_close( hl_fdesc *f ) {\n\tif( !f ) return;\n\tFILE *fp = f->f;\n\tf->f = NULL;\n\tf->finalize = NULL;\n\tif( fp ) {\n\t\thl_blocking(true);\n\t\tfclose(fp);\n\t\thl_blocking(false);\n\t}\n}",
+        "file_close_blocking",
     )
     _replace_once(
         file_c,
@@ -817,14 +916,30 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
             "static DOP_PFNGLFENCESYNCPROC g_dop_glFenceSync = NULL;\n"
             "static DOP_PFNGLCLIENTWAITSYNCPROC g_dop_glClientWaitSync = NULL;\n"
             "static DOP_PFNGLDELETESYNCPROC g_dop_glDeleteSync = NULL;\n"
-            "static DOP_GLsync g_dop_prev_fence = NULL;\n"
+            "static DOP_GLsync g_dop_fences[4] = { NULL, NULL, NULL, NULL };\n"
+            "static int g_dop_fence_head = 0;\n"
+            "static int g_dop_fence_count = 0;\n"
             "static SDL_Window *g_dop_fence_win = NULL;\n"
+            "static void dop_gl_fence_clear(void) {\n"
+            "\tif( g_dop_glDeleteSync ) {\n"
+            "\t\twhile( g_dop_fence_count > 0 ) {\n"
+            "\t\t\tDOP_GLsync f = g_dop_fences[g_dop_fence_head];\n"
+            "\t\t\tg_dop_fences[g_dop_fence_head] = NULL;\n"
+            "\t\t\tg_dop_fence_head = (g_dop_fence_head + 1) & 3;\n"
+            "\t\t\tg_dop_fence_count--;\n"
+            "\t\t\tif( f ) g_dop_glDeleteSync(f);\n"
+            "\t\t}\n"
+            "\t}\n"
+            "\tg_dop_fence_head = 0;\n"
+            "\tg_dop_fence_count = 0;\n"
+            "}\n"
             "static void dop_gl_fence_init_once(void) {\n"
             "\tif( g_dop_gl_fence_init ) return;\n"
             "\tg_dop_gl_fence_init = 1;\n"
             "\tconst char *env = getenv(\"DOPAMINE_GL_MAX_QUEUED_FRAMES\");\n"
             "\tif( env && *env ) g_dop_gl_max_queued = atoi(env);\n"
             "\tif( g_dop_gl_max_queued < 0 ) return;\n"
+            "\tif( g_dop_gl_max_queued > 3 ) g_dop_gl_max_queued = 3;\n"
             "\tg_dop_glFenceSync = (DOP_PFNGLFENCESYNCPROC)SDL_GL_GetProcAddress(\"glFenceSync\");\n"
             "\tg_dop_glClientWaitSync = (DOP_PFNGLCLIENTWAITSYNCPROC)SDL_GL_GetProcAddress(\"glClientWaitSync\");\n"
             "\tg_dop_glDeleteSync = (DOP_PFNGLDELETESYNCPROC)SDL_GL_GetProcAddress(\"glDeleteSync\");\n"
@@ -840,31 +955,40 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
             "\tglBindFramebuffer(GL_FRAMEBUFFER, info.info.uikit.framebuffer);\n"
             "\tglBindRenderbuffer(GL_RENDERBUFFER,info.info.uikit.colorbuffer);\n"
             "#endif\n"
-            "\tSDL_GL_SwapWindow(win);\n"
             "#if !defined(HL_IOS) && !defined(HL_TVOS) && !defined(HL_ANDROID) && !defined(HL_CONSOLE)\n"
+            "\t/* Insert fence BEFORE SwapWindow so SwapWindow flushes it cleanly with zero extra CS submit. */\n"
             "\tdop_gl_fence_init_once();\n"
             "\tif( g_dop_gl_max_queued >= 0 && g_dop_glFenceSync && g_dop_glClientWaitSync && g_dop_glDeleteSync ) {\n"
-            "\t\tif( g_dop_fence_win != win && g_dop_prev_fence ) {\n"
-            "\t\t\tg_dop_glDeleteSync(g_dop_prev_fence);\n"
-            "\t\t\tg_dop_prev_fence = NULL;\n"
+            "\t\tif( g_dop_fence_win != win ) {\n"
+            "\t\t\tdop_gl_fence_clear();\n"
+            "\t\t\tg_dop_fence_win = win;\n"
             "\t\t}\n"
-            "\t\tg_dop_fence_win = win;\n"
-            "\t\tDOP_GLsync cur = g_dop_glFenceSync(0x9117 /* GL_SYNC_GPU_COMMANDS_COMPLETE */, 0);\n"
-            "\t\tif( g_dop_gl_max_queued == 0 ) {\n"
+            "\t\tif( g_dop_fence_count < 4 ) {\n"
+            "\t\t\tDOP_GLsync cur = g_dop_glFenceSync(0x9117 /* GL_SYNC_GPU_COMMANDS_COMPLETE */, 0);\n"
             "\t\t\tif( cur ) {\n"
-            "\t\t\t\thl_blocking(true);\n"
-            "\t\t\t\tg_dop_glClientWaitSync(cur, 0x00000001 /* GL_SYNC_FLUSH_COMMANDS_BIT */, 50000000ULL);\n"
-            "\t\t\t\thl_blocking(false);\n"
-            "\t\t\t\tg_dop_glDeleteSync(cur);\n"
+            "\t\t\t\tg_dop_fences[(g_dop_fence_head + g_dop_fence_count) & 3] = cur;\n"
+            "\t\t\t\tg_dop_fence_count++;\n"
             "\t\t\t}\n"
-            "\t\t} else {\n"
-            "\t\t\tif( g_dop_prev_fence ) {\n"
-            "\t\t\t\thl_blocking(true);\n"
-            "\t\t\t\tg_dop_glClientWaitSync(g_dop_prev_fence, 0x00000001 /* GL_SYNC_FLUSH_COMMANDS_BIT */, 50000000ULL);\n"
-            "\t\t\t\thl_blocking(false);\n"
-            "\t\t\t\tg_dop_glDeleteSync(g_dop_prev_fence);\n"
+            "\t\t}\n"
+            "\t}\n"
+            "#endif\n"
+            "\tSDL_GL_SwapWindow(win);\n"
+            "#if !defined(HL_IOS) && !defined(HL_TVOS) && !defined(HL_ANDROID) && !defined(HL_CONSOLE)\n"
+            "\tif( g_dop_gl_max_queued >= 0 && g_dop_glClientWaitSync && g_dop_glDeleteSync ) {\n"
+            "\t\twhile( g_dop_fence_count > g_dop_gl_max_queued ) {\n"
+            "\t\t\tDOP_GLsync f = g_dop_fences[g_dop_fence_head];\n"
+            "\t\t\tg_dop_fences[g_dop_fence_head] = NULL;\n"
+            "\t\t\tg_dop_fence_head = (g_dop_fence_head + 1) & 3;\n"
+            "\t\t\tg_dop_fence_count--;\n"
+            "\t\t\tif( f ) {\n"
+            "\t\t\t\t/* Fast non-blocking poll avoids hl_blocking setjmp+SEQ_CST overhead on already-signaled frames. */\n"
+            "\t\t\t\tif( g_dop_glClientWaitSync(f, 0, 0) == 0x911B /* GL_TIMEOUT_EXPIRED */ ) {\n"
+            "\t\t\t\t\thl_blocking(true);\n"
+            "\t\t\t\t\tg_dop_glClientWaitSync(f, 0, 50000000ULL);\n"
+            "\t\t\t\t\thl_blocking(false);\n"
+            "\t\t\t\t}\n"
+            "\t\t\t\tg_dop_glDeleteSync(f);\n"
             "\t\t\t}\n"
-            "\t\t\tg_dop_prev_fence = cur;\n"
             "\t\t}\n"
             "\t}\n"
             "#endif\n"
@@ -879,9 +1003,8 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
             "}",
             "HL_PRIM void HL_NAME(win_destroy)(SDL_Window *win, SDL_GLContext gl) {\n"
             "#if !defined(HL_IOS) && !defined(HL_TVOS) && !defined(HL_ANDROID) && !defined(HL_CONSOLE)\n"
-            "\tif( win == g_dop_fence_win && g_dop_prev_fence && g_dop_glDeleteSync ) {\n"
-            "\t\tg_dop_glDeleteSync(g_dop_prev_fence);\n"
-            "\t\tg_dop_prev_fence = NULL;\n"
+            "\tif( win == g_dop_fence_win ) {\n"
+            "\t\tdop_gl_fence_clear();\n"
             "\t\tg_dop_fence_win = NULL;\n"
             "\t}\n"
             "#endif\n"

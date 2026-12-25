@@ -232,14 +232,16 @@ static uint32_t next_synth_playing_id(void) {
 }
 
 static int post_event_is_music_obj(const void *args, uint32_t args_len) {
-    /* SoundEngineExtension.PostEvent(eventName:String, gameObj:UInt): keep gameObj == 2 (music) synchronous so bank-retry logic sees real 0 vs playingId. */
+    /* SoundEngineExtension.PostEvent(eventName:String, gameObj:UInt): keep gameObj == 2 (music) synchronous so bank-retry logic sees real 0 vs playingId,
+     * except *_Stop / Stop_* music stop events whose return value SoundManager.StopMusic() always ignores. */
     if (!args || args_len < 6u) return 1;
     const uint8_t *p = (const uint8_t *)args;
     if (p[0] != BHFRE_STRING) return 1;
     uint32_t slen = 0;
     memcpy(&slen, p + 1, 4);
+    if (slen >= args_len - 5u) return 1;
     uint32_t pos = 5u + slen;
-    if (pos >= args_len) return 1;
+    if (slen >= 5u && (memcmp(p + 5u + slen - 5u, "_Stop", 5) == 0 || memcmp(p + 5u, "Stop_", 5) == 0)) return 0;
     uint8_t tag = p[pos++];
     if ((tag == BHFRE_UINT || tag == NCFRE_INT) && pos + 4u <= args_len) {
         uint32_t obj = 0;
@@ -278,7 +280,10 @@ static int audio_helper_call_with_async_post(const char *fn, const void *args, u
         }
     }
     double res = sync ? NAN : 1.0;
-    if (!dopamine_platform_audio_helper_call(fn, sync, args, args_len, &st, &res)) return 0;
+    if (sync) hl_blocking(true);
+    int ok = dopamine_platform_audio_helper_call(fn, sync, args, args_len, &st, &res);
+    if (sync) hl_blocking(false);
+    if (!ok) return 0;
     *out_res = res;
     return 1;
 }
