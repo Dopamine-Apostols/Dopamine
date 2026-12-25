@@ -24,6 +24,7 @@ class TextPaths {
             if (index < 0 || index >= outlines.length) continue;
             var ox = glyph.x, oy = glyph.y;
             var gObj = outlines[index];
+            if (gObj == null) continue;
             var nc = gObj.contourCount();
             var pOff = gObj.pointsOffset();
             for (ci in 0...nc) {

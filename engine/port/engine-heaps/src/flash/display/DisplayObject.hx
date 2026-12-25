@@ -203,13 +203,17 @@ class DisplayObject extends flash.events.EventDispatcher implements flash.displa
 	}
 
 	@:noCompletion public function concatenatedMatrix():flash.geom.Matrix {
-		var m = __transform.clone();
+		return __concatenatedInto(new flash.geom.Matrix());
+	}
+
+	@:noCompletion public function __concatenatedInto(out:flash.geom.Matrix):flash.geom.Matrix {
+		out.copyFrom(__transform);
 		var up = parent;
 		while (up != null) {
-			m.concat(up.__transform);
+			out.concat(up.__transform);
 			up = up.parent;
 		}
-		return m;
+		return out;
 	}
 
 	@:noCompletion function __advance(deltaTime:Int):Void {}

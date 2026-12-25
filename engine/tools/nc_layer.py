@@ -30,6 +30,12 @@ GAME_PATCHES = [
      "      public function setGameState(param1:UInt):Void\n      {\n",
      "      public function setGameState(param1:UInt):Void\n      {\n         bh.platform.Hooks.gameStateChanging.fire2(gameState,param1);\n"),
     ("GameCore.hx",
+     "      public function EndMatch(param1:Bool = true):Void\n      {\n",
+     "      public function EndMatch(param1:Bool = true):Void\n      {\n         bh.platform.Platform.onMatchEnded();\n"),
+    ("GameCore.hx",
+     "      public function EndStateCouch():Void\n      {\n",
+     "      public function EndStateCouch():Void\n      {\n         bh.platform.Platform.onMatchEnded();\n"),
+    ("GameCore.hx",
      "      public function onKeyDown(param1:KeyboardEvent):Void\n      {\n",
      "      public function onKeyDown(param1:KeyboardEvent):Void\n      {\n         if(bh.platform.Hooks.keyDown.fireUntilHandled1(param1)) return;\n"),
     ("GameCore.hx",
@@ -356,7 +362,7 @@ GAME_PATCHES = [
      "      public function RenderPreviewError(param1:Bool):Void\n"
      "      {\n"
      "         bh.platform.GameReview.onReplayPreviewed(null);\n"),
-    # Startup optimizations (Items 24-26): remove hardcoded 4s/8s loading screen timer, raise loader concurrency, native SHA-256
+    # Startup optimizations: remove hardcoded 4s/8s loading screen timer, raise loader concurrency, native SHA-256 & fast XML parser
     ("ScreenLoading.hx",
      "      public function GetMinDur():UInt\n"
      "      {\n"
@@ -372,13 +378,28 @@ GAME_PATCHES = [
      "      }"),
     ("ScreenLoading.hx",
      "port.runtime.As3.toUInt(port.runtime.As3.toUInt(mDisplayTimeStamp + GetMinDur()) - 2000)",
-     "(port.runtime.As3.toUInt(mDisplayTimeStamp + GetMinDur()) > port.runtime.As3.uintConst(2000) ? port.runtime.As3.toUInt(port.runtime.As3.toUInt(mDisplayTimeStamp + GetMinDur()) - 2000) : port.runtime.As3.uintConst(0))"),
+     "port.runtime.As3.toUInt(mDisplayTimeStamp + port.runtime.As3.uintConst(6000))"),
     ("ScreenLoading.hx",
      "port.runtime.As3.toUInt(port.runtime.As3.toUInt(mDisplayTimeStamp + GetMinDur()) - 1000)",
-     "(port.runtime.As3.toUInt(mDisplayTimeStamp + GetMinDur()) > port.runtime.As3.uintConst(1000) ? port.runtime.As3.toUInt(port.runtime.As3.toUInt(mDisplayTimeStamp + GetMinDur()) - 1000) : port.runtime.As3.uintConst(0))"),
+     "mDisplayTimeStamp"),
     ("ArchiveLoader.hx",
      "public static var MAX_CONN_COUNT:UInt = 6;",
      "public static var MAX_CONN_COUNT:UInt = 16;"),
+    ("ArchiveLoader.hx",
+     ") <= 6)\n                  {\n",
+     ") <= ArchiveLoader.MAX_CONN_COUNT)\n                  {\n"),
+    ("Crypto.hx",
+     "      public static function ConvertStringToWordBuffer(param1:String, param2:Bool):Array<Dynamic>\n"
+     "      {\n",
+     "      public static function ConvertStringToWordBuffer(param1:String, param2:Bool):Array<Dynamic>\n"
+     "      {\n"
+     "         if(!param2) return [port.runtime.services.NativeCrypto.sha256Latin1(param1)];\n"),
+    ("Crypto.hx",
+     "(param1:ByteArray, param2:Bool):Array<Dynamic>\n"
+     "      {\n",
+     "(param1:ByteArray, param2:Bool):Array<Dynamic>\n"
+     "      {\n"
+     "         if(!param2) return [port.runtime.services.NativeCrypto.sha256ByteArray(param1)];\n"),
     ("Crypto.hx",
      "      public static function SHA256_Internal(param1:Array<Dynamic>):String\n"
      "      {\n",
@@ -397,6 +418,19 @@ GAME_PATCHES = [
      "      public static function SHA256ByteArray(param1:ByteArray):String\n"
      "      {\n"
      "         return port.runtime.services.NativeCrypto.sha256ByteArray(param1);\n"),
+    ("haxe/xml/LegacyParser.hx",
+     "      public static function doParse(param1:String, param2:Bool, param3:Int = 0, param4:LegacyXml = null):Int\n"
+     "      {\n",
+     "      public static function doParse(param1:String, param2:Bool, param3:Int = 0, param4:LegacyXml = null):Int\n"
+     "      {\n"
+     "         return port.runtime.FastXmlParser.doParse(param1, param2, param3, param4);\n"),
+    ("LegacyXml.hx",
+     "         nodeType = port.runtime.As3.toInt(param1);\n"
+     "         children = [];\n"
+     "         attributeMap = new StringMap();\n",
+     "         nodeType = port.runtime.As3.toInt(param1);\n"
+     "         children = (nodeType == LegacyXml.Element || nodeType == LegacyXml.Document) ? [] : null;\n"
+     "         attributeMap = nodeType == LegacyXml.Element ? new StringMap() : null;\n"),
 ]
 
 

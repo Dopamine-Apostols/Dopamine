@@ -17,6 +17,7 @@ class SwfLibrary {
     var texts:FastIntMap<EditTextDef> = new FastIntMap();
     var bounds:FastIntMap<Bounds> = new FastIntMap();
     var fonts:FastIntMap<FontDef> = new FastIntMap();
+    var fontZoneIdx:FastIntMap<Int> = null;
     var textSettings:FastIntMap<TextSettings> = new FastIntMap();
     var zoneTags:Array<TagRef> = [];
     var hasStaticText:Bool = false;
@@ -25,9 +26,57 @@ class SwfLibrary {
     public static var inflateMs(default, null):Float = 0;
     public static var spillMs(default, null):Float = 0;
 
-    public function new(bytes:Bytes, length:Int, ?name:String, ?inflated:Bytes) {
+    public static function tryFromCache(sourceKey:String, ?name:String):Null<SwfLibrary> {
+        if (sourceKey == null || sourceKey == "") return null;
+        var meta = SwfSpill.readMeta(sourceKey);
+        if (meta == null) return null;
+        var start = Sys.time();
+        var lib = Type.createEmptyInstance(SwfLibrary);
+        lib.initFields();
+        lib.name = name;
+        if (!lib.decodeMeta(meta)) return null;
+        parseMs += (Sys.time() - start) * 1000;
+        all.push(lib);
+        return lib;
+    }
+
+    function initFields():Void {
+        symbols = new FastStringMap();
+        tagCount = 0;
+        dictionary = new FastIntMap();
+        sprites = new FastIntMap();
+        spriteOverrides = null;
+        texts = new FastIntMap();
+        bounds = new FastIntMap();
+        fonts = new FastIntMap();
+        fontZoneIdx = null;
+        textSettings = new FastIntMap();
+        zoneTags = [];
+        hasStaticText = false;
+        rareCodes = [];
+        abcBlocks = [];
+        palettes = null;
+        shapeTemplates = new FastIntMap();
+        droppedTemplates = null;
+        morphTemplates = new FastIntMap();
+        glyphTables = new FastIntMap();
+        jpegTables = null;
+        bitmapCache = new FastIntMap();
+        body = Bytes.alloc(0);
+    }
+
+    public function new(bytes:Bytes, length:Int, ?name:String, ?inflated:Bytes, ?sourceKey:String) {
         var start = Sys.time();
         this.name = name;
+        var key = sourceKey != null && sourceKey != "" ? sourceKey : SwfSpill.keyForSource(bytes, length);
+        if (inflated == null && key != "" && SwfSpill.hasMeta(key)) {
+            var meta = SwfSpill.readMeta(key);
+            if (meta != null && decodeMeta(meta)) {
+                parseMs += (Sys.time() - start) * 1000;
+                all.push(this);
+                return;
+            }
+        }
         var sig = bytes.getString(0, 3);
         if (inflated != null) {
             body = inflated;
@@ -45,10 +94,156 @@ class SwfLibrary {
         r.u16();
         index(r);
         var spillStart = Sys.time();
-        spill(bytes, length);
+        var spilledOk = spill(key);
         spillMs += (Sys.time() - spillStart) * 1000;
+        if (spilledOk && key != "") {
+            SwfSpill.writeMeta(key, encodeMeta());
+        }
         parseMs += (Sys.time() - start) * 1000;
         all.push(this);
+    }
+
+    function encodeMeta():Bytes {
+        var out = new haxe.io.BytesOutput();
+        out.writeInt32(0x324D4653); // 'SFM2'
+        out.writeDouble(frameRate);
+        out.writeInt32(tagCount);
+        out.writeByte(hasStaticText ? 1 : 0);
+
+        inline function writeStr(s:String):Void {
+            var b = Bytes.ofString(s != null ? s : "");
+            out.writeInt32(b.length);
+            if (b.length > 0) out.writeBytes(b, 0, b.length);
+        }
+        inline function writeTag(t:TagRef):Void {
+            out.writeInt32(t.code);
+            out.writeInt32(t.pos);
+            out.writeInt32(t.length);
+            out.writeInt32(t.spill);
+        }
+
+        // Symbols
+        var symKeys = [for (k in symbols.keys()) k];
+        out.writeInt32(symKeys.length);
+        for (k in symKeys) {
+            writeStr(k);
+            out.writeInt32(symbols.get(k));
+        }
+        // Dictionary
+        var dictKeys = [for (id in dictionary.keys()) id];
+        out.writeInt32(dictKeys.length);
+        for (id in dictKeys) {
+            out.writeInt32(id);
+            writeTag(dictionary.get(id));
+        }
+        // ABC blocks
+        out.writeInt32(abcBlocks.length);
+        for (t in abcBlocks) writeTag(t);
+        // Zone tags
+        out.writeInt32(zoneTags.length);
+        for (t in zoneTags) writeTag(t);
+        // JPEG tables
+        if (jpegTables != null) {
+            out.writeByte(1);
+            writeTag(jpegTables);
+        } else {
+            out.writeByte(0);
+        }
+        // TextSettings
+        var tsKeys = [for (id in textSettings.keys()) id];
+        out.writeInt32(tsKeys.length);
+        for (id in tsKeys) {
+            var ts = textSettings.get(id);
+            out.writeInt32(id);
+            out.writeByte(ts.advanced ? 1 : 0);
+            out.writeInt32(ts.gridFit);
+            out.writeDouble(ts.thickness);
+            out.writeDouble(ts.sharpness);
+        }
+        // Fonts
+        var fontKeys = [for (id in fonts.keys()) id];
+        out.writeInt32(fontKeys.length);
+        for (id in fontKeys) {
+            var f = fonts.get(id);
+            out.writeInt32(id);
+            writeStr(f.name);
+            out.writeByte((f.bold ? 1 : 0) | (f.italic ? 2 : 0));
+            var zi = fontZoneIdx != null && fontZoneIdx.exists(id) ? fontZoneIdx.get(id) : -1;
+            out.writeInt32(zi);
+        }
+        // Compacted kept body
+        out.writeInt32(body.length);
+        if (body.length > 0) out.writeBytes(body, 0, body.length);
+        return out.getBytes();
+    }
+
+    function decodeMeta(meta:Bytes):Bool {
+        try {
+            var inp = new haxe.io.BytesInput(meta);
+            if (inp.readInt32() != 0x324D4653) return false;
+            frameRate = inp.readDouble();
+            tagCount = inp.readInt32();
+            hasStaticText = inp.readByte() != 0;
+
+            inline function readStr():String {
+                var n = inp.readInt32();
+                return n > 0 ? inp.readString(n) : "";
+            }
+            inline function readTag():TagRef {
+                var code = inp.readInt32();
+                var pos = inp.readInt32();
+                var len = inp.readInt32();
+                var sp = inp.readInt32();
+                return new TagRef(code, pos, len, sp);
+            }
+
+            var nSym = inp.readInt32();
+            for (_ in 0...nSym) {
+                var k = readStr();
+                symbols.set(k, inp.readInt32());
+            }
+            var nDict = inp.readInt32();
+            for (_ in 0...nDict) {
+                var id = inp.readInt32();
+                dictionary.set(id, readTag());
+            }
+            var nAbc = inp.readInt32();
+            for (_ in 0...nAbc) abcBlocks.push(readTag());
+            var nZone = inp.readInt32();
+            for (_ in 0...nZone) zoneTags.push(readTag());
+            if (inp.readByte() != 0) jpegTables = readTag();
+            var nTs = inp.readInt32();
+            for (_ in 0...nTs) {
+                var id = inp.readInt32();
+                var adv = inp.readByte() != 0;
+                var gf = inp.readInt32();
+                var th = inp.readDouble();
+                var sh = inp.readDouble();
+                textSettings.set(id, new TextSettings(adv, gf, th, sh));
+            }
+            var nFonts = inp.readInt32();
+            for (_ in 0...nFonts) {
+                var id = inp.readInt32();
+                var fname = readStr();
+                var fl = inp.readByte();
+                var zi = inp.readInt32();
+                var bold = (fl & 1) != 0;
+                var italic = (fl & 2) != 0;
+                fonts.set(id, new FontDef(fname, bold, italic));
+                var ref = dictionary.get(id);
+                if (ref != null && ref.code == 75) {
+                    var lf = SwfFonts.addLazy(fname, bold, italic, this, id, ref);
+                    if (zi >= 0 && zi < zoneTags.length) {
+                        SwfFonts.attachZonesLazy(fname, lf, zoneTags[zi]);
+                    }
+                }
+            }
+            var bodyLen = inp.readInt32();
+            body = bodyLen > 0 ? inp.read(bodyLen) : Bytes.alloc(0);
+            return true;
+        } catch (_:Dynamic) {
+            return false;
+        }
     }
 
     static function inflate(bytes:Bytes, length:Int):Bytes {
@@ -61,33 +256,7 @@ class SwfLibrary {
         return new SwfReader(body, tag.pos, tag.pos + tag.length);
     }
 
-    function spillKey(source:Bytes, sourceLen:Int, totalSpillBytes:Int):String {
-        // Fast O(1) content fingerprint: CWS zlib streams end with Adler-32; combine with head/mid/tail FNV-1a.
-        var h:Int = 0x811c9dc5;
-        inline function mix(v:Int):Void {
-            h = (h ^ v) * 16777619;
-        }
-        mix(sourceLen);
-        mix(body.length);
-        mix(tagCount);
-        mix(totalSpillBytes);
-        if (source != null && sourceLen >= 8) {
-            mix(source.getInt32(0));
-            mix(source.getInt32(4));
-            if (sourceLen >= 12) mix(source.getInt32(sourceLen - 4));
-            if (sourceLen >= 64) mix(source.getInt32(sourceLen >> 1));
-        }
-        var sampleEnd = body.length < 64 ? body.length : 64;
-        var i = 0;
-        while (i + 4 <= sampleEnd) {
-            mix(body.getInt32(i));
-            i += 4;
-        }
-        if (body.length >= 16) mix(body.getInt32(body.length - 8));
-        return sourceLen + "_" + body.length + "_" + totalSpillBytes + "_" + StringTools.hex(h, 8);
-    }
-
-    function spill(source:Bytes, sourceLen:Int):Void {
+    function spill(key:String):Bool {
         var toSpill:Array<TagRef> = [];
         for (id in dictionary.keys()) {
             var tag = dictionary.get(id);
@@ -106,11 +275,11 @@ class SwfLibrary {
         for (tag in abcBlocks) if (tag.length > 0) toSpill.push(tag);
         for (tag in zoneTags) if (tag.length > 0) toSpill.push(tag);
 
+        var spilledAll = true;
         if (toSpill.length > 0) {
             toSpill.sort(function(a, b) return a.pos - b.pos);
             var totalBytes = 0;
             for (tag in toSpill) totalBytes += tag.length;
-            var key = spillKey(source, sourceLen, totalBytes);
             var baseAt = SwfSpill.lookupBlock(key, totalBytes);
             if (baseAt < 0) {
                 var packed = Bytes.alloc(totalBytes);
@@ -128,6 +297,8 @@ class SwfLibrary {
                     tag.pos = 0;
                     rel += tag.length;
                 }
+            } else {
+                spilledAll = false;
             }
         }
 
@@ -160,9 +331,9 @@ class SwfLibrary {
         }
         if (keptLen == 0) {
             body = Bytes.alloc(0);
-            return;
+            return spilledAll;
         }
-        if (keptLen >= body.length) return;
+        if (keptLen >= body.length) return spilledAll;
         toKeep.sort(function(a, b) return a.pos - b.pos);
         var kept = Bytes.alloc(keptLen);
         var cursor = 0;
@@ -172,11 +343,13 @@ class SwfLibrary {
             cursor += tag.length;
         }
         body = kept;
+        return spilledAll;
     }
 
     public function dispose():Void {
         all.remove(this);
         SwfSymbols.unregister(this);
+        SwfFonts.unregisterLibrary(this);
         for (t in shapeTemplates) templateBytes -= t.bytes;
         for (t in morphTemplates) templateBytes -= t.bytes;
         for (e in bitmapCache) bitmapBytes -= e.bytes;
@@ -490,7 +663,10 @@ class SwfLibrary {
                     var lf = lazyFonts != null ? lazyFonts.get(charId) : null;
                     if (font != null && lf != null) {
                         var zt = new TagRef(73, at, len, -1);
+                        var zi = zoneTags.length;
                         zoneTags.push(zt);
+                        if (fontZoneIdx == null) fontZoneIdx = new FastIntMap();
+                        fontZoneIdx.set(charId, zi);
                         SwfFonts.attachZonesLazy(font.name, lf, zt);
                     }
                 default:
@@ -739,8 +915,17 @@ class SwfLibrary {
                 || tag.code == 33)) return null;
             var drawn = new openfl.display.Shape();
             useScratch(drawn.graphics);
+            var b:Bounds = bounds.get(id);
             try {
                 var r = reader(tag);
+                var startPos = r.pos;
+                if (tag.code != 11 && tag.code != 33 && b == null) {
+                    // Parse shape bounds from the same reader before drawing to avoid a second spill disk read.
+                    r.u16();
+                    b = r.rect();
+                    bounds.set(id, b);
+                    r.seek(startPos);
+                }
                 if (tag.code == 11 || tag.code == 33) SwfShape.drawText(drawn.graphics, r, tag.code, glyph)
                 else SwfShape.draw(drawn.graphics, r, tag.code, bitmap);
             } catch (e:Dynamic) {
@@ -748,7 +933,7 @@ class SwfLibrary {
                 drawn = null;
             }
             if (drawn == null) return null;
-            if (tag.code != 11 && tag.code != 33) tagBounds(drawn.graphics, shapeBounds(id));
+            if (tag.code != 11 && tag.code != 33) tagBounds(drawn.graphics, b);
             trim(drawn.graphics);
             template = keep(shapeTemplates, id, drawn);
         } else {
@@ -798,8 +983,9 @@ class SwfLibrary {
         if (table == null) {
             var tag = dictionary.get(fontId);
             if (tag == null || !(tag.code == 10 || tag.code == 48 || tag.code == 75) || tag.length == 0) return null;
-            var r = reader(tag);
-            var basePos = r.pos;
+            var fontBytes = tag.spill >= 0 ? SwfSpill.read(tag.spill, tag.length) : body;
+            var basePos = tag.spill >= 0 ? 0 : tag.pos;
+            var r = new SwfReader(fontBytes, basePos, basePos + tag.length);
             r.pos += 2;
             var offsets:Array<Int> = [];
             var start:Int;
@@ -816,13 +1002,11 @@ class SwfLibrary {
                 start = r.pos - basePos;
                 for (i in 0...count) offsets.push(flags & 0x08 != 0 ? r.u32() : r.u16());
             }
-            table = new GlyphTable(start, offsets, tag.code == 75 ? 20480.0 : 1024.0);
+            table = new GlyphTable(fontBytes, basePos, tag.length, start, offsets, tag.code == 75 ? 20480.0 : 1024.0);
             glyphTables.set(fontId, table);
         }
         if (index < 0 || index >= table.offsets.length) return null;
-        var tag = dictionary.get(fontId);
-        var r = reader(tag);
-        r.seek(r.pos + table.start + table.offsets[index]);
+        var r = new SwfReader(table.bytes, table.basePos + table.start + table.offsets[index], table.basePos + table.length);
         return {reader: r, em: table.em};
     }
 
@@ -1228,11 +1412,17 @@ class SpriteOverride {
 }
 
 class GlyphTable {
+    public var bytes:Bytes;
+    public var basePos:Int;
+    public var length:Int;
     public var start:Int;
     public var offsets:Array<Int>;
     public var em:Float;
 
-    public function new(start:Int, offsets:Array<Int>, em:Float) {
+    public function new(bytes:Bytes, basePos:Int, length:Int, start:Int, offsets:Array<Int>, em:Float) {
+        this.bytes = bytes;
+        this.basePos = basePos;
+        this.length = length;
         this.start = start;
         this.offsets = offsets;
         this.em = em;

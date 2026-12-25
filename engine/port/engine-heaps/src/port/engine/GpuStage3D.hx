@@ -36,10 +36,8 @@ class GpuStage3D implements Stage3DBackend {
 	}
 
 	static inline function usePacked4444(format:String):Bool {
-		#if (hlsdl && !dopamine_metal)
+		#if hlsdl
 		return format == "bgraPacked4444";
-		#elseif (hlsdl && dopamine_metal)
-		return !hxd.Window.USE_METAL && format == "bgraPacked4444";
 		#else
 		return false;
 		#end
@@ -206,7 +204,13 @@ class GpuStage3D implements Stage3DBackend {
 			list = cache.lastList = cache.lists.get(key);
 			cache.lastListKey = key;
 		}
-		var rt = output.compileShaders(context.globals, list);
+		var rt = cache.lastRtKey == key ? cache.lastRt : cache.runtimeShaders.get(key);
+		if (rt == null) {
+			rt = output.compileShaders(context.globals, list);
+			cache.runtimeShaders.set(key, rt);
+			cache.lastRtKey = key;
+			cache.lastRt = rt;
+		}
 		if (trace && draws == 0) {
 			HeapsMain.log("stage3d: AGAL vertex " + program.vertexAgal.toHex() + " fragment " + program.fragmentAgal.toHex());
 			#if hldx
@@ -217,12 +221,9 @@ class GpuStage3D implements Stage3DBackend {
 		engine.selectShader(rt);
 		var buffers = context.shaderBuffers;
 		buffers.grow(rt);
-		context.fillGlobals(buffers, rt);
 		context.fillParams(buffers, rt, list);
-		engine.uploadShaderBuffers(buffers, Globals);
 		engine.uploadShaderBuffers(buffers, Params);
 		engine.uploadShaderBuffers(buffers, Textures);
-		engine.uploadShaderBuffers(buffers, Buffers);
 		if (firstIndex % 3 == 0) {
 			engine.renderIndexed(gpu, indexes, Std.int(firstIndex / 3), numTriangles);
 		} else {
@@ -519,6 +520,7 @@ private class ProgramCache {
 	public var fragment:AgalProgram;
 	public var shaders = new Map<String, hxsl.DynamicShader>();
 	public var lists = new Map<String, hxsl.ShaderList>();
+	public var runtimeShaders = new Map<String, hxsl.RuntimeShader>();
 	public var bufferFormats = new Map<String, hxd.BufferFormat>();
 	public var samplers:Array<SamplerBinding> = [];
 	public var vc:Array<h3d.Vector4> = [];
@@ -529,6 +531,8 @@ private class ProgramCache {
 	public var lastShader:hxsl.DynamicShader = null;
 	public var lastList:hxsl.ShaderList = null;
 	public var lastListKey:String = null;
+	public var lastRt:hxsl.RuntimeShader = null;
+	public var lastRtKey:String = null;
 	public var lastGpuVertexSource:VertexBuffer3D = null;
 	public var lastGpuBuffer:GpuBuffer = null;
 	public var attributes:Int;

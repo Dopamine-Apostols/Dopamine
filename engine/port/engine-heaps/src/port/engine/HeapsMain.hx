@@ -97,12 +97,14 @@ class HeapsMain extends hxd.App {
 				fastTicks = presentEnd - lastTickAt < 0.001 ? fastTicks + 1 : 0;
 				lastTickAt = -1.0;
 			}
-			if (pacing && dopaminePacer.enabled) {
+			if (pacing && dopaminePacer.enabled && !hxd.Window.getInstance().vsync) {
 				var paceFps = targetPaceFps();
 				if (paceFps > 0.0) dopaminePacer.waitForNextFrame(paceFps);
 			}
 		};
 		port.runtime.DopaminePerf.onExitFlush = function() {
+			ShaderDiskCache.flush();
+			port.runtime.swf.SwfSpill.flushIndex();
 			InputTiming.flush(hxd.Window.getInstance().vsync);
 			BootLog.flush();
 		};
@@ -242,7 +244,6 @@ class HeapsMain extends hxd.App {
 
 	static var directPresentEnv:Bool = Sys.getEnv("DOPAMINE_DIRECT_PRESENT") != "0" && Sys.getEnv("BH_PORT_KEEP_PRESENTED") != "1";
 	static var traceGpuStateEnv:Bool = Sys.getEnv("BH_PORT_TRACE_GPU_STATE") == "1";
-	var prevFrameStage3DCleared:Bool = false;
 
 	function renderTick(e:h3d.Engine):Void {
 		GpuTrim.run(e);
@@ -271,12 +272,10 @@ class HeapsMain extends hxd.App {
 		var directPresent = directPresentEnv && shot == null && !blackCheck;
 		if (directPresent) {
 			if (gpu != null) gpu.beginFrame();
-			if (!prevFrameStage3DCleared) e.clear(0xFF000000);
+			e.clear(0xFF000000);
 			runGameFrame();
-			prevFrameStage3DCleared = gpu != null && gpu.clearedBackbuffer;
 			return;
 		}
-		prevFrameStage3DCleared = false;
 		var target = frameTarget(e);
 		e.pushTarget(target);
 		e.clear(0xFF000000);

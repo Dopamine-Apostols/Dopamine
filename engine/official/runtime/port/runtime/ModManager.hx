@@ -14,25 +14,30 @@ enum FileOverride {
 private class LazySwf {
     public var diskPath:Null<String>;
     public var rawBytes:Null<Bytes>;
+    public var inflatedBody:Null<Bytes>;
     public var label:String;
     var parsed:SwfLibrary = null;
     var failed:Bool = false;
 
-    public function new(label:String, ?diskPath:String, ?rawBytes:Bytes) {
+    public function new(label:String, ?diskPath:String, ?rawBytes:Bytes, ?inflatedBody:Bytes) {
         this.label = label;
         this.diskPath = diskPath;
         this.rawBytes = rawBytes;
+        this.inflatedBody = inflatedBody;
     }
 
     public function get():SwfLibrary {
         if (parsed != null || failed) return parsed;
         try {
             var bytes = rawBytes != null ? rawBytes : sys.io.File.getBytes(diskPath);
-            parsed = new SwfLibrary(bytes, bytes.length, label);
+            parsed = new SwfLibrary(bytes, bytes.length, label, inflatedBody);
             rawBytes = null;
+            inflatedBody = null;
             return parsed;
         } catch (e:Dynamic) {
             failed = true;
+            rawBytes = null;
+            inflatedBody = null;
             ModManager.say("mods: failed to parse SWF " + label + ": " + Std.string(e));
             return null;
         }
@@ -235,7 +240,10 @@ class ModManager {
         try {
             var sig = bytes.getString(0, 3);
             var body = sig == "CWS"
-                ? haxe.zip.Uncompress.run(bytes.sub(8, bytes.length - 8), bytes.getInt32(4))
+                ? {
+                    var inf = port.runtime.swf.SwfInflate.now(bytes, bytes.length);
+                    inf != null ? inf : haxe.zip.Uncompress.run(bytes.sub(8, bytes.length - 8), bytes.getInt32(4));
+                }
                 : bytes.sub(8, bytes.length - 8);
             var r = new SwfReader(body, 0, body.length);
             r.rect();
@@ -275,7 +283,7 @@ class ModManager {
 
             var swfsObj:Dynamic = meta.swfs;
             if (swfsObj != null) {
-                var lazy = new LazySwf(modLabel, filePath, null);
+                var lazy = new LazySwf(modLabel, filePath, bytes, body);
                 for (targetSwf in Reflect.fields(swfsObj)) {
                     var entry:Dynamic = Reflect.field(swfsObj, targetSwf);
                     if (entry == null) continue;

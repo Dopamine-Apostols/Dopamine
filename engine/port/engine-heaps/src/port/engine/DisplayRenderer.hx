@@ -176,9 +176,32 @@ class DisplayRenderer {
 		return a == b || (a != null && b != null && a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]);
 	}
 
+	function ensureFlushIndexes(quadCount:Int):h3d.Indexes {
+		var needed = quadCount * 6;
+		if (flushIndexes != null && !flushIndexes.isDisposed() && flushIndexes.count >= needed) return flushIndexes;
+		if (flushIndexes != null) flushIndexes.dispose();
+		var quadsCap = 256;
+		while (quadsCap < quadCount) quadsCap *= 2;
+		var idxBuf = new hxd.IndexBuffer(quadsCap * 6);
+		var p = 0;
+		for (q in 0...quadsCap) {
+			var b = q * 4;
+			idxBuf[p++] = b;
+			idxBuf[p++] = b + 1;
+			idxBuf[p++] = b + 2;
+			idxBuf[p++] = b;
+			idxBuf[p++] = b + 2;
+			idxBuf[p++] = b + 3;
+		}
+		flushIndexes = h3d.Indexes.alloc(idxBuf, 0, quadsCap * 6);
+		return flushIndexes;
+	}
+
+	var flushIndexes:h3d.Indexes = null;
+
 	function flush(list:Array<Quad>, ox:Float, oy:Float, w:Float, h:Float, ys:Float):Void {
 		if (list.length == 0) return;
-		var count = list.length * 6;
+		var count = list.length * 4;
 		var floatsNeeded = count * 12;
 		var v = flushFloats;
 		if (v.length < floatsNeeded) v.grow(floatsNeeded);
@@ -196,8 +219,7 @@ class DisplayRenderer {
 				u1 = r[2];
 				v1 = r[3];
 			}
-			for (j in 0...6) {
-				var k = CORNERS[j];
+			for (k in 0...4) {
 				v[n++] = (p[k * 2] - ox) * invW - 1;
 				v[n++] = (1 - (p[k * 2 + 1] - oy) * invH) * ys;
 				v[n++] = k == 0 || k == 3 ? u0 : u1;
@@ -228,6 +250,7 @@ class DisplayRenderer {
 			buffer = h3d.Buffer.ofFloats(own, QUAD_FORMAT);
 		}
 		range.source = buffer;
+		range.quadIndexes = ensureFlushIndexes(list.length);
 		var zone:Array<Float> = null;
 		var zoneSet = false;
 		var empty = false;
@@ -474,7 +497,7 @@ class DisplayRenderer {
 		}
 		if (poolBytes > POOL_BUDGET) {
 			var allPool:Array<{key:Int, pt:PoolTex}> = [];
-			for (key => free in pool) for (pt in free) allPool.push({key: key, pt: pt});
+			for (key => free in pool) for (pt in free) if (frame - pt.used > 3) allPool.push({key: key, pt: pt});
 			allPool.sort((a, b) -> a.pt.used - b.pt.used);
 			for (item in allPool) {
 				if (poolBytes <= POOL_BUDGET * 0.75) break;
@@ -1019,6 +1042,7 @@ class DisplayRenderer {
 		if (e.version != data.__version) {
 			upload(e.texture, data);
 			e.version = data.__version;
+			data.__releaseCpuPixels();
 		}
 		e.used = frame;
 		var w = data.width, h = data.height;
@@ -1414,6 +1438,7 @@ private class Cached {
 
 private class Range extends h3d.prim.Primitive {
 	public var source:h3d.Buffer;
+	public var quadIndexes:h3d.Indexes;
 	public var start = 0;
 	public var count = 0;
 
@@ -1423,7 +1448,7 @@ private class Range extends h3d.prim.Primitive {
 		return count;
 
 	override function render(engine:h3d.Engine) {
-		if (count > 0) engine.renderTriBuffer(source, start, count);
+		if (count > 0) engine.renderIndexed(source, quadIndexes, start, count);
 	}
 }
 

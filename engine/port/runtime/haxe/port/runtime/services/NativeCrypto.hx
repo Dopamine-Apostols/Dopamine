@@ -40,6 +40,9 @@ class NativeCrypto {
     }
 
     public static function sha256Words(words:Array<Dynamic>):String {
+        if (words != null && words.length == 1 && Std.isOfType(words[0], String)) {
+            return (cast words[0] : String);
+        }
         var n = words == null ? 0 : words.length;
         var buf = Bytes.alloc(n * 4);
         for (i in 0...n) {
@@ -63,6 +66,9 @@ class NativeCrypto {
     }
 
     public static function sha256Words(words:Array<Dynamic>):String {
+        if (words != null && words.length == 1 && Std.isOfType(words[0], String)) {
+            return (cast words[0] : String);
+        }
         var n = words == null ? 0 : words.length;
         var buf = Bytes.alloc(n * 4);
         for (i in 0...n) {

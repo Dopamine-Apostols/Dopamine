@@ -67,6 +67,20 @@ class SwfFonts {
         }
     }
 
+    public static function unregisterLibrary(library:SwfLibrary):Void {
+        if (library == null) return;
+        var empty:Array<String> = null;
+        for (name => list in lazyRefs) {
+            var i = list.length;
+            while (--i >= 0) if (list[i].library == library) list.splice(i, 1);
+            if (list.length == 0) {
+                if (empty == null) empty = [];
+                empty.push(name);
+            }
+        }
+        if (empty != null) for (name in empty) lazyRefs.remove(name);
+    }
+
     public static function getLayout(name:String):Null<FontData> {
         if (name == null) return null;
         var pending = lazyRefs.get(name);

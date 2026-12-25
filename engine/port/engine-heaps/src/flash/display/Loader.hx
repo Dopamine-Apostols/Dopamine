@@ -46,16 +46,25 @@ class Loader extends flash.display.DisplayObjectContainer {
 				: new flash.system.ApplicationDomain(flash.system.ApplicationDomain.currentDomain);
 			info.applicationDomain = domain;
 			var source:haxe.io.Bytes = buffer;
-			var job = port.runtime.swf.SwfInflate.start(source, buffer.length);
-			if (job != null) {
-				info.bytesLoaded = buffer.length;
-				info.bytesTotal = buffer.length;
-				complete(function() return job.done, function() {
-					return swfLoaded(new port.runtime.swf.SwfLibrary(job.source, job.length, null, job.body), domain, job.length, swfSourcePath);
-				});
-				return;
+			var len:Int = buffer.length;
+			var key = port.runtime.swf.SwfSpill.keyForSource(source, len);
+			var cachedLib = port.runtime.swf.SwfSpill.hasMeta(key)
+				? port.runtime.swf.SwfLibrary.tryFromCache(key)
+				: null;
+			if (cachedLib != null) {
+				loaded = swfLoaded(cachedLib, domain, len, swfSourcePath);
+			} else {
+				var job = port.runtime.swf.SwfInflate.start(source, len);
+				if (job != null) {
+					info.bytesLoaded = len;
+					info.bytesTotal = len;
+					complete(function() return job.done, function() {
+						return swfLoaded(new port.runtime.swf.SwfLibrary(job.source, job.length, null, job.body, key), domain, job.length, swfSourcePath);
+					});
+					return;
+				}
+				loaded = swfLoaded(new port.runtime.swf.SwfLibrary(buffer, len, null, null, key), domain, len, swfSourcePath);
 			}
-			loaded = swfLoaded(new port.runtime.swf.SwfLibrary(buffer, buffer.length), domain, buffer.length, swfSourcePath);
 		} else {
 			var source:haxe.io.Bytes = buffer;
 			var len:Int = buffer.length;
@@ -70,12 +79,15 @@ class Loader extends flash.display.DisplayObjectContainer {
 				info.bytesTotal = len;
 				complete(function() return job.done, function() {
 					var bitmapData = job.ok ? flash.display.BitmapData.fromDecoded(job.width, job.height, job.out) : null;
+					if (bitmapData != null) bitmapData.__setEncodedSource(job.bytes, job.png);
 					imageLoaded(bitmapData, kind);
 					return new flash.display.Bitmap(bitmapData);
 				});
 				return;
 			}
-			var bitmapData = flash.display.BitmapData.decode(bytes);
+			var owned = source.sub(0, len);
+			var bitmapData = flash.display.BitmapData.decode(owned);
+			if (bitmapData != null) bitmapData.__setEncodedSource(owned, kind == "png");
 			imageLoaded(bitmapData, kind);
 			loaded = new flash.display.Bitmap(bitmapData);
 		}

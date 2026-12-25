@@ -100,7 +100,11 @@ class SwfInflate {
     static function work():Void {
         while (true) {
             var job = jobs.pop(true);
-            job.run();
+            try {
+                job.run();
+            } catch (_:Dynamic) {
+                job.finished = false;
+            }
             results.add(job);
         }
     }
@@ -111,12 +115,16 @@ class SwfInflate {
         var size = out.length;
         var pos = 8, total = 0, end = false;
         hl.Gc.blocking(true);
-        while (!end && total < size) {
-            var read = 0, write = 0;
-            end = @:privateAccess haxe.zip.Uncompress.inflate_buffer(stream.s, src, pos, length, dst, total, size, read, write);
-            pos += read;
-            total += write;
-            if (read == 0 && write == 0) break;
+        try {
+            while (!end && total < size) {
+                var read = 0, write = 0;
+                end = @:privateAccess haxe.zip.Uncompress.inflate_buffer(stream.s, src, pos, length, dst, total, size, read, write);
+                pos += read;
+                total += write;
+                if (read == 0 && write == 0) break;
+            }
+        } catch (_:Dynamic) {
+            end = false;
         }
         hl.Gc.blocking(false);
         written = total;

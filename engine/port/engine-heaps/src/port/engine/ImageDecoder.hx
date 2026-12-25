@@ -40,12 +40,17 @@ class ImageDecoder {
 	static function work():Void {
 		while (true) {
 			var job = jobs.pop(true);
-			var data = job.bytes.getData(), out = job.out.getData();
-			var length = job.bytes.length, w = job.width, h = job.height;
-			// hl.Format.decodePNG/decodeJPG already wrap libpng/turbojpeg in hl_blocking(true/false).
-			var ok = job.png
-				? hl.Format.decodePNG(data, length, out, w, h, w * 4, hl.Format.PixelFormat.BGRA, 0)
-				: hl.Format.decodeJPG(data, length, out, w, h, w * 4, hl.Format.PixelFormat.BGRA, 0);
+			var ok = false;
+			try {
+				var data = job.bytes.getData(), out = job.out.getData();
+				var length = job.bytes.length, w = job.width, h = job.height;
+				// hl.Format.decodePNG/decodeJPG already wrap libpng/turbojpeg in hl_blocking(true/false).
+				ok = job.png
+					? hl.Format.decodePNG(data, length, out, w, h, w * 4, hl.Format.PixelFormat.BGRA, 0)
+					: hl.Format.decodeJPG(data, length, out, w, h, w * 4, hl.Format.PixelFormat.BGRA, 0);
+			} catch (_:Dynamic) {
+				ok = false;
+			}
 			job.ok = ok;
 			results.add(job);
 		}

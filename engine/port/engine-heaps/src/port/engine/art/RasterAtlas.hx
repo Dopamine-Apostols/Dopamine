@@ -81,7 +81,7 @@ class RasterAtlas {
 		list.push(s);
 	}
 
-	/** Dispose empty pages (deferred 1 frame so retire+realloc in the same frame does not churn), keeping 1 warm page. */
+	/** Dispose empty pages (deferred 3 frames to match triple-buffered GPU frames), keeping 1 warm page. */
 	public function pruneEmptyPages(frame:Int):Void {
 		if (pages.length <= 1) return;
 		var i = pages.length;
@@ -95,7 +95,7 @@ class RasterAtlas {
 				p.emptyFrame = frame;
 				continue;
 			}
-			if (frame - p.emptyFrame < 1) continue;
+			if (frame - p.emptyFrame < 3) continue;
 			// Remove all free slots belonging to this page before disposing its texture.
 			for (list in free) {
 				var j = list.length;

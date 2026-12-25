@@ -2026,8 +2026,22 @@ class As3 {
     }
 
     public static macro function hasKey(target:Expr, key:Expr):Expr {
-        if (Context.defined("hl") && isStringMapReserved(target)) {
-            return simpleOperand(key) ? macro false : macro { $key; false; };
+        if (Context.defined("hl")) {
+            if (isStringMapReserved(target)) {
+                return simpleOperand(key) ? macro false : macro { $key; false; };
+            }
+            if (stringMapTable(target)) {
+                return isStringTyped(key)
+                    ? macro (cast $target : port.runtime.HashTable.StringTable).hasText($key)
+                    : macro (cast $target : port.runtime.HashTable.StringTable).has($key);
+            }
+            if (intMapTable(target)) {
+                var ktype = try Context.follow(Context.typeof(key)) catch (_:Dynamic) null;
+                if (ktype != null && (isBasicAbstract(ktype, "Int") || isBasicAbstract(ktype, "UInt"))) {
+                    return macro (cast $target : port.runtime.HashTable.IntTable).exists($key);
+                }
+                return macro (cast $target : port.runtime.HashTable.IntTable).has($key);
+            }
         }
         return Context.defined("flash") && nativeInTarget(target)
             ? macro (untyped __in__($key, $target) : Bool)

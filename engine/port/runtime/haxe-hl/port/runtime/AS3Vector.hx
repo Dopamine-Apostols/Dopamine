@@ -508,7 +508,8 @@ class AS3Vector {
 
    public function indexOf(value:Dynamic, from:Int = 0):Int {
       if (floats != null) {
-         var wanted = number(value);
+         if (value == null || (!Std.isOfType(value, Float) && !Std.isOfType(value, Int))) return -1;
+         var wanted:Float = value;
          var i = from < 0 ? Std.int(Math.max(0, floats.length + from)) : from;
          while (i < floats.length) {
             if (floats[i] == wanted) return i;
@@ -547,7 +548,8 @@ class AS3Vector {
 
    public function lastIndexOf(value:Dynamic, from:Int = 0x7fffffff):Int {
       if (floats != null) {
-         var wanted = number(value);
+         if (value == null || (!Std.isOfType(value, Float) && !Std.isOfType(value, Int))) return -1;
+         var wanted:Float = value;
          var i = from < 0 ? floats.length + from : (from >= floats.length ? floats.length - 1 : from);
          while (i >= 0) {
             if (floats[i] == wanted) return i;

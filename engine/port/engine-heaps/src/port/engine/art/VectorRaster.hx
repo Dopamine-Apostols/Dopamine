@@ -351,6 +351,7 @@ class VectorRaster {
 	static var keepBuffer = Sys.getEnv("BH_PORT_RASTER_BUFFER_PER_DRAW") != "1";
 	var bitmapTexCache = new Map<flash.display.BitmapData, CachedBitmapTex>();
 	var bitmapTexClock = 0;
+	var bitmapTexDrawStamp = 0;
 	static inline var BITMAP_CACHE_MAX = 32;
 
 	function drawItemsWith(target:Null<flash.display.BitmapData>, w:Int, h:Int, w4:Int, h4:Int, shapes:Array<Item>,
@@ -362,6 +363,7 @@ class VectorRaster {
 		}
 		var size = targetSize(w, h);
 		var tw4 = size.w * ssaa, th4 = size.h * ssaa;
+		bitmapTexDrawStamp = ++bitmapTexClock;
 		var tris = 0;
 		var ramps:Array<Array<Int>> = [];
 		var plans:Array<{fills:Array<FillPlan>, composite:Int}> = [];
@@ -777,7 +779,7 @@ class VectorRaster {
 				var oldestUsed = 0x7FFFFFFF;
 				for (k => e in bitmapTexCache) {
 					count++;
-					if (e.used < oldestUsed) {
+					if (e.used < bitmapTexDrawStamp && e.used < oldestUsed) {
 						oldestUsed = e.used;
 						oldestKey = k;
 					}
@@ -788,6 +790,7 @@ class VectorRaster {
 					bitmapTexCache.remove(oldestKey);
 				}
 				bitmapTexCache.set(b, new CachedBitmapTex(tex, b.__version, ++bitmapTexClock));
+				b.__releaseCpuPixels();
 			}
 		}
 		tex.filter = paint.smooth ? Linear : Nearest;
