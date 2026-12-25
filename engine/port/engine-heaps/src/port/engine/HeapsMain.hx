@@ -440,6 +440,7 @@ class HeapsMain extends hxd.App {
 		if (menu == null || Reflect.getProperty(menu, "isActive") != true) return;
 		menuReached = true;
 		ShaderDiskCache.flush();
+		port.runtime.swf.SwfFonts.prewarmUiFonts();
 		flash.display.BitmapData.releaseIdleFileBuffers();
 		port.runtime.swf.SwfSpill.flushIndex();
 		// Reclaim transient boot load-set garbage once before entering menus/matches

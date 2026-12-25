@@ -105,7 +105,7 @@ class SwfLibrary {
 
     function encodeMeta():Bytes {
         var out = new haxe.io.BytesOutput();
-        out.writeInt32(0x324D4653); // 'SFM2'
+        out.writeInt32(0x334D4653); // 'SFM3'
         out.writeDouble(frameRate);
         out.writeInt32(tagCount);
         out.writeByte(hasStaticText ? 1 : 0);
@@ -181,7 +181,7 @@ class SwfLibrary {
         try {
             var totalLen = meta.length;
             var inp = new haxe.io.BytesInput(meta);
-            if (inp.readInt32() != 0x324D4653) return false;
+            if (inp.readInt32() != 0x334D4653) return false;
             frameRate = inp.readDouble();
             tagCount = inp.readInt32();
             hasStaticText = inp.readByte() != 0;
@@ -278,11 +278,12 @@ class SwfLibrary {
         for (id in dictionary.keys()) {
             var tag = dictionary.get(id);
             switch (tag.code) {
-                case 2 | 22 | 32 | 83 | 46 | 84 | 6 | 20 | 21 | 35 | 36 | 90 | 75 | 10:
+                // Only spill large vector shape tags (2/22/32/83); keep bitmaps, fonts, and morphs in RAM
+                // so menu/scoreboard/lobby transitions never trigger synchronous disk reads or font parses.
+                case 2 | 22 | 32 | 83:
                     if (tag.length > 0) toSpill.push(tag);
                 case 48:
-                    if (hasStaticText && tag.length > 0) toSpill.push(tag)
-                    else {
+                    if (!hasStaticText) {
                         tag.pos = 0;
                         tag.length = 0;
                     }
@@ -290,7 +291,6 @@ class SwfLibrary {
             }
         }
         for (tag in abcBlocks) if (tag.length > 0) toSpill.push(tag);
-        for (tag in zoneTags) if (tag.length > 0) toSpill.push(tag);
 
         var spilledAll = true;
         if (toSpill.length > 0) {
@@ -883,7 +883,7 @@ class SwfLibrary {
 
     static var templateBudget:Float = {
         var v = Sys.getEnv("BH_PORT_TEMPLATE_MB");
-        var fallback = #if openfl 32.0 #else 40.0 #end;
+        var fallback = #if openfl 32.0 #else 128.0 #end;
         var mb = v == null ? fallback : Std.parseFloat(v);
         Math.isNaN(mb) ? fallback * 1048576 : mb * 1048576;
     };
@@ -1032,8 +1032,8 @@ class SwfLibrary {
 
     static var bitmapBudget:Float = {
         var v = Sys.getEnv("BH_PORT_BITMAP_MB");
-        var mb = v == null ? 32.0 : Std.parseFloat(v);
-        Math.isNaN(mb) ? 32.0 * 1048576 : mb * 1048576;
+        var mb = v == null ? 128.0 : Std.parseFloat(v);
+        Math.isNaN(mb) ? 128.0 * 1048576 : mb * 1048576;
     };
     public static var bitmapBytes(default, null):Float = 0;
     static var bitmapClock:Int = 0;

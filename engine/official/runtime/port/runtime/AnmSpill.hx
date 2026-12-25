@@ -30,7 +30,9 @@ class AnmSpill {
         var len = d.length;
         if (len < 4096) return;
         #if hl
-        if (Sys.getEnv("BH_PORT_ANM_SPILL") == "0") return;
+        // Opt-in only (BH_PORT_ANM_SPILL=1): keeping the 109 .anm banks (~105 MiB) in RAM prevents
+        // menu/Character Select/Mallhalla preview stutters while staying well below the official client.
+        if (Sys.getEnv("BH_PORT_ANM_SPILL") != "1") return;
         var raw = new Bytes(d.b, len);
         var key = "anm_" + SwfSpill.keyForSource(raw, len);
         var at = SwfSpill.lookupBlock(key, len);

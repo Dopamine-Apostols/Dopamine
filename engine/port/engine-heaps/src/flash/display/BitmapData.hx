@@ -129,10 +129,12 @@ class BitmapData implements flash.display.IBitmapDrawable {
 	@:noCompletion var buffer:haxe.io.Bytes;
 	@:noCompletion var __encodedBytes:haxe.io.Bytes = null;
 	@:noCompletion var __encodedPng:Bool = false;
+	static var lowRamMode = Sys.getEnv("BH_PORT_LOW_RAM") == "1";
 	static var fileBackedList:Array<BitmapData> = [];
 	@:noCompletion public var __version:Int = __nextVersion();
 
 	@:noCompletion public function __setEncodedSource(bytes:haxe.io.Bytes, png:Bool):Void {
+		if (!lowRamMode) return;
 		if (bytes == null || bytes.length == 0 || width <= 0 || height <= 0) return;
 		__encodedBytes = bytes;
 		__encodedPng = png;
@@ -140,6 +142,7 @@ class BitmapData implements flash.display.IBitmapDrawable {
 	}
 
 	@:noCompletion public function __releaseCpuPixels():Void {
+		if (!lowRamMode) return;
 		if (__encodedBytes != null && buffer != null && __gpu == null) {
 			buffer = null;
 			fileBackedList.remove(this);
@@ -147,6 +150,7 @@ class BitmapData implements flash.display.IBitmapDrawable {
 	}
 
 	public static function releaseIdleFileBuffers():Void {
+		if (!lowRamMode) return;
 		var list = fileBackedList;
 		fileBackedList = [];
 		for (b in list) {

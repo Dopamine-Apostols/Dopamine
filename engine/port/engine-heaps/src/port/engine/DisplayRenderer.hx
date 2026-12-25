@@ -19,9 +19,9 @@ class DisplayRenderer {
 	public static var filterReadSeconds(default, null) = 0.0;
 	public static var filterMathSeconds(default, null) = 0.0;
 
-	static inline var KEEP_SEC = 6.0;
-	static inline var BITMAP_KEEP_SEC = 30.0;
-	static inline var BITMAP_BUDGET:Float = 96.0 * 1024 * 1024;
+	static inline var KEEP_SEC = 180.0;
+	static inline var BITMAP_KEEP_SEC = 300.0;
+	static inline var BITMAP_BUDGET:Float = 256.0 * 1024 * 1024;
 	static inline var MAX_LAYER = 4096;
 	static inline var MAX_BATCH_QUADS = 16384;
 	static inline var GPU_DEFER_FRAMES = 3;
@@ -92,14 +92,14 @@ class DisplayRenderer {
 	}
 	static var spareBudget:Float = {
 		var mb = Std.parseFloat(Sys.getEnv("BH_PORT_LAYER_SPARE_MB"));
-		(Math.isNaN(mb) ? 64.0 : mb) * 1024 * 1024;
+		(Math.isNaN(mb) ? 128.0 : mb) * 1024 * 1024;
 	};
 	var layers:Array<Layer> = [];
 	var layerPool:Array<Layer> = [];
 	var layersUsed = 0;
 	var pool = new Map<Int, Array<PoolTex>>();
 	var poolBytes = 0.0;
-	static inline var POOL_BUDGET:Float = 32.0 * 1024 * 1024;
+	static inline var POOL_BUDGET:Float = 64.0 * 1024 * 1024;
 	var lent:Array<h3d.mat.Texture> = [];
 	public static var maskLayers(default, null) = 0;
 	var clip:Array<Float> = null;

@@ -91,6 +91,22 @@ class SwfFonts {
         return layout.get(name);
     }
 
+    /** Pre-warm compact UI font families once after boot so menu transitions never stall parsing DefineFont3. */
+    public static function prewarmUiFonts():Void {
+        var names = [for (k in lazyRefs.keys()) k];
+        for (name in names) {
+            var pending = lazyRefs.get(name);
+            if (pending == null) continue;
+            var totalBytes = 0;
+            for (ref in pending) totalBytes += ref.tag != null ? ref.tag.length : 0;
+            // Skip multi-megabyte CJK/multi-script fallback packs unless actually requested; warm all Latin/UI fonts.
+            if (totalBytes <= 262144) {
+                lazyRefs.remove(name);
+                for (ref in pending) materializeRef(name, ref);
+            }
+        }
+    }
+
     public static function hasLayout(name:String):Bool {
         return name != null && (layout.exists(name) || lazyRefs.exists(name));
     }
