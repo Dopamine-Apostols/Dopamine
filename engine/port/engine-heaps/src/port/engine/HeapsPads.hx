@@ -93,6 +93,10 @@ class HeapsPads {
 	}
 
 	public static function poll():Void {
+		// On Windows DX11 (hldx), sync XInputGetState right before Brawlhalla samples PlayerInput.
+		#if hldx
+		@:privateAccess hxd.Pad.syncPads();
+		#end
 		var count = pads.length;
 		if (count == 0) return;
 		pollSnap.resize(0);

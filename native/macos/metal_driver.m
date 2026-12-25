@@ -37,7 +37,8 @@
 /* Constants & Limits                                                        */
 /* ========================================================================= */
 
-#define DMTL_MAX_IN_FLIGHT     3
+/* 2 in-flight frames caps CPU->GPU queue latency to 1 frame ahead without starving Apple Silicon. */
+#define DMTL_MAX_IN_FLIGHT     2
 #define DMTL_MAX_TARGETS       8
 #define DMTL_MAX_VBUFFERS      8
 #define DMTL_MAX_VATTRIBS      16

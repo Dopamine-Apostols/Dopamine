@@ -49,6 +49,7 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
     thread_c = staged / "src" / "std" / "thread.c"
     ui_win_c = staged / "libs" / "ui" / "ui_win.c"
     fmt_c = staged / "libs" / "fmt" / "fmt.c"
+    sdl_c = staged / "libs" / "sdl" / "sdl.c"
     sdl_gl_c = staged / "libs" / "sdl" / "gl.c"
 
     # 0. Allow Clang/LLVM on Windows (MSYS2 CLANG64) to use native Win32 wchar_t + <windows.h>
@@ -775,8 +776,124 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
             "sdl_gl_program_binary",
         )
 
+    # 9a. SDL low-latency hints (X11 compositor bypass, HIDAPI controllers) and OpenGL 1-frame GPU fence cap.
+    if sdl_c.exists():
+        _replace_once(
+            sdl_c,
+            '\tSDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");',
+            '\tSDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");\n'
+            '\tSDL_SetHint("SDL_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR", "1");\n'
+            '\tSDL_SetHint("SDL_JOYSTICK_HIDAPI", "1");\n'
+            '#if defined(_WIN32) || defined(__APPLE__)\n'
+            '\tSDL_SetHint("SDL_JOYSTICK_THREAD", "1");\n'
+            '#endif',
+            "sdl_low_latency_hints",
+        )
+        _replace_once(
+            sdl_c,
+            "HL_PRIM void HL_NAME(win_swap_window)(SDL_Window *win) {\n"
+            "#if defined(HL_IOS) || defined(HL_TVOS)\n"
+            "\tSDL_SysWMinfo info;\n"
+            "\tSDL_VERSION(&info.version);\n"
+            "\tSDL_GetWindowWMInfo(win, &info);\n"
+            "\n"
+            "\tglBindFramebuffer(GL_FRAMEBUFFER, info.info.uikit.framebuffer);\n"
+            "\tglBindRenderbuffer(GL_RENDERBUFFER,info.info.uikit.colorbuffer);\n"
+            "#endif\n"
+            "\tSDL_GL_SwapWindow(win);\n"
+            "}",
+            "#if !defined(HL_IOS) && !defined(HL_TVOS) && !defined(HL_ANDROID) && !defined(HL_CONSOLE)\n"
+            "#ifdef _WIN32\n"
+            "#define DOP_GL_APIENTRY __stdcall\n"
+            "#else\n"
+            "#define DOP_GL_APIENTRY\n"
+            "#endif\n"
+            "typedef void *DOP_GLsync;\n"
+            "typedef DOP_GLsync (DOP_GL_APIENTRY *DOP_PFNGLFENCESYNCPROC)(unsigned int condition, unsigned int flags);\n"
+            "typedef unsigned int (DOP_GL_APIENTRY *DOP_PFNGLCLIENTWAITSYNCPROC)(DOP_GLsync sync, unsigned int flags, uint64_t timeout);\n"
+            "typedef void (DOP_GL_APIENTRY *DOP_PFNGLDELETESYNCPROC)(DOP_GLsync sync);\n"
+            "static int g_dop_gl_fence_init = 0;\n"
+            "static int g_dop_gl_max_queued = 1;\n"
+            "static DOP_PFNGLFENCESYNCPROC g_dop_glFenceSync = NULL;\n"
+            "static DOP_PFNGLCLIENTWAITSYNCPROC g_dop_glClientWaitSync = NULL;\n"
+            "static DOP_PFNGLDELETESYNCPROC g_dop_glDeleteSync = NULL;\n"
+            "static DOP_GLsync g_dop_prev_fence = NULL;\n"
+            "static SDL_Window *g_dop_fence_win = NULL;\n"
+            "static void dop_gl_fence_init_once(void) {\n"
+            "\tif( g_dop_gl_fence_init ) return;\n"
+            "\tg_dop_gl_fence_init = 1;\n"
+            "\tconst char *env = getenv(\"DOPAMINE_GL_MAX_QUEUED_FRAMES\");\n"
+            "\tif( env && *env ) g_dop_gl_max_queued = atoi(env);\n"
+            "\tif( g_dop_gl_max_queued < 0 ) return;\n"
+            "\tg_dop_glFenceSync = (DOP_PFNGLFENCESYNCPROC)SDL_GL_GetProcAddress(\"glFenceSync\");\n"
+            "\tg_dop_glClientWaitSync = (DOP_PFNGLCLIENTWAITSYNCPROC)SDL_GL_GetProcAddress(\"glClientWaitSync\");\n"
+            "\tg_dop_glDeleteSync = (DOP_PFNGLDELETESYNCPROC)SDL_GL_GetProcAddress(\"glDeleteSync\");\n"
+            "}\n"
+            "#endif\n"
+            "\n"
+            "HL_PRIM void HL_NAME(win_swap_window)(SDL_Window *win) {\n"
+            "#if defined(HL_IOS) || defined(HL_TVOS)\n"
+            "\tSDL_SysWMinfo info;\n"
+            "\tSDL_VERSION(&info.version);\n"
+            "\tSDL_GetWindowWMInfo(win, &info);\n"
+            "\n"
+            "\tglBindFramebuffer(GL_FRAMEBUFFER, info.info.uikit.framebuffer);\n"
+            "\tglBindRenderbuffer(GL_RENDERBUFFER,info.info.uikit.colorbuffer);\n"
+            "#endif\n"
+            "\tSDL_GL_SwapWindow(win);\n"
+            "#if !defined(HL_IOS) && !defined(HL_TVOS) && !defined(HL_ANDROID) && !defined(HL_CONSOLE)\n"
+            "\tdop_gl_fence_init_once();\n"
+            "\tif( g_dop_gl_max_queued >= 0 && g_dop_glFenceSync && g_dop_glClientWaitSync && g_dop_glDeleteSync ) {\n"
+            "\t\tif( g_dop_fence_win != win && g_dop_prev_fence ) {\n"
+            "\t\t\tg_dop_glDeleteSync(g_dop_prev_fence);\n"
+            "\t\t\tg_dop_prev_fence = NULL;\n"
+            "\t\t}\n"
+            "\t\tg_dop_fence_win = win;\n"
+            "\t\tDOP_GLsync cur = g_dop_glFenceSync(0x9117 /* GL_SYNC_GPU_COMMANDS_COMPLETE */, 0);\n"
+            "\t\tif( g_dop_gl_max_queued == 0 ) {\n"
+            "\t\t\tif( cur ) {\n"
+            "\t\t\t\thl_blocking(true);\n"
+            "\t\t\t\tg_dop_glClientWaitSync(cur, 0x00000001 /* GL_SYNC_FLUSH_COMMANDS_BIT */, 50000000ULL);\n"
+            "\t\t\t\thl_blocking(false);\n"
+            "\t\t\t\tg_dop_glDeleteSync(cur);\n"
+            "\t\t\t}\n"
+            "\t\t} else {\n"
+            "\t\t\tif( g_dop_prev_fence ) {\n"
+            "\t\t\t\thl_blocking(true);\n"
+            "\t\t\t\tg_dop_glClientWaitSync(g_dop_prev_fence, 0x00000001 /* GL_SYNC_FLUSH_COMMANDS_BIT */, 50000000ULL);\n"
+            "\t\t\t\thl_blocking(false);\n"
+            "\t\t\t\tg_dop_glDeleteSync(g_dop_prev_fence);\n"
+            "\t\t\t}\n"
+            "\t\t\tg_dop_prev_fence = cur;\n"
+            "\t\t}\n"
+            "\t}\n"
+            "#endif\n"
+            "}",
+            "sdl_gl_fence_cap",
+        )
+        _replace_once(
+            sdl_c,
+            "HL_PRIM void HL_NAME(win_destroy)(SDL_Window *win, SDL_GLContext gl) {\n"
+            "\tSDL_DestroyWindow(win);\n"
+            "\tSDL_GL_DeleteContext(gl);\n"
+            "}",
+            "HL_PRIM void HL_NAME(win_destroy)(SDL_Window *win, SDL_GLContext gl) {\n"
+            "#if !defined(HL_IOS) && !defined(HL_TVOS) && !defined(HL_ANDROID) && !defined(HL_CONSOLE)\n"
+            "\tif( win == g_dop_fence_win && g_dop_prev_fence && g_dop_glDeleteSync ) {\n"
+            "\t\tg_dop_glDeleteSync(g_dop_prev_fence);\n"
+            "\t\tg_dop_prev_fence = NULL;\n"
+            "\t\tg_dop_fence_win = NULL;\n"
+            "\t}\n"
+            "#endif\n"
+            "\tSDL_DestroyWindow(win);\n"
+            "\tSDL_GL_DeleteContext(gl);\n"
+            "}",
+            "sdl_gl_fence_destroy",
+        )
+
     # 10. Windows DX11 swapchain: use DXGI_SWAP_EFFECT_FLIP_DISCARD (BufferCount=2) +
-    #     DXGI_PRESENT_ALLOW_TEARING when vsync is off, falling back to legacy DISCARD on old OS/drivers.
+    #     FRAME_LATENCY_WAITABLE_OBJECT (SetMaximumFrameLatency(1)) + DXGI_PRESENT_ALLOW_TEARING when vsync is off,
+    #     falling back cleanly on older OS/drivers.
     dx_cpp = staged / "libs" / "directx" / "directx.cpp"
     if dx_cpp.exists():
         _replace_once(
@@ -791,7 +908,9 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
             "static dx_driver *driver = NULL;\n"
             "static IDXGIFactory *factory = NULL;\n"
             "static bool g_dx_flip_model = false;\n"
-            "static bool g_dx_allow_tearing = false;",
+            "static bool g_dx_allow_tearing = false;\n"
+            "static bool g_dx_waitable = false;\n"
+            "static HANDLE g_dx_latency_event = NULL;",
             "dx_flip_globals",
         )
         _replace_once(
@@ -825,6 +944,8 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
             "#ifdef HL_WIN_DESKTOP\n"
             "\tg_dx_flip_model = false;\n"
             "\tg_dx_allow_tearing = false;\n"
+            "\tg_dx_waitable = false;\n"
+            "\tif( g_dx_latency_event ) { CloseHandle(g_dx_latency_event); g_dx_latency_event = NULL; }\n"
             "\t{\n"
             "\t\tIDXGIFactory5 *f5 = NULL;\n"
             "\t\tif( GetDXGI()->QueryInterface(__uuidof(IDXGIFactory5), (void**)&f5) == S_OK && f5 ) {\n"
@@ -836,7 +957,7 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
             "\t}\n"
             "\tdesc.BufferCount = 2;\n"
             "\tdesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;\n"
-            "\tdesc.Flags = g_dx_allow_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;\n"
+            "\tdesc.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT | (g_dx_allow_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);\n"
             "\tdesc.Windowed = true;\n"
             "#else\n"
             "\tdesc.BufferCount = 2;\n"
@@ -862,6 +983,11 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
             "\tif( result == E_INVALIDARG ) // most likely no DX11.1 support, try again\n"
             "\t\tresult = D3D11CreateDeviceAndSwapChain(NULL,D3D_DRIVER_TYPE_HARDWARE,NULL,flags,NULL,0,D3D11_SDK_VERSION, &desc, &d->swapchain, &d->device, &d->feature, &d->context);\n"
             "#ifdef HL_WIN_DESKTOP\n"
+            "\tif( result != S_OK && (desc.Flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) != 0 ) {\n"
+            "\t\t// Retry FLIP_DISCARD without waitable object if driver rejects it\n"
+            "\t\tdesc.Flags &= ~DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;\n"
+            "\t\tresult = D3D11CreateDeviceAndSwapChain(NULL,D3D_DRIVER_TYPE_HARDWARE,NULL,flags,NULL,0,D3D11_SDK_VERSION, &desc, &d->swapchain, &d->device, &d->feature, &d->context);\n"
+            "\t}\n"
             "\tif( result != S_OK && desc.SwapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD ) {\n"
             "\t\t// Fallback to legacy BitBlt DISCARD swapchain if FLIP_DISCARD is unsupported\n"
             "\t\tdesc.BufferCount = 1;\n"
@@ -871,11 +997,27 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
             "\t\tresult = D3D11CreateDeviceAndSwapChain(NULL,D3D_DRIVER_TYPE_HARDWARE,NULL,flags,NULL,0,D3D11_SDK_VERSION, &desc, &d->swapchain, &d->device, &d->feature, &d->context);\n"
             "\t}\n"
             "\tg_dx_flip_model = (result == S_OK && desc.SwapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD);\n"
-            "\tif( g_dx_flip_model ) {\n"
-            "\t\tIDXGIFactory *sc_factory = NULL;\n"
-            "\t\tif( d->swapchain && SUCCEEDED(d->swapchain->GetParent(__uuidof(IDXGIFactory), (void**)&sc_factory)) && sc_factory ) {\n"
-            "\t\t\tsc_factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER);\n"
-            "\t\t\tsc_factory->Release();\n"
+            "\tg_dx_waitable = (g_dx_flip_model && (desc.Flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) != 0);\n"
+            "\tif( result == S_OK && d->swapchain ) {\n"
+            "\t\tif( g_dx_flip_model ) {\n"
+            "\t\t\tIDXGIFactory *sc_factory = NULL;\n"
+            "\t\t\tif( SUCCEEDED(d->swapchain->GetParent(__uuidof(IDXGIFactory), (void**)&sc_factory)) && sc_factory ) {\n"
+            "\t\t\t\tsc_factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER);\n"
+            "\t\t\t\tsc_factory->Release();\n"
+            "\t\t\t}\n"
+            "\t\t\tIDXGISwapChain2 *sc2 = NULL;\n"
+            "\t\t\tif( SUCCEEDED(d->swapchain->QueryInterface(__uuidof(IDXGISwapChain2), (void**)&sc2)) && sc2 ) {\n"
+            "\t\t\t\tsc2->SetMaximumFrameLatency(1);\n"
+            "\t\t\t\tif( g_dx_waitable ) g_dx_latency_event = sc2->GetFrameLatencyWaitableObject();\n"
+            "\t\t\t\tsc2->Release();\n"
+            "\t\t\t}\n"
+            "\t\t}\n"
+            "\t\tif( !g_dx_latency_event && d->device ) {\n"
+            "\t\t\tIDXGIDevice1 *dev1 = NULL;\n"
+            "\t\t\tif( SUCCEEDED(d->device->QueryInterface(__uuidof(IDXGIDevice1), (void**)&dev1)) && dev1 ) {\n"
+            "\t\t\t\tdev1->SetMaximumFrameLatency(1);\n"
+            "\t\t\t\tdev1->Release();\n"
+            "\t\t\t}\n"
             "\t\t}\n"
             "\t}\n"
             "#endif",
@@ -883,14 +1025,28 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
         )
         _replace_once(
             dx_cpp,
+            "HL_PRIM void HL_NAME(dispose_driver)( dx_driver *d ) {\n"
+            "\td->swapchain->Release();",
+            "HL_PRIM void HL_NAME(dispose_driver)( dx_driver *d ) {\n"
+            "#ifdef HL_WIN_DESKTOP\n"
+            "\tif( g_dx_latency_event ) { CloseHandle(g_dx_latency_event); g_dx_latency_event = NULL; }\n"
+            "\tg_dx_waitable = false;\n"
+            "#endif\n"
+            "\td->swapchain->Release();",
+            "dx_flip_dispose",
+        )
+        _replace_once(
+            dx_cpp,
             "\tHRESULT res = driver->swapchain->ResizeBuffers(1, width, height, (DXGI_FORMAT)format, 0); assert(res == S_OK);",
-            "\tHRESULT res = driver->swapchain->ResizeBuffers(g_dx_flip_model ? 2 : 1, width, height, (DXGI_FORMAT)format, (g_dx_flip_model && g_dx_allow_tearing) ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0); assert(res == S_OK);",
+            "\tUINT sc_flags = g_dx_flip_model ? ((g_dx_allow_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0) | (g_dx_waitable ? DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT : 0)) : 0;\n"
+            "\tHRESULT res = driver->swapchain->ResizeBuffers(g_dx_flip_model ? 2 : 1, width, height, (DXGI_FORMAT)format, sc_flags); assert(res == S_OK);",
             "dx_flip_resize",
         )
         _replace_once(
             dx_cpp,
             "HL_PRIM void HL_NAME(present)( int interval, int flags ) {\n"
-            "\tHRESULT ret = driver->swapchain->Present(interval, flags);",
+            "\tHRESULT ret = driver->swapchain->Present(interval, flags);\n"
+            "\tif (ret != S_OK && ret != DXGI_STATUS_OCCLUDED) ReportDxError(ret, __LINE__);",
             "HL_PRIM void HL_NAME(present)( int interval, int flags ) {\n"
             "#ifdef HL_WIN_DESKTOP\n"
             "\tif( interval == 0 && g_dx_flip_model && g_dx_allow_tearing && (flags & DXGI_PRESENT_TEST) == 0 ) {\n"
@@ -899,7 +1055,15 @@ def patch_hashlink_tree(src_orig: Path, staged: Path) -> Path:
             "\t\t\tflags |= DXGI_PRESENT_ALLOW_TEARING;\n"
             "\t}\n"
             "#endif\n"
-            "\tHRESULT ret = driver->swapchain->Present(interval, flags);",
+            "\tHRESULT ret = driver->swapchain->Present(interval, flags);\n"
+            "\tif (ret != S_OK && ret != DXGI_STATUS_OCCLUDED) ReportDxError(ret, __LINE__);\n"
+            "#ifdef HL_WIN_DESKTOP\n"
+            "\tif( ret == S_OK && g_dx_latency_event && (flags & DXGI_PRESENT_TEST) == 0 ) {\n"
+            "\t\thl_blocking(true);\n"
+            "\t\tWaitForSingleObjectEx(g_dx_latency_event, 100, TRUE);\n"
+            "\t\thl_blocking(false);\n"
+            "\t}\n"
+            "#endif",
             "dx_flip_present",
         )
 
