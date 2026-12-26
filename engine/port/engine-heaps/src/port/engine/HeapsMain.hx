@@ -14,15 +14,15 @@ class HeapsMain extends hxd.App {
 		var storageDir = Sys.getEnv("BH_PORT_STORAGE_DIR");
 		if (storageDir != null && storageDir != "") port.runtime.services.Launch.configure("storage", storageDir);
 		if (Sys.getEnv("BH_PORT_TRACK_ALLOC") == "1") h3d.impl.MemoryManager.enableTrackAlloc();
+		#if dopamine_metal
+		hxd.Window.USE_METAL = port.engine.Display.wantsMetal(settingsPath());
+		#end
 		ShaderDiskCache.install(port.runtime.services.Launch.storageDirectory());
 		port.runtime.DopaminePerf.init(port.runtime.services.Launch.storageDirectory());
 		#if dopamine_official
 		port.runtime.ModManager.init(port.runtime.services.Launch.applicationDirectory(), port.runtime.services.Launch.storageDirectory(), log);
 		#end
 		log("boot: start (DopamineBH Heaps AOT engine, " + port.runtime.DopaminePerf.archName() + ", application " + port.runtime.services.Launch.applicationDirectory() + ")");
-		#if dopamine_metal
-		hxd.Window.USE_METAL = port.engine.Display.wantsMetal(settingsPath());
-		#end
 		try new HeapsMain() catch (e:Dynamic) {
 			if (!RendererStart.failed(Std.string(e))) throw e;
 		}

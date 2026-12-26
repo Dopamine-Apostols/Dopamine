@@ -3,8 +3,24 @@ package port.engine;
 class ShaderDiskCache extends h3d.impl.ShaderCache {
 	static var instance:ShaderDiskCache = null;
 
-	public static var hits(default, null) = 0;
-	public static var compiled(default, null) = 0;
+	static var _hits = 0;
+	static var _compiled = 0;
+	public static var hits(get, null):Int;
+	public static var compiled(get, null):Int;
+
+	static function get_hits():Int {
+		#if (hlsdl && dopamine_metal)
+		if (hxd.Window.USE_METAL) return h3d.impl.MetalDriver.cacheHits();
+		#end
+		return _hits;
+	}
+
+	static function get_compiled():Int {
+		#if (hlsdl && dopamine_metal)
+		if (hxd.Window.USE_METAL) return h3d.impl.MetalDriver.cacheCompiled();
+		#end
+		return _compiled;
+	}
 
 	var dirty = false;
 
@@ -32,14 +48,14 @@ class ShaderDiskCache extends h3d.impl.ShaderCache {
 	override public function resolveShaderBinary(source:String, ?configurationKey = "") {
 		var key = configurationKey == null ? "" : configurationKey;
 		var bytes = super.resolveShaderBinary(source, key);
-		if (bytes != null) hits++;
+		if (bytes != null) _hits++;
 		return bytes;
 	}
 
 	override public function saveCompiledShader(source:String, bytes:haxe.io.Bytes, ?configurationKey = "", ?saveToFile = true) {
 		var key = configurationKey == null ? "" : configurationKey;
 		if (data != null && data.get(key + haxe.crypto.Md5.encode(source)) == bytes) return;
-		compiled++;
+		_compiled++;
 		super.saveCompiledShader(source, bytes, key, false);
 		dirty = true;
 	}
@@ -51,7 +67,7 @@ class ShaderDiskCache extends h3d.impl.ShaderCache {
 		if (bytes == null || bytes.length <= 4) return false;
 		var ok = GlBinaryNative.load_program_binary(program, bytes.getData(), bytes.length);
 		if (!ok) {
-			hits--;
+			_hits--;
 		}
 		return ok;
 	}
@@ -76,8 +92,6 @@ class ShaderDiskCache extends h3d.impl.ShaderCache {
 		#if (hlsdl && dopamine_metal)
 		if (hxd.Window.USE_METAL) {
 			h3d.impl.MetalDriver.flushCache();
-			hits = h3d.impl.MetalDriver.cacheHits();
-			compiled = h3d.impl.MetalDriver.cacheCompiled();
 			return;
 		}
 		#end
