@@ -23,6 +23,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdatomic.h>
+#include <mach/mach.h>
 
 #include "metal_driver.h"
 
@@ -605,6 +606,7 @@ static void dmtl_retire_buffer(id<MTLBuffer> buf, uint32_t size, uint64_t serial
     G.retired_count++;
 }
 
+static id<MTLBuffer> dmtl_acquire_mtl_buffer(uint32_t size) NS_RETURNS_RETAINED;
 static id<MTLBuffer> dmtl_acquire_mtl_buffer(uint32_t size) {
     if (size == 0) size = 16;
     uint64_t done = atomic_load_explicit(&G.completed_serial, memory_order_acquire);
@@ -635,11 +637,19 @@ static id<MTLBuffer> dmtl_acquire_mtl_buffer(uint32_t size) {
 static void dmtl_prune_retired(void) {
     uint64_t done = atomic_load_explicit(&G.completed_serial, memory_order_acquire);
     int keep = 0;
-    int max_keep = 48;
+    int keep_done = 0;
+    uint64_t keep_bytes = 0;
+    const int max_keep = 48;
+    const uint64_t max_keep_bytes = 32ULL * 1024ULL * 1024ULL;
     for (int i = 0; i < G.retired_count; i++) {
-        if (G.retired[i].retire_serial <= done && keep >= max_keep) {
+        int is_done = (G.retired[i].retire_serial <= done);
+        if (is_done && (keep_done >= max_keep || keep_bytes + G.retired[i].size > max_keep_bytes)) {
             G.retired[i].buf = nil;
         } else {
+            if (is_done) {
+                keep_done++;
+                keep_bytes += G.retired[i].size;
+            }
             if (keep != i) {
                 G.retired[keep] = G.retired[i];
                 G.retired[i].buf = nil;
@@ -713,7 +723,9 @@ static void dmtl_ensure_default_depth(int w, int h) {
 
 static void dmtl_ensure_cmdbuf(void) {
     if (G.cmd_buf) return;
-    G.cmd_buf = [G.queue commandBuffer];
+    @autoreleasepool {
+        G.cmd_buf = [G.queue commandBuffer];
+    }
 }
 
 static void dmtl_end_encoder(void) {
@@ -754,9 +766,10 @@ static void dmtl_promote_texture_rt(DmtlTexture *t) {
     }
 }
 
-static id<MTLDepthStencilState> dmtl_get_dss(int has_depth_att, int has_stencil_att) {
+static void dmtl_prepare_dss(int has_depth_att, int has_stencil_att) {
     if (!has_depth_att && !has_stencil_att) {
-        return G.no_depth_dss;
+        G.last_dss = G.no_depth_dss;
+        return;
     }
     DmtlDssKey key;
     memset(&key, 0, sizeof(key));
@@ -771,7 +784,8 @@ static id<MTLDepthStencilState> dmtl_get_dss(int has_depth_att, int has_stencil_
 
     for (int i = 0; i < G.dss_count; i++) {
         if (memcmp(&G.dss_cache[i].key, &key, sizeof(key)) == 0) {
-            return G.dss_cache[i].dss;
+            G.last_dss = G.dss_cache[i].dss;
+            return;
         }
     }
 
@@ -822,13 +836,13 @@ static id<MTLDepthStencilState> dmtl_get_dss(int has_depth_att, int has_stencil_
         G.dss_cache[G.dss_count].key = key;
         G.dss_cache[G.dss_count].dss = dss;
         G.dss_count++;
-        return dss;
+        G.last_dss = dss;
     }
 }
 
-static id<MTLSamplerState> dmtl_get_sampler(int key) {
+static int dmtl_ensure_sampler(int key) {
     if (key < 0 || key >= 12) key = 0;
-    if (G.samplers[key]) return G.samplers[key];
+    if (G.samplers[key]) return key;
     int wrap   = (key / 6) & 1;   /* 0=Clamp, 1=Repeat */
     int filter = (key / 3) & 1;   /* 0=Nearest, 1=Linear */
     int mip    = key % 3;         /* 0=None, 1=Nearest, 2=Linear */
@@ -848,7 +862,7 @@ static id<MTLSamplerState> dmtl_get_sampler(int key) {
         sd.lodMaxClamp = (mip == 0) ? 0.0f : FLT_MAX;
         G.samplers[key] = [G.device newSamplerStateWithDescriptor:sd];
     }
-    return G.samplers[key];
+    return key;
 }
 
 static int dmtl_open_render_pass(void) {
@@ -1123,14 +1137,14 @@ static MTLRenderPipelineDescriptor *dmtl_build_pso_descriptor(const DmtlPsoKey *
     return desc;
 }
 
-static id<MTLRenderPipelineState> dmtl_get_pso(int *out_has_depth, int *out_has_stencil) {
+static int dmtl_prepare_pso(int *out_has_depth, int *out_has_stencil) {
     *out_has_depth = G.pass_has_depth;
     *out_has_stencil = G.pass_has_stencil;
     if (!G.pso_dirty && G.last_pso) {
-        return G.last_pso;
+        return 1;
     }
     if (G.cur_shader_id <= 0 || G.cur_shader_id >= G.shaders_cap || !G.shaders[G.cur_shader_id].alive) {
-        return nil;
+        return 0;
     }
     DmtlPsoKey key;
     memset(&key, 0, sizeof(key));
@@ -1152,7 +1166,7 @@ static id<MTLRenderPipelineState> dmtl_get_pso(int *out_has_depth, int *out_has_
             if (G.pso_cache[idx].hash == h && memcmp(&G.pso_cache[idx].key, &key, sizeof(key)) == 0) {
                 G.last_pso = G.pso_cache[idx].pso;
                 G.pso_dirty = 0;
-                return G.last_pso;
+                return 1;
             }
             slot = (slot + 1) & mask;
         }
@@ -1160,7 +1174,7 @@ static id<MTLRenderPipelineState> dmtl_get_pso(int *out_has_depth, int *out_has_
 
     @autoreleasepool {
         MTLRenderPipelineDescriptor *desc = dmtl_build_pso_descriptor(&key);
-        if (!desc) return nil;
+        if (!desc) return 0;
 
         NSError *err = nil;
         id<MTLRenderPipelineState> pso = nil;
@@ -1195,7 +1209,7 @@ static id<MTLRenderPipelineState> dmtl_get_pso(int *out_has_depth, int *out_has_
         if (!pso) {
             dmtl_set_error(err ? err.localizedDescription.UTF8String : "failed to create MTLRenderPipelineState");
             fprintf(stderr, "[dopamine-metal] PSO error: %s\n", G.last_error);
-            return nil;
+            return 0;
         }
 
         if (G.pso_count >= G.pso_cap) {
@@ -1227,7 +1241,7 @@ static id<MTLRenderPipelineState> dmtl_get_pso(int *out_has_depth, int *out_has_
 
         G.last_pso = pso;
         G.pso_dirty = 0;
-        return pso;
+        return 1;
     }
 }
 
@@ -1237,12 +1251,15 @@ static void dmtl_bind_uniform_bytes(int is_frag, int slot, const uint8_t *data, 
         if (is_frag) [G.encoder setFragmentBytes:data length:len atIndex:(NSUInteger)slot];
         else         [G.encoder setVertexBytes:data   length:len atIndex:(NSUInteger)slot];
     } else {
-        id<MTLBuffer> tmp = dmtl_acquire_mtl_buffer(len);
-        if (!tmp) return;
-        memcpy(tmp.contents, data, len);
-        if (is_frag) [G.encoder setFragmentBuffer:tmp offset:0 atIndex:(NSUInteger)slot];
-        else         [G.encoder setVertexBuffer:tmp   offset:0 atIndex:(NSUInteger)slot];
-        dmtl_retire_buffer(tmp, (uint32_t)tmp.length, G.next_serial);
+        /* Drain ARC's interior-pointer autorelease on tmp.contents immediately. */
+        @autoreleasepool {
+            id<MTLBuffer> tmp = dmtl_acquire_mtl_buffer(len);
+            if (!tmp) return;
+            memcpy(tmp.contents, data, len);
+            if (is_frag) [G.encoder setFragmentBuffer:tmp offset:0 atIndex:(NSUInteger)slot];
+            else         [G.encoder setVertexBuffer:tmp   offset:0 atIndex:(NSUInteger)slot];
+            dmtl_retire_buffer(tmp, (uint32_t)tmp.length, G.next_serial);
+        }
     }
 }
 
@@ -1451,35 +1468,38 @@ static void dmtl_dispose_buffer(int hid) {
 }
 
 static void dmtl_upload_buffer(int hid, int offset, const void *src, int len) {
-    if (hid <= 0 || hid >= G.buffers_cap || !G.buffers[hid].alive || !src || len <= 0) return;
-    DmtlBuffer *b = &G.buffers[hid];
-    if ((uint32_t)offset + (uint32_t)len > b->size) return;
+    /* MTLBuffer.contents is NS_RETURNS_INNER_POINTER; without a local pool ARC pins every uploaded buffer on the main thread until exit. */
+    @autoreleasepool {
+        if (hid <= 0 || hid >= G.buffers_cap || !G.buffers[hid].alive || !src || len <= 0) return;
+        DmtlBuffer *b = &G.buffers[hid];
+        if ((uint32_t)offset + (uint32_t)len > b->size) return;
 
-    uint64_t done = atomic_load_explicit(&G.completed_serial, memory_order_acquire);
-    if (b->last_used_serial > done) {
-        id<MTLBuffer> nb = dmtl_acquire_mtl_buffer(b->size);
-        if (!nb) return;
-        if (offset > 0) {
-            memcpy(nb.contents, b->buf.contents, (size_t)offset);
+        uint64_t done = atomic_load_explicit(&G.completed_serial, memory_order_acquire);
+        if (b->last_used_serial > done) {
+            id<MTLBuffer> nb = dmtl_acquire_mtl_buffer(b->size);
+            if (!nb) return;
+            if (offset > 0) {
+                memcpy(nb.contents, b->buf.contents, (size_t)offset);
+            }
+            memcpy((uint8_t *)nb.contents + offset, src, (size_t)len);
+            /* Skip untouched tail copy on full-start dynamic overwrites */
+            if (!(offset == 0 && (b->flags & 1u)) && (uint32_t)(offset + len) < b->size) {
+                memcpy((uint8_t *)nb.contents + offset + len,
+                       (uint8_t *)b->buf.contents + offset + len,
+                       (size_t)(b->size - (uint32_t)(offset + len)));
+            }
+            dmtl_retire_buffer(b->buf, b->size, b->last_used_serial);
+            b->buf = nb;
+            b->active_buf = nb;
+            b->active_offset = 0;
+            b->last_used_serial = 0;
+        } else {
+            memcpy((uint8_t *)b->buf.contents + offset, src, (size_t)len);
+            b->active_buf = b->buf;
+            b->active_offset = 0;
         }
-        memcpy((uint8_t *)nb.contents + offset, src, (size_t)len);
-        /* Skip untouched tail copy on full-start dynamic overwrites */
-        if (!(offset == 0 && (b->flags & 1u)) && (uint32_t)(offset + len) < b->size) {
-            memcpy((uint8_t *)nb.contents + offset + len,
-                   (uint8_t *)b->buf.contents + offset + len,
-                   (size_t)(b->size - (uint32_t)(offset + len)));
-        }
-        dmtl_retire_buffer(b->buf, b->size, b->last_used_serial);
-        b->buf = nb;
-        b->active_buf = nb;
-        b->active_offset = 0;
-        b->last_used_serial = 0;
-    } else {
-        memcpy((uint8_t *)b->buf.contents + offset, src, (size_t)len);
-        b->active_buf = b->buf;
-        b->active_offset = 0;
+        if ((uint32_t)(offset + len) > b->valid_len) b->valid_len = (uint32_t)(offset + len);
     }
-    if ((uint32_t)(offset + len) > b->valid_len) b->valid_len = (uint32_t)(offset + len);
 }
 
 static int dmtl_alloc_texture(int w, int h, int layers, int mips, int fmt_id, int tex_flags) {
@@ -1944,20 +1964,20 @@ static void dmtl_draw_indexed_internal(int ibuf_id, int index_is_32, int start_i
     if (!dmtl_open_render_pass()) return;
 
     int has_depth = 0, has_stencil = 0;
-    id<MTLRenderPipelineState> pso = dmtl_get_pso(&has_depth, &has_stencil);
-    if (!pso) return;
+    if (!dmtl_prepare_pso(&has_depth, &has_stencil)) return;
 
-    if (G.enc.pso != pso) {
-        [G.encoder setRenderPipelineState:pso];
-        G.enc.pso = pso;
+    if (G.enc.pso != G.last_pso) {
+        [G.encoder setRenderPipelineState:G.last_pso];
+        G.enc.pso = G.last_pso;
     }
 
-    id<MTLDepthStencilState> dss = (!G.dss_dirty && G.last_dss) ? G.last_dss : dmtl_get_dss(has_depth, has_stencil);
-    G.last_dss = dss;
-    G.dss_dirty = 0;
-    if (G.enc.dss != dss) {
-        [G.encoder setDepthStencilState:dss];
-        G.enc.dss = dss;
+    if (G.dss_dirty || !G.last_dss) {
+        dmtl_prepare_dss(has_depth, has_stencil);
+        G.dss_dirty = 0;
+    }
+    if (G.enc.dss != G.last_dss) {
+        [G.encoder setDepthStencilState:G.last_dss];
+        G.enc.dss = G.last_dss;
     }
     if (has_stencil && G.enc.stencil_ref != G.cur_stencil_ref) {
         [G.encoder setStencilReferenceValue:G.cur_stencil_ref];
@@ -2062,7 +2082,8 @@ static void dmtl_draw_indexed_internal(int ibuf_id, int index_is_32, int start_i
                 G.enc.v_tex[i] = tx->tex;
             }
             if (G.enc.v_samp[i] != G.v_samp_keys[i]) {
-                [G.encoder setVertexSamplerState:dmtl_get_sampler(G.v_samp_keys[i]) atIndex:(NSUInteger)i];
+                int sk = dmtl_ensure_sampler(G.v_samp_keys[i]);
+                [G.encoder setVertexSamplerState:G.samplers[sk] atIndex:(NSUInteger)i];
                 G.enc.v_samp[i] = G.v_samp_keys[i];
             }
         }
@@ -2077,7 +2098,8 @@ static void dmtl_draw_indexed_internal(int ibuf_id, int index_is_32, int start_i
                 G.enc.f_tex[i] = tx->tex;
             }
             if (G.enc.f_samp[i] != G.f_samp_keys[i]) {
-                [G.encoder setFragmentSamplerState:dmtl_get_sampler(G.f_samp_keys[i]) atIndex:(NSUInteger)i];
+                int sk = dmtl_ensure_sampler(G.f_samp_keys[i]);
+                [G.encoder setFragmentSamplerState:G.samplers[sk] atIndex:(NSUInteger)i];
                 G.enc.f_samp[i] = G.f_samp_keys[i];
             }
         }
@@ -2253,7 +2275,8 @@ HL_PRIM void HL_NAME(mtl_present)(void) {
                     if (enc) {
                         [enc setRenderPipelineState:G.present_pso];
                         [enc setFragmentTexture:G.bb_color atIndex:0];
-                        [enc setFragmentSamplerState:dmtl_get_sampler(0) atIndex:0];
+                        int sk0 = dmtl_ensure_sampler(0);
+                        [enc setFragmentSamplerState:G.samplers[sk0] atIndex:0];
                         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
                         [enc endEncoding];
                     }
@@ -2741,6 +2764,30 @@ int dopamine_metal_self_test(void) {
         } else {
             remove(arch_path);
             g_pending_archive_path[0] = '\0';
+        }
+
+        /* Test 5: Ensure repeated alloc + upload + dispose does not leak MTLBuffers into outer autorelease pool */
+        if (!dmtl_core_init_device()) return -14;
+        uint8_t *scratch = (uint8_t *)malloc(256 * 1024);
+        if (!scratch) { dmtl_core_dispose(); return -15; }
+        memset(scratch, 0x5A, 256 * 1024);
+        task_vm_info_data_t vm0 = {0}, vm1 = {0};
+        mach_msg_type_number_t vc = TASK_VM_INFO_COUNT;
+        task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm0, &vc);
+        for (int i = 0; i < 256; i++) {
+            int tb = dmtl_alloc_buffer(256 * 1024, 1);
+            if (tb <= 0) { free(scratch); dmtl_core_dispose(); return -16; }
+            dmtl_upload_buffer(tb, 0, scratch, 256 * 1024);
+            dmtl_dispose_buffer(tb);
+        }
+        vc = TASK_VM_INFO_COUNT;
+        task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm1, &vc);
+        free(scratch);
+        dmtl_core_dispose();
+        if (vm1.phys_footprint > vm0.phys_footprint + 24ULL * 1024ULL * 1024ULL) {
+            fprintf(stderr, "[dopamine-metal] buffer upload autorelease leak: +%.1f MiB across 64 MiB churn\n",
+                    (double)(vm1.phys_footprint - vm0.phys_footprint) / (1024.0 * 1024.0));
+            return -17;
         }
         return 0;
     }
