@@ -614,10 +614,7 @@ impl<P: PlatformLauncher + 'static> eframe::App for StudioApp<P> {
             self.last_refresh = Instant::now();
             self.refresh_telemetry_only();
         }
-        if focused
-            && matches!(self.tab, Tab::Telemetry | Tab::Dashboard)
-            && self.runner.is_busy()
-        {
+        if focused && matches!(self.tab, Tab::Telemetry | Tab::Dashboard) && self.runner.is_busy() {
             ctx.request_repaint_after(Duration::from_secs(2));
         }
 

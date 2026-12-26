@@ -554,7 +554,10 @@ impl TaskRunner {
         self.active_name = Some(label.to_string());
         self.rx = Some(rx);
         let wake = self.wake.clone();
-        let task_tx = TaskTx { tx, wake: wake.clone() };
+        let task_tx = TaskTx {
+            tx,
+            wake: wake.clone(),
+        };
         thread::spawn(move || {
             task(task_tx);
             if let Some(ref w) = wake {
