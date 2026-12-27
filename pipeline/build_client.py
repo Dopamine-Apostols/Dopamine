@@ -469,7 +469,7 @@ def assemble_official_overlay(
         if ref_to_local:
             stem = Path(rel).stem
             mapped_stem = symbol_bridge.translate_ffdec_token(stem, ref_to_local)
-            rel = str(Path(rel).with_name(mapped_stem + Path(rel).suffix))
+            rel = Path(rel).with_name(mapped_stem + Path(rel).suffix).as_posix()
             old = symbol_bridge.translate_ffdec_text(old, ref_to_local)
             new = symbol_bridge.translate_ffdec_text(new, ref_to_local)
         game_patches.setdefault(rel, []).append((old, new))

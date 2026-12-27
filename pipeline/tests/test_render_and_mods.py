@@ -350,6 +350,44 @@ class TestModRuntimeHooks(unittest.TestCase):
         self.assertIn("var _loc1_:Int = 2;\n", patched_pre)
         self.assertNotIn("var _loc1_:Int = 20;\n", patched_pre)
 
+    def test_game_patches_subdir_posix_path_with_ref_to_local(self) -> None:
+        from unittest import mock
+        from pipeline import build_client
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            game_src = d / "game"
+            stubs_dir = d / "stubs"
+            rt_dir = d / "rt"
+            work_dir = d / "work"
+            for p in (game_src / "haxe" / "xml", stubs_dir, rt_dir, work_dir):
+                p.mkdir(parents=True, exist_ok=True)
+            target = game_src / "haxe" / "xml" / "LegacyParser.hx"
+            target.write_text(
+                "      public static function doParse(param1:String, param2:Bool, param3:Int = 0, param4:LegacyXml = null):Int\n"
+                "      {\n"
+                "         return 0;\n"
+                "      }\n",
+                encoding="utf-8",
+            )
+            fake_patches = [
+                (
+                    "haxe/xml/LegacyParser.hx",
+                    "      public static function doParse(param1:String, param2:Bool, param3:Int = 0, param4:LegacyXml = null):Int\n      {\n",
+                    "      public static function doParse(param1:String, param2:Bool, param3:Int = 0, param4:LegacyXml = null):Int\n      {\n         return 1;\n",
+                )
+            ]
+            _helpers.ensure_engine_tools_path()
+            import nc_layer  # type: ignore
+
+            with mock.patch.object(nc_layer, "GAME_PATCHES", fake_patches):
+                overlay = build_client.assemble_official_overlay(
+                    work_dir, game_src, stubs_dir, rt_dir, {"var_1": "var_1"}
+                )
+            patched = overlay / "haxe" / "xml" / "LegacyParser.hx"
+            self.assertTrue(patched.is_file(), f"expected {patched} to be generated with POSIX relative path")
+            self.assertIn("return 1;", patched.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,7 +11,7 @@ class ReplaySimMain {
 
 	static function main():Void {
 		var args = Sys.args();
-		#if hldx
+		#if (hldx && !replay_sim)
 		if (args.length > 0 && args[0] == "--view") {
 			ReplayViewApp.start(args.slice(1));
 			return;

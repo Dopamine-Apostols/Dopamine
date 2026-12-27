@@ -1,5 +1,7 @@
 use crate::deps::{build_tool_env, find_cargo, run_prefixed};
-use dopamine_launcher_core::updater::{old_binary_path, set_executable_0755};
+use dopamine_launcher_core::updater::old_binary_path;
+#[cfg(not(windows))]
+use dopamine_launcher_core::updater::set_executable_0755;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

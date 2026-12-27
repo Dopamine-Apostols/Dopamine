@@ -39,6 +39,7 @@ class SwfSpill {
     static var heldChunks:Array<SpillChunk> = [];
     static var mutex:sys.thread.Mutex;
     static var durable = 0;
+    static var workerDone:Bool = false;
     static var path:String;
     static var sharedPath:String;
     static var metaPath:String;
@@ -214,22 +215,30 @@ class SwfSpill {
     public static function shutdown():Void {
         if (state != 1) return;
         flushIndex();
+        state = -1;
+        if (queue != null) {
+            queue.add(new SpillChunk(null, 0, -1, 0));
+            var deadline = Sys.time() + 1.0;
+            while (Sys.time() < deadline) {
+                mutex.acquire();
+                var done = workerDone;
+                mutex.release();
+                if (done) break;
+                Sys.sleep(0.001);
+            }
+        }
+        if (input != null) { try input.close() catch (_:Dynamic) {} input = null; }
+        if (sharedInput != null) { try sharedInput.close() catch (_:Dynamic) {} sharedInput = null; }
+        if (metaInput != null) { try metaInput.close() catch (_:Dynamic) {} metaInput = null; }
+        if (metaOut != null) {
+            try metaOut.flush() catch (_:Dynamic) {}
+            try metaOut.close() catch (_:Dynamic) {}
+            metaOut = null;
+        }
         if (persistable) {
             persistable = false;
-            if (metaOut != null) {
-                try metaOut.flush() catch (_:Dynamic) {}
-                try metaOut.close() catch (_:Dynamic) {}
-                metaOut = null;
-            }
             releaseLock();
         } else if (path != null && path.indexOf("swf-spill-inst-") >= 0) {
-            // Drain pending writes briefly before removing private instance spill file on clean exit.
-            var deadline = Sys.time() + 0.5;
-            while (durableTo() < size && Sys.time() < deadline) Sys.sleep(0.001);
-            if (input != null) {
-                try input.close() catch (_:Dynamic) {}
-                input = null;
-            }
             try sys.FileSystem.deleteFile(path) catch (_:Dynamic) {}
         }
     }
@@ -287,6 +296,19 @@ class SwfSpill {
                 unflushed = 0;
                 publish(end);
                 chunk = queue.pop(true);
+            }
+            if (chunk.length < 0) {
+                if (unflushed > 0 && !failed) failed = !flushed();
+                unflushed = 0;
+                publish(end);
+                if (out != null) {
+                    try out.close() catch (_:Dynamic) {}
+                    out = null;
+                }
+                mutex.acquire();
+                workerDone = true;
+                mutex.release();
+                return;
             }
             if (!failed) {
                 try {
@@ -406,7 +428,7 @@ class SwfSpill {
             var dir = Sys.getEnv("BH_PORT_CACHE_DIR");
             if (dir == null || dir == "") dir = haxe.io.Path.join([port.runtime.services.Launch.storageDirectory(), "BhPort", "Cache"]);
             sys.FileSystem.createDirectory(dir);
-            instanceTag = Std.string(Std.int(Sys.time() * 1000)) + "_" + Std.string(Std.random(1000000));
+            instanceTag = Std.string(Std.int(Sys.time() % 1000000000)) + "_" + Std.string(Std.random(1000000));
             // Clean up legacy per-launch swf-shapes-* / v1 / v2 / v3 spill files and only stale (>24h) instance-private files.
             var nowSec = Date.now().getTime() / 1000.0;
             for (name in sys.FileSystem.readDirectory(dir)) {
@@ -461,6 +483,7 @@ class SwfSpill {
             queue = new sys.thread.Deque();
             lost = new sys.thread.Deque();
             mutex = new sys.thread.Mutex();
+            workerDone = false;
             sys.thread.Thread.create(work);
             state = 1;
         } catch (e:Dynamic) {

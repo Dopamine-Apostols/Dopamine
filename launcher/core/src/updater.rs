@@ -608,10 +608,10 @@ $resp = Invoke-WebRequest -Uri $env:DOPAMINE_HTTP_URL -Headers $headers -UseBasi
         if out.status.success() {
             return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
         }
-        return Err(format!(
+        Err(format!(
             "HTTP GET {url} failed: {}",
             String::from_utf8_lossy(&out.stderr).trim()
-        ));
+        ))
     }
 
     #[cfg(not(windows))]
