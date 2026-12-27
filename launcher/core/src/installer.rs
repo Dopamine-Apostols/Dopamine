@@ -207,11 +207,13 @@ pub fn render_log_box(ui: &mut egui::Ui, logs: &VecDeque<String>, accent: Color3
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            egui::ScrollArea::vertical()
+            let row_h = 16.0_f32;
+            egui::ScrollArea::both()
                 .max_height(height)
                 .stick_to_bottom(true)
-                .show(ui, |ui| {
-                    for line in logs {
+                .show_rows(ui, row_h, logs.len(), |ui, range| {
+                    for idx in range {
+                        let line = &logs[idx];
                         let col = if line.starts_with("ERROR:") || line.starts_with("[err]") {
                             STATUS_ERR
                         } else if line.starts_with("Warning:") || line.starts_with("Note:") {
@@ -221,7 +223,10 @@ pub fn render_log_box(ui: &mut egui::Ui, logs: &VecDeque<String>, accent: Color3
                         } else {
                             TEXT_SECONDARY
                         };
-                        ui.label(RichText::new(line).size(11.5).monospace().color(col));
+                        ui.add(
+                            egui::Label::new(RichText::new(line).size(11.5).monospace().color(col))
+                                .wrap_mode(egui::TextWrapMode::Extend),
+                        );
                     }
                 });
         });

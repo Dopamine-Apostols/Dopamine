@@ -32,8 +32,13 @@ static void fre_mutex_lock(fre_mutex_t *m) { pthread_mutex_lock(m); }
 static void fre_mutex_unlock(fre_mutex_t *m) { pthread_mutex_unlock(m); }
 #endif
 
-static BhFreValue **arena = NULL;
-static size_t arena_count = 0, arena_capacity = 0;
+#define FRE_SLAB_BYTES 8192u
+static uint64_t fre_slab[FRE_SLAB_BYTES / sizeof(uint64_t)];
+static size_t fre_slab_used = 0;
+static void **fre_heap_blocks = NULL;
+static size_t fre_heap_count = 0, fre_heap_cap = 0;
+static BhFreValue **fre_dyn_vals = NULL;
+static size_t fre_dyn_count = 0, fre_dyn_cap = 0;
 
 typedef struct Event {
     void *ctx;
@@ -44,44 +49,82 @@ typedef struct Event {
 
 static Event *event_head = NULL, *event_tail = NULL;
 
-static BhFreValue *fresh(int type) {
-    BhFreValue *v = (BhFreValue *)calloc(1, sizeof(BhFreValue));
-    if (!v) return NULL;
-    if (arena_count == arena_capacity) {
-        size_t cap = arena_capacity ? arena_capacity * 2 : 256;
-        BhFreValue **grown = (BhFreValue **)realloc(arena, sizeof(BhFreValue *) * cap);
-        if (!grown) {
-            free(v);
-            return NULL;
-        }
-        arena = grown;
-        arena_capacity = cap;
+static void *slab_alloc(size_t size) {
+    if (size == 0) size = 1;
+    size_t aligned = (size + 7u) & ~(size_t)7u;
+    if (aligned <= FRE_SLAB_BYTES - fre_slab_used) {
+        uint8_t *p = ((uint8_t *)fre_slab) + fre_slab_used;
+        fre_slab_used += aligned;
+        memset(p, 0, size);
+        return p;
     }
-    arena[arena_count++] = v;
+    void *p = calloc(1, size);
+    if (!p) return NULL;
+    if (fre_heap_count == fre_heap_cap) {
+        size_t cap = fre_heap_cap ? fre_heap_cap * 2 : 64;
+        void **grown = (void **)realloc(fre_heap_blocks, sizeof(void *) * cap);
+        if (!grown) { free(p); return NULL; }
+        fre_heap_blocks = grown;
+        fre_heap_cap = cap;
+    }
+    fre_heap_blocks[fre_heap_count++] = p;
+    return p;
+}
+
+static int track_dyn_val(BhFreValue *v) {
+    if (fre_dyn_count == fre_dyn_cap) {
+        size_t cap = fre_dyn_cap ? fre_dyn_cap * 2 : 32;
+        BhFreValue **grown = (BhFreValue **)realloc(fre_dyn_vals, sizeof(BhFreValue *) * cap);
+        if (!grown) return 0;
+        fre_dyn_vals = grown;
+        fre_dyn_cap = cap;
+    }
+    fre_dyn_vals[fre_dyn_count++] = v;
+    return 1;
+}
+
+static BhFreValue *fresh(int type) {
+    BhFreValue *v = (BhFreValue *)slab_alloc(sizeof(BhFreValue));
+    if (!v) return NULL;
     v->type = type;
+    if ((type == BHFRE_ARRAY || type == NCFRE_BYTES) && !track_dyn_val(v)) return NULL;
     return v;
 }
 
-static char *copy_text(const uint8_t *text, size_t limit) {
+static char *copy_text_slab(const uint8_t *text, size_t limit) {
+    size_t n = 0;
+    char *out;
+    if (!text) return NULL;
+    while (n < limit && text[n] != 0) n++;
+    out = (char *)slab_alloc(n + 1);
+    if (!out) return NULL;
+    if (n > 0) memcpy(out, text, n);
+    out[n] = 0;
+    return out;
+}
+
+static char *copy_text_heap(const uint8_t *text, size_t limit) {
     size_t n = 0;
     char *out;
     if (!text) return NULL;
     while (n < limit && text[n] != 0) n++;
     out = (char *)malloc(n + 1);
     if (!out) return NULL;
-    memcpy(out, text, n);
+    if (n > 0) memcpy(out, text, n);
     out[n] = 0;
     return out;
 }
 
 DOPAMINE_EXPORT void ncfre_reset(void) {
-    for (size_t i = 0; i < arena_count; i++) {
-        BhFreValue *v = arena[i];
-        free((void *)v->s);
-        free(v->items);
-        free(v);
+    for (size_t i = 0; i < fre_dyn_count; i++) {
+        BhFreValue *v = fre_dyn_vals[i];
+        if (v->type == NCFRE_BYTES) free((void *)v->s);
+        else if (v->type == BHFRE_ARRAY) free(v->items);
     }
-    arena_count = 0;
+    fre_dyn_count = 0;
+    for (size_t i = 0; i < fre_heap_count; i++) free(fre_heap_blocks[i]);
+    fre_heap_count = 0;
+    fre_slab_used = 0;
 }
 
 DOPAMINE_EXPORT int ncfre_pop_event(void **ctx, char **code, char **level) {
@@ -112,8 +155,8 @@ DOPAMINE_EXPORT FREResult FREDispatchStatusEventAsync(FREContext ctx, const uint
     e = (Event *)calloc(1, sizeof(Event));
     if (!e) return FRE_INSUFFICIENT_MEMORY;
     e->ctx = ctx;
-    e->code = copy_text(code, (size_t)-1);
-    e->level = copy_text(level, (size_t)-1);
+    e->code = copy_text_heap(code, (size_t)-1);
+    e->level = copy_text_heap(level, (size_t)-1);
     ensure_lock();
     fre_mutex_lock(&event_lock);
     if (event_tail) event_tail->next = e;
@@ -243,7 +286,7 @@ DOPAMINE_EXPORT FREResult FRENewObjectFromUTF8(uint32_t length, const uint8_t *v
     if (!object || !value) return FRE_INVALID_ARGUMENT;
     v = fresh(BHFRE_STRING);
     if (!v) return FRE_INSUFFICIENT_MEMORY;
-    v->s = (const uint8_t *)copy_text(value, length);
+    v->s = (const uint8_t *)copy_text_slab(value, length);
     v->length = v->s ? (uint32_t)strlen((const char *)v->s) : 0;
     *object = v;
     return FRE_OK;
@@ -264,7 +307,7 @@ DOPAMINE_EXPORT FREResult FRENewObject(const uint8_t *className, uint32_t argc, 
     }
     v = fresh(BHFRE_ARRAY);
     if (!v) return FRE_INSUFFICIENT_MEMORY;
-    v->s = (const uint8_t *)copy_text(className, (size_t)-1);
+    v->s = (const uint8_t *)copy_text_slab(className, (size_t)-1);
     *object = v;
     return FRE_OK;
 }

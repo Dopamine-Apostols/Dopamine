@@ -3,6 +3,7 @@ package port.runtime.services;
 import haxe.io.Bytes;
 import haxe.io.BytesBuffer;
 
+@:allow(port.runtime.services.ByteArrayBridge)
 class DataBuffer {
     public var position(get, set):Int;
     public var bytesAvailable(get, never):Int;
@@ -13,8 +14,8 @@ class DataBuffer {
     var len:Int = 0;
     var pos:Int = 0;
 
-    public function new() {
-        data = Bytes.alloc(256);
+    public function new(initialCapacity:Int = 256) {
+        data = initialCapacity > 0 ? Bytes.alloc(initialCapacity) : null;
     }
 
     function get_position():Int return pos;
@@ -33,11 +34,12 @@ class DataBuffer {
     }
 
     function room(n:Int):Void {
-        if (pos + n > data.length) {
-            var size = data.length * 2;
+        var cap = data != null ? data.length : 0;
+        if (pos + n > cap) {
+            var size = cap > 0 ? cap * 2 : 256;
             while (size < pos + n) size *= 2;
             var grown = Bytes.alloc(size);
-            grown.blit(0, data, 0, len);
+            if (data != null && len > 0) grown.blit(0, data, 0, len);
             data = grown;
         }
     }
@@ -157,6 +159,12 @@ class DataBuffer {
         var out = data.sub(pos, length);
         pos += length;
         return out;
+    }
+
+    public function readIntoBytes(dst:Bytes, dstOffset:Int, length:Int):Void {
+        need(length);
+        if (length > 0) dst.blit(dstOffset, data, pos, length);
+        pos += length;
     }
 
     public function readAll():Bytes {

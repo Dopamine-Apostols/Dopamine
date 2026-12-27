@@ -103,25 +103,90 @@ class VectorRaster {
 		}
 	}
 
+	public static var ssaa(default, null):Int = {
+		var v = Sys.getEnv("BH_PORT_RASTER_SSAA");
+		v == "4" ? 4 : 2;
+	};
+
+	static inline function targetBytes(bw:Int, bh:Int):Float {
+		var subpx = bw * bh * ssaa * ssaa;
+		// Color (4B) + depth/stencil (8B on Metal D32S8 when not memoryless, 4B on GL/DX11 D24S8).
+		#if dopamine_metal
+		var bpp = hxd.Window.USE_METAL ? (useStencil ? 12.0 : 8.0) : 8.0;
+		#else
+		var bpp = 8.0;
+		#end
+		return subpx * bpp;
+	}
+
 	static function makeTargets(bw:Int, bh:Int, pooled:Bool):Targets {
-		var scratch = new h3d.mat.Texture(bw * 4, bh * 4, [Target]);
-		if (!useStencil) return new Targets(new h3d.mat.Texture(bw * 4, bh * 4, [Target]), scratch, bw, bh, pooled);
-		scratch.depthBuffer = new h3d.mat.Texture(bw * 4, bh * 4, null, Depth24Stencil8);
+		var scratch = new h3d.mat.Texture(bw * ssaa, bh * ssaa, [Target]);
+		if (!useStencil) return new Targets(new h3d.mat.Texture(bw * ssaa, bh * ssaa, [Target]), scratch, bw, bh, pooled);
+		scratch.depthBuffer = new h3d.mat.Texture(bw * ssaa, bh * ssaa, null, Depth24Stencil8);
 		return new Targets(null, scratch, bw, bh, pooled);
 	}
 
 	static var POOL_BYTES = {
 		var mb = Std.parseInt(Sys.getEnv("BH_PORT_RASTER_POOL_MB"));
-		(mb == null || mb <= 0 ? 128 : mb) * 1024.0 * 1024;
+		(mb == null || mb <= 0 ? 64 : mb) * 1024.0 * 1024;
 	};
 	var pool = new port.engine.NativeIntMap<Targets>();
 	var pooledBytes = 0.0;
+	static inline var GPU_DEFER_FRAMES = 3;
+	var curFrame = 0;
+	var deferredTextures:Array<h3d.mat.Texture> = [];
+	var deferredTextureFrames:Array<Int> = [];
+	var deferredBuffers:Array<h3d.Buffer> = [];
+	var deferredBufferFrames:Array<Int> = [];
+
+	inline function deferTexture(t:h3d.mat.Texture):Void {
+		if (t != null && !t.isDisposed()) {
+			deferredTextures.push(t);
+			deferredTextureFrames.push(curFrame);
+		}
+	}
+
+	inline function deferTargets(t:Targets):Void {
+		if (t == null) return;
+		if (t.mask != null) deferTexture(t.mask);
+		if (t.scratch != null) {
+			if (t.scratch.depthBuffer != null) deferTexture(t.scratch.depthBuffer);
+			deferTexture(t.scratch);
+		}
+	}
+
+	inline function deferBuffer(b:h3d.Buffer):Void {
+		if (b != null && !b.isDisposed()) {
+			deferredBuffers.push(b);
+			deferredBufferFrames.push(curFrame);
+		}
+	}
+
+	public function drainDeferred(frame:Int):Void {
+		curFrame = frame;
+		var i = deferredTextures.length;
+		while (--i >= 0) {
+			if (frame - deferredTextureFrames[i] >= GPU_DEFER_FRAMES) {
+				if (!deferredTextures[i].isDisposed()) deferredTextures[i].dispose();
+				deferredTextures.splice(i, 1);
+				deferredTextureFrames.splice(i, 1);
+			}
+		}
+		i = deferredBuffers.length;
+		while (--i >= 0) {
+			if (frame - deferredBufferFrames[i] >= GPU_DEFER_FRAMES) {
+				if (!deferredBuffers[i].isDisposed()) deferredBuffers[i].dispose();
+				deferredBuffers.splice(i, 1);
+				deferredBufferFrames.splice(i, 1);
+			}
+		}
+	}
 	public static var targetsMade(default, null) = 0;
 	public static var poolFlushes(default, null) = 0;
 	public static var largeTargetsMade(default, null) = 0;
 
 	public static function bucket(n:Int):Int {
-		return n <= 128 ? (n + 15) & ~15 : n <= 512 ? (n + 63) & ~63 : n;
+		return n <= 128 ? (n + 15) & ~15 : (n + 63) & ~63;
 	}
 
 	static var POOL_FIT = {
@@ -162,24 +227,40 @@ class VectorRaster {
 		if (w > 512 || h > 512) {
 			if (keepLarge) {
 				var lw = large == null ? bw : (large.w > bw ? large.w : bw), lh = large == null ? bh : (large.h > bh ? large.h : bh);
-				if (large != null) large.dispose();
+				if (large != null) {
+					pooledBytes -= targetBytes(large.w, large.h);
+					deferTargets(large);
+					large = null;
+				}
+				var bytes = targetBytes(lw, lh);
+				while (pooledBytes + bytes > POOL_BYTES) {
+					var oldest:Targets = null;
+					for (old in pool) if (oldest == null || old.used < oldest.used) oldest = old;
+					if (oldest == null) break;
+					pool.remove((oldest.w << 16) | oldest.h);
+					pooledBytes -= targetBytes(oldest.w, oldest.h);
+					deferTargets(oldest);
+					poolFlushes++;
+				}
 				targetsMade++;
 				largeTargetsMade++;
-				return large = makeTargets(lw, lh, true);
+				large = makeTargets(lw, lh, true);
+				pooledBytes += bytes;
+				return large;
 			}
 			targetsMade++;
 			largeTargetsMade++;
 			return makeTargets(bw, bh, false);
 		}
 		var key = (bw << 16) | bh;
-		var bytes = bw * bh * 16 * 4 * 2.0;
+		var bytes = targetBytes(bw, bh);
 		while (pooledBytes + bytes > POOL_BYTES) {
 			var oldest:Targets = null;
 			for (old in pool) if (oldest == null || old.used < oldest.used) oldest = old;
 			if (oldest == null) break;
 			pool.remove((oldest.w << 16) | oldest.h);
-			pooledBytes -= oldest.w * oldest.h * 16 * 4 * 2.0;
-			oldest.dispose();
+			pooledBytes -= targetBytes(oldest.w, oldest.h);
+			deferTargets(oldest);
 			poolFlushes++;
 		}
 		targetsMade++;
@@ -297,7 +378,7 @@ class VectorRaster {
 			for (l in layers) l.dispose();
 			return drawn;
 		}
-		var w4 = w * 4, h4 = h * 4;
+		var w4 = w * ssaa, h4 = h * ssaa;
 		var v = busy ? new hxd.FloatBuffer() : vertices;
 		var fans = busy ? new PathFans() : sharedFans;
 		var pathData = busy ? new Array<Float>() : sharedPath;
@@ -317,6 +398,10 @@ class VectorRaster {
 	var sharedPath = new Array<Float>();
 	var sharedBuffer:h3d.Buffer;
 	static var keepBuffer = Sys.getEnv("BH_PORT_RASTER_BUFFER_PER_DRAW") != "1";
+	var bitmapTexCache = new Map<flash.display.BitmapData, CachedBitmapTex>();
+	var bitmapTexClock = 0;
+	var bitmapTexDrawStamp = 0;
+	static inline var BITMAP_CACHE_MAX = 32;
 
 	function drawItemsWith(target:Null<flash.display.BitmapData>, w:Int, h:Int, w4:Int, h4:Int, shapes:Array<Item>,
 			clipRect:flash.geom.Rectangle, v:hxd.FloatBuffer, fans:PathFans, pathData:Array<Float>):Bool {
@@ -326,10 +411,10 @@ class VectorRaster {
 			return drawTiled(target, w, h, shapes, clipRect, v, fans, pathData);
 		}
 		var size = targetSize(w, h);
-		var tw4 = size.w * 4, th4 = size.h * 4;
+		var tw4 = size.w * ssaa, th4 = size.h * ssaa;
+		bitmapTexDrawStamp = ++bitmapTexClock;
 		var tris = 0;
 		var ramps:Array<Array<Int>> = [];
-		var bitmaps = new Map<flash.display.BitmapData, h3d.mat.Texture>();
 		var plans:Array<{fills:Array<FillPlan>, composite:Int}> = [];
 		for (item in shapes) {
 			var plan = {fills: [], composite: 0};
@@ -341,7 +426,7 @@ class VectorRaster {
 				}
 				fans.reset();
 				fans.direct(v.getNative(), 2 / tw4, 2 / th4);
-				fans.add(fill.commands, transformed(fill.data, fill.commands, item.matrix, 4, pathData));
+				fans.add(fill.commands, transformed(fill.data, fill.commands, item.matrix, ssaa, pathData));
 				fans.flush();
 				if (fans.count == 0) continue;
 				if (fans.x0 >= w4 || fans.y0 >= h4 || fans.x1 <= 0 || fans.y1 <= 0) {
@@ -355,7 +440,7 @@ class VectorRaster {
 					Math.min(h4, Math.ceil(fans.y1)), tw4, th4);
 				tris += 2;
 				var fp = new FillPlan(start, fans.count);
-				paintPlan(fp, paint, item, ramps, bitmaps);
+				paintPlan(fp, paint, item, ramps);
 				plan.fills.push(fp);
 				fillsDrawn++;
 			}
@@ -365,9 +450,9 @@ class VectorRaster {
 					skip("stroke without paint");
 					continue;
 				}
-				var outline = new StrokeOutline(strokeWidth(stroke, item.matrix) * 4, stroke.caps, stroke.joints,
+				var outline = new StrokeOutline(strokeWidth(stroke, item.matrix) * ssaa, stroke.caps, stroke.joints,
 					stroke.miterLimit);
-				outline.add(stroke.commands, transformed(stroke.data, stroke.commands, item.matrix, 4, pathData));
+				outline.add(stroke.commands, transformed(stroke.data, stroke.commands, item.matrix, ssaa, pathData));
 				outline.flush();
 				if (outline.count == 0) continue;
 				if (outline.x0 >= w4 || outline.y0 >= h4 || outline.x1 <= 0 || outline.y1 <= 0) {
@@ -382,17 +467,17 @@ class VectorRaster {
 				tris += 2;
 				var fp = new FillPlan(start, outline.count);
 				fp.union = true;
-				paintPlan(fp, paint, item, ramps, bitmaps);
+				paintPlan(fp, paint, item, ramps);
 				plan.fills.push(fp);
 				strokesDrawn++;
 			}
 			if (plan.fills.length == 0) continue;
 			plan.composite = tris;
 			if (slot != null) quadUV(v, slot.x, slot.y, slot.x + w, slot.y + h, RasterAtlas.PAGE, RasterAtlas.PAGE, 0, 0,
-				w / (tw4 / 4), h / (th4 / 4));
+				w / size.w, h / size.h);
 			else if (tile != null) quadUV(v, tile.ox, tile.oy, tile.ox + w, tile.oy + h, tile.w, tile.h, 0, 0,
-				w / (tw4 / 4), h / (th4 / 4));
-			else quad(v, 0, 0, w, h, w, h, tw4 / 4, th4 / 4);
+				w / size.w, h / size.h);
+			else quad(v, 0, 0, w, h, w, h, size.w, size.h);
 			quad(v, 0, 0, w4, h4, tw4, th4);
 			tris += 4;
 			plans.push(plan);
@@ -408,7 +493,7 @@ class VectorRaster {
 		if (v == vertices && keepBuffer) {
 			var count = Math.ceil(v.length / 4);
 			if (sharedBuffer == null || sharedBuffer.isDisposed() || sharedBuffer.vertices < count) {
-				if (sharedBuffer != null) sharedBuffer.dispose();
+				if (sharedBuffer != null) deferBuffer(sharedBuffer);
 				var room = 4096;
 				while (room < count) room *= 2;
 				sharedBuffer = new h3d.Buffer(room, hxd.BufferFormat.XY_UV, [Dynamic]);
@@ -456,9 +541,11 @@ class VectorRaster {
 		coverShader.ramp = rampTexture != null ? rampTexture : anyTexture;
 		coverShader.bitmap = anyTexture;
 		coverShader.size.set(tw4, th4);
+		coverShader.invScale = 1.0 / ssaa;
 		coverShader.offset.set(OFFSET_X, 0);
 		downShader.source = scratch;
 		downShader.texel.set(1 / tw4, 1 / th4);
+		downShader.ssaa = ssaa;
 		for (plan in plans) {
 			if (stencil) {
 				engine.pushTarget(scratch);
@@ -518,9 +605,8 @@ class VectorRaster {
 			engine.popTarget();
 		}
 		if (tile == null) closeOut(target, state, clipRect);
-		if (!targets.pooled) targets.dispose();
-		for (t in bitmaps) t.dispose();
-		if (buffer != sharedBuffer) buffer.dispose();
+		if (!targets.pooled) deferTargets(targets);
+		if (buffer != sharedBuffer) deferBuffer(buffer);
 		return true;
 	}
 
@@ -560,7 +646,7 @@ class VectorRaster {
 			pixels.convert(BGRA);
 			composite(target, pixels, clipRect);
 		}
-		if (state.readOut != null) state.readOut.dispose();
+		if (state.readOut != null) deferTexture(state.readOut);
 	}
 
 	public static inline var TILE = 512;
@@ -584,7 +670,7 @@ class VectorRaster {
 				t.ox = tx;
 				t.oy = ty;
 				v.getNative().resize(0);
-				drawItemsWith(target, tw, th, tw * 4, th * 4, [for (s in shapes) moveItem(s, -tx, -ty)], clipRect, v, fans,
+				drawItemsWith(target, tw, th, tw * ssaa, th * ssaa, [for (s in shapes) moveItem(s, -tx, -ty)], clipRect, v, fans,
 					pathData);
 				tilesDrawn++;
 				tx += tw;
@@ -609,7 +695,7 @@ class VectorRaster {
 		kept = null;
 		useTiles = false;
 		v.getNative().resize(0);
-		drawItemsWith(null, w, h, w * 4, h * 4, shapes, null, v, fans, pathData);
+		drawItemsWith(null, w, h, w * ssaa, h * ssaa, shapes, null, v, fans, pathData);
 		useTiles = true;
 		var whole = kept;
 		kept = wasKept;
@@ -666,7 +752,7 @@ class VectorRaster {
 		if (rampPool == null || rampPool.height < rows) {
 			var n = 8;
 			while (n < rows) n *= 2;
-			if (rampPool != null) rampPool.dispose();
+			if (rampPool != null) deferTexture(rampPool);
 			rampPool = new h3d.mat.Texture(256, n);
 			rampPool.filter = Nearest;
 		}
@@ -694,10 +780,9 @@ class VectorRaster {
 		}
 	}
 
-	static function paintPlan(fp:FillPlan, paint:Paint, item:Item, ramps:Array<Array<Int>>,
-			bitmaps:Map<flash.display.BitmapData, h3d.mat.Texture>):Void {
+	function paintPlan(fp:FillPlan, paint:Paint, item:Item, ramps:Array<Array<Int>>):Void {
 		if (paint.kind == Paint.BITMAP) {
-			bitmapPlan(fp, paint, item, bitmaps);
+			bitmapPlan(fp, paint, item);
 		} else if (paint.kind == Paint.SOLID) {
 			fp.color = transformColor(paint.color, paint.alpha, item.ct);
 		} else {
@@ -712,19 +797,50 @@ class VectorRaster {
 		}
 	}
 
-	static function bitmapPlan(fp:FillPlan, paint:Paint, item:Item, bitmaps:Map<flash.display.BitmapData, h3d.mat.Texture>):Void {
+	function bitmapPlan(fp:FillPlan, paint:Paint, item:Item):Void {
 		fp.kind = Paint.BITMAP;
-		var tex = bitmaps.get(paint.bitmap);
-		if (tex == null) {
-			var b = paint.bitmap, w = b.width, h = b.height;
-			var bytes = haxe.io.Bytes.alloc(w * h * 4);
-			var pixels = b.pixels;
-			if (pixels != null) bytes.blit(0, pixels, 0, w * h * 4);
-			else for (i in 0...w * h) bytes.setInt32(i * 4, @:privateAccess b.fill);
-			tex = new h3d.mat.Texture(w, h);
-			port.engine.UploadStats.add("raster bitmap fill", w * h * 4.0);
-			tex.uploadPixels(new hxd.Pixels(w, h, bytes, BGRA));
-			bitmaps.set(paint.bitmap, tex);
+		var b = paint.bitmap;
+		var tex:h3d.mat.Texture = null;
+		if (b.__gpu != null && !b.__gpu.isDisposed()) {
+			GpuBitmaps.touch(b);
+			tex = b.__gpu;
+		} else {
+			var cached = bitmapTexCache.get(b);
+			if (cached != null && !cached.tex.isDisposed() && cached.version == b.__version
+				&& cached.tex.width == b.width && cached.tex.height == b.height) {
+				cached.used = ++bitmapTexClock;
+				tex = cached.tex;
+			} else {
+				if (cached != null) {
+					deferTexture(cached.tex);
+					bitmapTexCache.remove(b);
+				}
+				var w = b.width, h = b.height;
+				var bytes = haxe.io.Bytes.alloc(w * h * 4);
+				var pixels = b.__pixelsReadOnly();
+				if (pixels != null) bytes.blit(0, pixels, 0, w * h * 4);
+				else for (i in 0...w * h) bytes.setInt32(i * 4, @:privateAccess b.fill);
+				tex = new h3d.mat.Texture(w, h);
+				port.engine.UploadStats.add("raster bitmap fill", w * h * 4.0);
+				tex.uploadPixels(new hxd.Pixels(w, h, bytes, BGRA));
+				var count = 0;
+				var oldestKey:flash.display.BitmapData = null;
+				var oldestUsed = 0x7FFFFFFF;
+				for (k => e in bitmapTexCache) {
+					count++;
+					if (e.used < bitmapTexDrawStamp && e.used < oldestUsed) {
+						oldestUsed = e.used;
+						oldestKey = k;
+					}
+				}
+				if (count >= BITMAP_CACHE_MAX && oldestKey != null) {
+					var ev = bitmapTexCache.get(oldestKey);
+					if (ev != null) deferTexture(ev.tex);
+					bitmapTexCache.remove(oldestKey);
+				}
+				bitmapTexCache.set(b, new CachedBitmapTex(tex, b.__version, ++bitmapTexClock));
+				b.__releaseCpuPixels();
+			}
 		}
 		tex.filter = paint.smooth ? Linear : Nearest;
 		tex.wrap = paint.repeat ? Repeat : Clamp;
@@ -930,26 +1046,50 @@ class VectorRaster {
 			| ch(c & 255, ct.blueMultiplier, ct.blueOffset);
 	}
 
+	static inline function pushVert(v:hxd.FloatBuffer, x:Float, y:Float, u:Float, vv:Float):Void {
+		v.push(x);
+		v.push(y);
+		v.push(u);
+		v.push(vv);
+	}
+
 	static function quadUV(v:hxd.FloatBuffer, x0:Float, y0:Float, x1:Float, y1:Float, sw:Float, sh:Float, u0:Float,
 			v0:Float, u1:Float, v1:Float):Void {
-		for (p in [[x0, y0, u0, v0], [x1, y0, u1, v0], [x1, y1, u1, v1], [x0, y0, u0, v0], [x1, y1, u1, v1], [x0, y1, u0, v1]]) {
-			v.push(p[0] / sw * 2 - 1);
-			v.push(1 - p[1] / sh * 2);
-			v.push(p[2]);
-			v.push(p[3]);
-		}
+		var ax = x0 / sw * 2 - 1, ay = 1 - y0 / sh * 2;
+		var bx = x1 / sw * 2 - 1, by = 1 - y1 / sh * 2;
+		pushVert(v, ax, ay, u0, v0);
+		pushVert(v, bx, ay, u1, v0);
+		pushVert(v, bx, by, u1, v1);
+		pushVert(v, ax, ay, u0, v0);
+		pushVert(v, bx, by, u1, v1);
+		pushVert(v, ax, by, u0, v1);
 	}
 
 	static function quad(v:hxd.FloatBuffer, x0:Float, y0:Float, x1:Float, y1:Float, sw:Float, sh:Float, uw = 0.0,
 			uh = 0.0):Void {
 		if (uw == 0) uw = sw;
 		if (uh == 0) uh = sh;
-		for (p in [[x0, y0], [x1, y0], [x1, y1], [x0, y0], [x1, y1], [x0, y1]]) {
-			v.push(p[0] / sw * 2 - 1);
-			v.push(1 - p[1] / sh * 2);
-			v.push(p[0] / uw);
-			v.push(p[1] / uh);
-		}
+		var ax = x0 / sw * 2 - 1, ay = 1 - y0 / sh * 2;
+		var bx = x1 / sw * 2 - 1, by = 1 - y1 / sh * 2;
+		var u0 = x0 / uw, v0 = y0 / uh, u1 = x1 / uw, v1 = y1 / uh;
+		pushVert(v, ax, ay, u0, v0);
+		pushVert(v, bx, ay, u1, v0);
+		pushVert(v, bx, by, u1, v1);
+		pushVert(v, ax, ay, u0, v0);
+		pushVert(v, bx, by, u1, v1);
+		pushVert(v, ax, by, u0, v1);
+	}
+}
+
+private class CachedBitmapTex {
+	public var tex:h3d.mat.Texture;
+	public var version:Int;
+	public var used:Int;
+
+	public function new(tex:h3d.mat.Texture, version:Int, used:Int) {
+		this.tex = tex;
+		this.version = version;
+		this.used = used;
 	}
 }
 
@@ -1066,6 +1206,7 @@ private class CoverShader extends h3d.shader.ScreenShader {
 		@param var focal : Float;
 		@param var spread : Int;
 		@param var size : Vec2;
+		@param var invScale : Float;
 		@param var offset : Vec2;
 		@param var bitmap : Sampler2D;
 		@param var bitmapSize : Vec2;
@@ -1076,12 +1217,12 @@ private class CoverShader extends h3d.shader.ScreenShader {
 			if( kind == 0 ) {
 				pixelColor = color;
 			} else if( kind == 3 ) {
-				var p = calculatedUV * size / 4 - offset;
+				var p = calculatedUV * size * invScale - offset;
 				var g = vec2(inv.x * p.x + inv.z * p.y + invT.x, inv.y * p.x + inv.w * p.y + invT.y);
 				var c = clamp(bitmap.get(g / bitmapSize) * ctMul + ctAdd, vec4(0, 0, 0, 0), vec4(1, 1, 1, 1));
 				pixelColor = vec4(c.rgb * c.a, c.a);
 			} else {
-				var p = calculatedUV * size / 4 - offset;
+				var p = calculatedUV * size * invScale - offset;
 				var g = vec2(inv.x * p.x + inv.z * p.y + invT.x, inv.y * p.x + inv.w * p.y + invT.y);
 				var t = 0.;
 				if( kind == 1 ) {
@@ -1113,12 +1254,21 @@ private class DownShader extends h3d.shader.ScreenShader {
 	static var SRC = {
 		@param var source : Sampler2D;
 		@param var texel : Vec2;
+		@const var ssaa : Int;
 		function fragment() {
 			var sum = vec4(0, 0, 0, 0);
-			for( j in 0...4 )
-				for( i in 0...4 )
-					sum += source.get(calculatedUV + vec2(float(i) - 1.5, float(j) - 1.5) * texel);
-			pixelColor = vec4(sum.rgb / 16, floor(sum.a * 255 / 16 + 0.001) / 255);
+			if( ssaa == 2 ) {
+				sum += source.get(calculatedUV + vec2(-0.5, -0.5) * texel);
+				sum += source.get(calculatedUV + vec2(0.5, -0.5) * texel);
+				sum += source.get(calculatedUV + vec2(-0.5, 0.5) * texel);
+				sum += source.get(calculatedUV + vec2(0.5, 0.5) * texel);
+				pixelColor = vec4(sum.rgb / 4, floor(sum.a * 255 / 4 + 0.001) / 255);
+			} else {
+				for( j in 0...4 )
+					for( i in 0...4 )
+						sum += source.get(calculatedUV + vec2(float(i) - 1.5, float(j) - 1.5) * texel);
+				pixelColor = vec4(sum.rgb / 16, floor(sum.a * 255 / 16 + 0.001) / 255);
+			}
 		}
 	};
 }

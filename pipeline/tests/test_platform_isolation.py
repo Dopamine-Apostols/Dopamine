@@ -164,7 +164,8 @@ class TestPlatformIsolation(unittest.TestCase):
         self.assertEqual(lin.default_audio_mode, "async-helper")
         self.assertNotIn("dopamine_metal", lin.hxml_extra_defines())
         self.assertFalse(any(p.name == "metal_driver.m" for p in lin.native_c_sources(ROOT / "native")))
-        self.assertIn("-Wl,--export-dynamic", lin.link_flags(Path("/tmp/out")))
+        self.assertIn("-Wl,--gc-sections", lin.link_flags(Path("/tmp/out")))
+        self.assertNotIn("-Wl,--export-dynamic", lin.link_flags(Path("/tmp/out")))
         self.assertIn("-lGL", lin.link_flags(Path("/tmp/out")))
         self.assertTrue(any("com.valvesoftware.Steam" in str(p) for p in lin.steam_roots()))
 

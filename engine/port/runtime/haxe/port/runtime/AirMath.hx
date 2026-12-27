@@ -2,9 +2,30 @@ package port.runtime;
 
 #if hl
 @:dce class AirMath {
+    #if dopamine_official
+    // Under dopamine_official, bhsound_math1/2 simply dispatch to libm; call Math.* directly to avoid cross-TU overhead.
+    public static inline function math1(op:Int, x:Float):Float {
+        return switch (op) {
+            case 0: Math.sin(x);
+            case 1: Math.cos(x);
+            case 2: Math.tan(x);
+            case 3: Math.asin(x);
+            case 4: Math.acos(x);
+            case 5: Math.atan(x);
+            case 6: Math.exp(x);
+            case 7: Math.log(x);
+            default: x;
+        };
+    }
+
+    public static inline function math2(op:Int, x:Float, y:Float):Float {
+        return op == 0 ? Math.atan2(x, y) : Math.pow(x, y);
+    }
+    #else
     @:hlNative("bhsound", "math1") public static function math1(op:Int, x:Float):Float return 0.0;
 
     @:hlNative("bhsound", "math2") public static function math2(op:Int, x:Float, y:Float):Float return 0.0;
+    #end
 
     public static function pow(x:Float, y:Float):Float {
         if (Math.isNaN(y))

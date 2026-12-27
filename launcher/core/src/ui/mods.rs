@@ -73,25 +73,15 @@ impl<P: PlatformLauncher> StudioApp<P> {
             return;
         }
 
-        let mods_clone = self.mods.clone();
-        for m in mods_clone {
+        let mut toggled: Option<(usize, bool)> = None;
+        for (idx, m) in self.mods.iter().enumerate() {
             card(ui, |ui| {
                 let mut enabled = m.enabled;
                 ui.horizontal(|ui| {
                     let flipped = toggle(ui, &mut enabled).changed();
                     ui.label(theme::heavy(&m.name, 17.0).color(TEXT_PRIMARY));
                     if flipped {
-                        match set_mod_enabled(&self.data_root, &m, enabled) {
-                            Ok(()) => {
-                                self.status_banner = format!(
-                                    "Mod '{}' {}",
-                                    m.name,
-                                    if enabled { "enabled" } else { "disabled" }
-                                );
-                                self.mods = scan_mods(&self.data_root);
-                            }
-                            Err(e) => self.status_banner = format!("Mod toggle error: {e}"),
-                        }
+                        toggled = Some((idx, enabled));
                     }
                     ui.label(
                         RichText::new(&m.summary)
@@ -109,6 +99,20 @@ impl<P: PlatformLauncher> StudioApp<P> {
                 });
             });
             ui.add_space(8.0);
+        }
+        if let Some((idx, enabled)) = toggled {
+            let m = &self.mods[idx];
+            match set_mod_enabled(&self.data_root, m, enabled) {
+                Ok(()) => {
+                    self.status_banner = format!(
+                        "Mod '{}' {}",
+                        m.name,
+                        if enabled { "enabled" } else { "disabled" }
+                    );
+                    self.mods = scan_mods(&self.data_root);
+                }
+                Err(e) => self.status_banner = format!("Mod toggle error: {e}"),
+            }
         }
     }
 }

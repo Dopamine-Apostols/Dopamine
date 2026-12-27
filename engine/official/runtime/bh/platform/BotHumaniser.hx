@@ -115,16 +115,26 @@ class BotHumaniser {
             reset(0);
         });
         Hooks.rollback.add(onRollback);
+        Hooks.settingsAttached.add(function(_:Dynamic):Void {
+            cachedMode = -1;
+            cachedPlaystyle = -1;
+        });
         #if !eval
         Hooks.dropdownBuilt.add(onPartyDropdown);
         #end
     }
 
+    static var cachedMode:Int = -1;
+    static var cachedPlaystyle:Int = -1;
+
     static function get_mode():UInt {
         if (OnlineTraining.active && syncedMode >= 0) return cast syncedMode;
         if (!OnlineTraining.active) syncedMode = -1;
-        var v = port.runtime.As3.toUInt(ModSettings.value("botHumaniser"));
-        return v < NAMES.length ? v : 0;
+        if (cachedMode < 0) {
+            var v = port.runtime.As3.toUInt(ModSettings.value("botHumaniser"));
+            cachedMode = v < NAMES.length ? cast v : 0;
+        }
+        return cast cachedMode;
     }
 
     static function set_mode(v:UInt):UInt {
@@ -133,6 +143,7 @@ class BotHumaniser {
             syncedMode = cast next;
         } else {
             syncedMode = -1;
+            cachedMode = cast next;
             ModSettings.setValue("botHumaniser", next);
         }
         return next;
@@ -141,8 +152,11 @@ class BotHumaniser {
     static function get_playstyle():UInt {
         if (OnlineTraining.active && syncedStyle >= 0) return cast syncedStyle;
         if (!OnlineTraining.active) syncedStyle = -1;
-        var v = port.runtime.As3.toUInt(ModSettings.value("botPlaystyle"));
-        return v < PLAYSTYLES.length ? v : 0;
+        if (cachedPlaystyle < 0) {
+            var v = port.runtime.As3.toUInt(ModSettings.value("botPlaystyle"));
+            cachedPlaystyle = v < PLAYSTYLES.length ? cast v : 0;
+        }
+        return cast cachedPlaystyle;
     }
 
     static function set_playstyle(v:UInt):UInt {
@@ -151,6 +165,7 @@ class BotHumaniser {
             syncedStyle = cast next;
         } else {
             syncedStyle = -1;
+            cachedPlaystyle = cast next;
             ModSettings.setValue("botPlaystyle", next);
         }
         return next;

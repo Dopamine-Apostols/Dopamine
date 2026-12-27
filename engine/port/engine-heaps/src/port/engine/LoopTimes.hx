@@ -8,6 +8,7 @@ class LoopTimes {
 	public static var threadEvents:Float = 0;
 	public static var sceneEvents:Float = 0;
 	public static var engineRender:Float = 0;
+	public static var onAfterPresent:Null<Float->Void> = null;
 
 	public static inline function addPresent(seconds:Float):Void {
 		present += seconds;

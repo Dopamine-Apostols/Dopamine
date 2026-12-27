@@ -100,7 +100,11 @@ impl<P: PlatformLauncher> StudioApp<P> {
                 ui.label(RichText::new(err).size(12.0).color(STATUS_ERR));
             }
 
-            if let Some(info) = self.update_check.clone() {
+            let mut start_update = false;
+            let mut do_restart = false;
+            let mut copied_banner: Option<String> = None;
+
+            if let Some(ref info) = self.update_check {
                 ui.add_space(10.0);
                 ui.separator();
                 ui.add_space(8.0);
@@ -212,7 +216,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
                         .clicked()
                         {
                             ctx.copy_text(update_cmd.to_string());
-                            self.status_banner = format!("Copied: {update_cmd}");
+                            copied_banner = Some(format!("Copied: {update_cmd}"));
                         }
                         if !info.html_url.trim().is_empty()
                             && secondary_button(
@@ -224,7 +228,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
                             .clicked()
                         {
                             ctx.copy_text(info.html_url.clone());
-                            self.status_banner = format!("Copied: {}", info.html_url);
+                            copied_banner = Some(format!("Copied: {}", info.html_url));
                         }
                     } else {
                         let has_updater = info.updater_asset.is_some();
@@ -242,7 +246,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
                         )
                         .clicked()
                         {
-                            self.start_updater_run(info);
+                            start_update = true;
                         }
 
                         if self.update_ready_to_restart
@@ -255,17 +259,28 @@ impl<P: PlatformLauncher> StudioApp<P> {
                             )
                             .clicked()
                         {
-                            match self.restart_launcher() {
-                                Ok(()) => {
-                                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                                }
-                                Err(e) => {
-                                    self.status_banner = format!("Restart failed: {e}");
-                                }
-                            }
+                            do_restart = true;
                         }
                     }
                 });
+            }
+            if let Some(banner) = copied_banner {
+                self.status_banner = banner;
+            }
+            if start_update {
+                if let Some(info) = self.update_check.clone() {
+                    self.start_updater_run(info);
+                }
+            }
+            if do_restart {
+                match self.restart_launcher() {
+                    Ok(()) => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    Err(e) => {
+                        self.status_banner = format!("Restart failed: {e}");
+                    }
+                }
             }
         });
 

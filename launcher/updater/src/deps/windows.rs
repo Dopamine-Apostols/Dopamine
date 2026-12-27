@@ -44,7 +44,9 @@ pub fn probe() -> DepStatus {
 
 pub fn ensure_system_deps() -> Result<(), String> {
     let status = probe();
-    if status.python.is_none() {
+    if let Some(py) = status.python.as_ref() {
+        println!("Python ready: {}", py.display());
+    } else {
         println!("Python 3.11+ not found; installing Python 3.12 (user scope) via winget...");
         let _ = run_prefixed(
             Path::new("winget"),
@@ -68,11 +70,6 @@ pub fn ensure_system_deps() -> Result<(), String> {
                     .to_string(),
             );
         }
-    } else {
-        println!(
-            "Python ready: {}",
-            status.python.as_ref().unwrap().display()
-        );
     }
 
     if !status.missing_system.iter().any(|m| m == "msys2-clang64") {

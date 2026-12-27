@@ -280,14 +280,14 @@ class TestGameReviewMain {
         // 8. Pure key-moment detection on synthetic timeline
         var synthEvents:Array<GameReviewEvent> = [
             // 3-hit true combo (56 dmg) + damage swing >= 50 in < 5s
-            {kind: GameReviewData.EV_HIT, tick: 2000, entA: 1, entB: 2, dirMask: 0, airborne: false, wasStunned: false, damage: 18.0, seq: 1, isThrow: false, atkKey: "A", atkName: "Sword Dlight", weaponKey: "Sword"},
-            {kind: GameReviewData.EV_HIT, tick: 2300, entA: 1, entB: 2, dirMask: 0, airborne: false, wasStunned: true, damage: 18.0, seq: 2, isThrow: false, atkKey: "B", atkName: "Sword Sair", weaponKey: "Sword"},
-            {kind: GameReviewData.EV_HIT, tick: 2600, entA: 1, entB: 2, dirMask: 0, airborne: true, wasStunned: true, damage: 20.0, seq: 3, isThrow: false, atkKey: "C", atkName: "Sword Recovery", weaponKey: "Sword"},
+            ev(GameReviewData.EV_HIT, 2000, 1, 2, 0, false, false, 18.0, 1, false, "A", "Sword Dlight", "Sword"),
+            ev(GameReviewData.EV_HIT, 2300, 1, 2, 0, false, true, 18.0, 2, false, "B", "Sword Sair", "Sword"),
+            ev(GameReviewData.EV_HIT, 2600, 1, 2, 0, true, true, 20.0, 3, false, "C", "Sword Recovery", "Sword"),
             // Low-damage KO at 56 dmg
-            {kind: GameReviewData.EV_KILL, tick: 4000, entA: 2, entB: 1, dirMask: 0, airborne: true, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: ""},
+            ev(GameReviewData.EV_KILL, 4000, 2, 1, 0, true),
             // Missed KO: ent 2 reaches 160 dmg at 10000 and is only KO'd at 25000 (survived 15s >= 10s)
-            {kind: GameReviewData.EV_HIT, tick: 10000, entA: 1, entB: 2, dirMask: 0, airborne: false, wasStunned: false, damage: 160.0, seq: 4, isThrow: false, atkKey: "D", atkName: "Sword Nlight", weaponKey: "Sword"},
-            {kind: GameReviewData.EV_KILL, tick: 25000, entA: 2, entB: 1, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: ""}
+            ev(GameReviewData.EV_HIT, 10000, 1, 2, 0, false, false, 160.0, 4, false, "D", "Sword Nlight", "Sword"),
+            ev(GameReviewData.EV_KILL, 25000, 2, 1)
         ];
         var moments = GameReviewMoments.detect(synthEvents, m.players, 30000);
         var hasLowKo = false;
@@ -322,32 +322,32 @@ class TestGameReviewMain {
         am.players = [p1, p2];
         am.events = [
             // Alpha neutral win -> EXCELLENT (Opening)
-            {kind: GameReviewData.EV_HIT, tick: 4000, entA: 1, entB: 2, dirMask: 0, airborne: false, wasStunned: false, damage: 26.0, seq: 1, isThrow: false, atkKey: "S1", atkName: "Sword Side Light", weaponKey: "Sword"},
+            ev(GameReviewData.EV_HIT, 4000, 1, 2, 0, false, false, 26.0, 1, false, "S1", "Sword Side Light", "Sword"),
             // Airborne wasted dodge by Beta (no threat, outside pressure window) -> INACCURACY
-            {kind: GameReviewData.EV_DODGE, tick: 5600, entA: 2, entB: 0, dirMask: 0, airborne: true, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", threat: false, offStage: false},
+            ev(GameReviewData.EV_DODGE, 5600, 2, 0, 0, true, false, 0.0, 0, false, "", "", "", null, null, false, false),
             // Beta dodge read by Alpha -> BRILLIANT
-            {kind: GameReviewData.EV_DODGE, tick: 7000, entA: 2, entB: 0, dirMask: 4, airborne: true, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", threat: true, offStage: false},
-            {kind: GameReviewData.EV_HIT, tick: 7350, entA: 1, entB: 2, dirMask: 0, airborne: true, wasStunned: false, damage: 24.0, seq: 2, isThrow: false, atkKey: "S2", atkName: "Sword Neutral Air", weaponKey: "Sword"},
+            ev(GameReviewData.EV_DODGE, 7000, 2, 0, 4, true, false, 0.0, 0, false, "", "", "", null, null, false, true),
+            ev(GameReviewData.EV_HIT, 7350, 1, 2, 0, true, false, 24.0, 2, false, "S2", "Sword Neutral Air", "Sword"),
             // Beta useless weapon throw followed by getting punished while unarmed -> BLUNDER
-            {kind: GameReviewData.EV_POWER_USE, tick: 12000, entA: 2, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 1, isThrow: true, atkKey: "T1", atkName: "Throw", weaponKey: "Bow", threat: false, offStage: false, hitLanded: false},
-            {kind: GameReviewData.EV_HIT, tick: 12600, entA: 1, entB: 2, dirMask: 0, airborne: false, wasStunned: false, damage: 15.0, seq: 5, isThrow: false, atkKey: "S5", atkName: "Sword Down Air", weaponKey: "Sword"},
+            ev(GameReviewData.EV_POWER_USE, 12000, 2, 0, 0, false, false, 0.0, 1, true, "T1", "Throw", "Bow", null, null, false, false, false),
+            ev(GameReviewData.EV_HIT, 12600, 1, 2, 0, false, false, 15.0, 5, false, "S5", "Sword Down Air", "Sword"),
             // Beta fights the air (3 consecutive whiffs) -> whiff_burst INACCURACY
-            {kind: GameReviewData.EV_POWER_USE, tick: 14000, entA: 2, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 2, isThrow: false, atkKey: "B2", atkName: "Bow Side Light", weaponKey: "Bow", hitLanded: false},
-            {kind: GameReviewData.EV_POWER_USE, tick: 14600, entA: 2, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 3, isThrow: false, atkKey: "B3", atkName: "Bow Neutral Light", weaponKey: "Bow", hitLanded: false},
-            {kind: GameReviewData.EV_POWER_USE, tick: 15200, entA: 2, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 4, isThrow: false, atkKey: "B4", atkName: "Bow Down Light", weaponKey: "Bow", hitLanded: false},
+            ev(GameReviewData.EV_POWER_USE, 14000, 2, 0, 0, false, false, 0.0, 2, false, "B2", "Bow Side Light", "Bow", null, null, null, null, false),
+            ev(GameReviewData.EV_POWER_USE, 14600, 2, 0, 0, false, false, 0.0, 3, false, "B3", "Bow Neutral Light", "Bow", null, null, null, null, false),
+            ev(GameReviewData.EV_POWER_USE, 15200, 2, 0, 0, false, false, 0.0, 4, false, "B4", "Bow Down Light", "Bow", null, null, null, null, false),
             // Alpha Gravity Cancel (dodge at 16000 -> nsig at 16040 -> hits Beta whose dodge was burned at 14200? Put dodge at 14800)
-            {kind: GameReviewData.EV_DODGE, tick: 14800, entA: 2, entB: 0, dirMask: 8, airborne: false, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", threat: true},
-            {kind: GameReviewData.EV_DODGE, tick: 16000, entA: 1, entB: 0, dirMask: 0, airborne: true, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", threat: true},
-            {kind: GameReviewData.EV_POWER_USE, tick: 16040, entA: 1, entB: 0, dirMask: 0, airborne: true, wasStunned: false, damage: 0.0, seq: 6, isThrow: false, atkKey: "S6", atkName: "Sword Neutral Heavy", weaponKey: "Sword", hitLanded: true},
-            {kind: GameReviewData.EV_HIT, tick: 16200, entA: 1, entB: 2, dirMask: 0, airborne: true, wasStunned: false, damage: 26.0, seq: 6, isThrow: false, atkKey: "S6", atkName: "Sword Neutral Heavy", weaponKey: "Sword"},
+            ev(GameReviewData.EV_DODGE, 14800, 2, 0, 8, false, false, 0.0, 0, false, "", "", "", null, null, null, true),
+            ev(GameReviewData.EV_DODGE, 16000, 1, 0, 0, true, false, 0.0, 0, false, "", "", "", null, null, null, true),
+            ev(GameReviewData.EV_POWER_USE, 16040, 1, 0, 0, true, false, 0.0, 6, false, "S6", "Sword Neutral Heavy", "Sword", null, null, null, null, true),
+            ev(GameReviewData.EV_HIT, 16200, 1, 2, 0, true, false, 26.0, 6, false, "S6", "Sword Neutral Heavy", "Sword"),
             // Alpha whiffs in threat range, Beta gets sub-optimal 10 dmg punish -> GOOD
-            {kind: GameReviewData.EV_POWER_USE, tick: 18000, entA: 1, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 3, isThrow: false, atkKey: "S3", atkName: "Sword Down Light", weaponKey: "Sword", threat: true, offStage: false, hitLanded: false},
-            {kind: GameReviewData.EV_HIT, tick: 18300, entA: 2, entB: 1, dirMask: 0, airborne: false, wasStunned: false, damage: 10.0, seq: 2, isThrow: false, atkKey: "B1", atkName: "Bow Neutral Light", weaponKey: "Bow"},
+            ev(GameReviewData.EV_POWER_USE, 18000, 1, 0, 0, false, false, 0.0, 3, false, "S3", "Sword Down Light", "Sword", null, null, false, true, false),
+            ev(GameReviewData.EV_HIT, 18300, 2, 1, 0, false, false, 10.0, 2, false, "B1", "Bow Neutral Light", "Bow"),
             // Alpha KO at 120 dmg -> BEST
-            {kind: GameReviewData.EV_HIT, tick: 25000, entA: 1, entB: 2, dirMask: 0, airborne: false, wasStunned: false, damage: 80.0, seq: 4, isThrow: false, atkKey: "S4", atkName: "Sword Side Heavy", weaponKey: "Sword"},
-            {kind: GameReviewData.EV_KILL, tick: 25500, entA: 2, entB: 1, dirMask: 0, airborne: true, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", offStage: false},
+            ev(GameReviewData.EV_HIT, 25000, 1, 2, 0, false, false, 80.0, 4, false, "S4", "Sword Side Heavy", "Sword"),
+            ev(GameReviewData.EV_KILL, 25500, 2, 1, 0, true, false, 0.0, 0, false, "", "", "", null, null, false),
             // Beta SD -> BLUNDER
-            {kind: GameReviewData.EV_KILL, tick: 35000, entA: 2, entB: 0, dirMask: 0, airborne: true, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", offStage: true}
+            ev(GameReviewData.EV_KILL, 35000, 2, 0, 0, true, false, 0.0, 0, false, "", "", "", null, null, true)
         ];
         var rep = GameReviewAnalyzer.analyze(am, "Lin Fei");
         assertEq(rep.actions.length >= 6, true, "analyzer rated actions");
@@ -380,10 +380,10 @@ class TestGameReviewMain {
         var t3 = new GameReviewPlayer(); t3.entId = 3; t3.name = "Opp"; t3.team = 2;
         tMatch.players = [t1, t2, t3];
         tMatch.events = [
-            {kind: GameReviewData.EV_HIT, tick: 2000, entA: 1, entB: 3, dirMask: 0, airborne: false, wasStunned: false, damage: 20.0, seq: 1, isThrow: false, atkKey: "A", atkName: "Spear Slight", weaponKey: "Spear"},
-            {kind: GameReviewData.EV_HIT, tick: 2400, entA: 2, entB: 3, dirMask: 0, airborne: false, wasStunned: true, damage: 20.0, seq: 1, isThrow: false, atkKey: "B", atkName: "Sword Nlight", weaponKey: "Sword"},
-            {kind: GameReviewData.EV_HIT, tick: 2800, entA: 1, entB: 3, dirMask: 0, airborne: false, wasStunned: true, damage: 20.0, seq: 2, isThrow: false, atkKey: "C", atkName: "Spear Dlight", weaponKey: "Spear"},
-            {kind: GameReviewData.EV_HIT, tick: 3200, entA: 2, entB: 3, dirMask: 0, airborne: false, wasStunned: true, damage: 25.0, seq: 2, isThrow: false, atkKey: "D", atkName: "Sword Sair", weaponKey: "Sword"}
+            ev(GameReviewData.EV_HIT, 2000, 1, 3, 0, false, false, 20.0, 1, false, "A", "Spear Slight", "Spear"),
+            ev(GameReviewData.EV_HIT, 2400, 2, 3, 0, false, true, 20.0, 1, false, "B", "Sword Nlight", "Sword"),
+            ev(GameReviewData.EV_HIT, 2800, 1, 3, 0, false, true, 20.0, 2, false, "C", "Spear Dlight", "Spear"),
+            ev(GameReviewData.EV_HIT, 3200, 2, 3, 0, false, true, 25.0, 2, false, "D", "Sword Sair", "Sword")
         ];
         var tRep = GameReviewAnalyzer.analyze(tMatch, "Lin Fei");
         var sawBlackhole = false;
@@ -407,29 +407,29 @@ class TestGameReviewMain {
         em.players = [ep1, ep2];
         em.events = [
             // Initial contact so grace period ends before our test events
-            {kind: GameReviewData.EV_HIT, tick: 2000, entA: 1, entB: 2, dirMask: 0, airborne: false, wasStunned: false, damage: 15.0, seq: 1, isThrow: false, atkKey: "A1", atkName: "Sword Side Light", weaponKey: "Sword"},
+            ev(GameReviewData.EV_HIT, 2000, 1, 2, 0, false, false, 15.0, 1, false, "A1", "Sword Side Light", "Sword"),
             // Grounded spot-dodge out of threat/pressure -> wasted_dodge
-            {kind: GameReviewData.EV_DODGE, tick: 5000, entA: 2, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", threat: false, offStage: false},
+            ev(GameReviewData.EV_DODGE, 5000, 2, 0, 0, false, false, 0.0, 0, false, "", "", "", null, null, false, false),
             // Close spot dodge where Hero fails to swing at all -> unpunished_dodge (R_INACCURACY)
-            {kind: GameReviewData.EV_DODGE, tick: 9000, entA: 2, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", threat: true, offStage: false},
+            ev(GameReviewData.EV_DODGE, 9000, 2, 0, 0, false, false, 0.0, 0, false, "", "", "", null, null, false, true),
             // Close threat dodge where Hero swings a Heavy and whiffs -> unpunished_dodge (R_MISTAKE)
-            {kind: GameReviewData.EV_DODGE, tick: 13000, entA: 2, entB: 0, dirMask: 4, airborne: false, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", threat: true, offStage: false},
-            {kind: GameReviewData.EV_POWER_USE, tick: 13300, entA: 1, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 2, isThrow: false, atkKey: "A2", atkName: "Sword Down Heavy", weaponKey: "Sword", threat: true, hitLanded: false},
+            ev(GameReviewData.EV_DODGE, 13000, 2, 0, 4, false, false, 0.0, 0, false, "", "", "", null, null, false, true),
+            ev(GameReviewData.EV_POWER_USE, 13300, 1, 0, 0, false, false, 0.0, 2, false, "A2", "Sword Down Heavy", "Sword", null, null, null, true, false),
             // On-stage light predictable dodge -> R_INACCURACY
-            {kind: GameReviewData.EV_DODGE, tick: 16000, entA: 2, entB: 0, dirMask: 4, airborne: false, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", threat: true, offStage: false},
-            {kind: GameReviewData.EV_HIT, tick: 16300, entA: 1, entB: 2, dirMask: 0, airborne: false, wasStunned: false, damage: 14.0, seq: 3, isThrow: false, atkKey: "A3", atkName: "Sword Neutral Light", weaponKey: "Sword"},
+            ev(GameReviewData.EV_DODGE, 16000, 2, 0, 4, false, false, 0.0, 0, false, "", "", "", null, null, false, true),
+            ev(GameReviewData.EV_HIT, 16300, 1, 2, 0, false, false, 14.0, 3, false, "A3", "Sword Neutral Light", "Sword"),
             // Off-stage predictable dodge read that KOs Foe (stock 1) -> R_BLUNDER
-            {kind: GameReviewData.EV_DODGE, tick: 19000, entA: 2, entB: 0, dirMask: 2, airborne: true, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", threat: true, offStage: true},
-            {kind: GameReviewData.EV_HIT, tick: 19300, entA: 1, entB: 2, dirMask: 0, airborne: true, wasStunned: false, damage: 22.0, seq: 4, isThrow: false, atkKey: "A4", atkName: "Sword Ground Pound", weaponKey: "Sword"},
-            {kind: GameReviewData.EV_KILL, tick: 19900, entA: 2, entB: 1, dirMask: 0, airborne: true, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", offStage: true},
+            ev(GameReviewData.EV_DODGE, 19000, 2, 0, 2, true, false, 0.0, 0, false, "", "", "", null, null, true, true),
+            ev(GameReviewData.EV_HIT, 19300, 1, 2, 0, true, false, 22.0, 4, false, "A4", "Sword Ground Pound", "Sword"),
+            ev(GameReviewData.EV_KILL, 19900, 2, 1, 0, true, false, 0.0, 0, false, "", "", "", null, null, true),
             // Fresh stock after respawn grace (> 19900 + 3200 = 23100): build Foe to 130 dmg, Hero whiffs? No, Hero hits 130, Foe whiffs -> Hero lands non-killing 22 dmg light -> suboptimal_punish
-            {kind: GameReviewData.EV_HIT, tick: 25000, entA: 1, entB: 2, dirMask: 0, airborne: false, wasStunned: false, damage: 130.0, seq: 5, isThrow: false, atkKey: "A5", atkName: "Sword Down Light", weaponKey: "Sword"},
-            {kind: GameReviewData.EV_POWER_USE, tick: 28000, entA: 2, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 6, isThrow: false, atkKey: "B1", atkName: "Bow Side Heavy", weaponKey: "Bow", threat: true, offStage: false, hitLanded: false},
-            {kind: GameReviewData.EV_HIT, tick: 28300, entA: 1, entB: 2, dirMask: 0, airborne: false, wasStunned: false, damage: 22.0, seq: 6, isThrow: false, atkKey: "A6", atkName: "Sword Side Light", weaponKey: "Sword"},
+            ev(GameReviewData.EV_HIT, 25000, 1, 2, 0, false, false, 130.0, 5, false, "A5", "Sword Down Light", "Sword"),
+            ev(GameReviewData.EV_POWER_USE, 28000, 2, 0, 0, false, false, 0.0, 6, false, "B1", "Bow Side Heavy", "Bow", null, null, false, true, false),
+            ev(GameReviewData.EV_HIT, 28300, 1, 2, 0, false, false, 22.0, 6, false, "A6", "Sword Side Light", "Sword"),
             // Later, Foe at 152 dmg whiffs again; Hero punishes with 18 dmg Recovery that kills -> optimal_punish (R_BEST)
-            {kind: GameReviewData.EV_POWER_USE, tick: 32000, entA: 2, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 7, isThrow: false, atkKey: "B2", atkName: "Bow Down Heavy", weaponKey: "Bow", threat: true, offStage: false, hitLanded: false},
-            {kind: GameReviewData.EV_HIT, tick: 32300, entA: 1, entB: 2, dirMask: 0, airborne: true, wasStunned: false, damage: 18.0, seq: 7, isThrow: false, atkKey: "A7", atkName: "Sword Recovery", weaponKey: "Sword"},
-            {kind: GameReviewData.EV_KILL, tick: 32900, entA: 2, entB: 1, dirMask: 0, airborne: true, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", offStage: true}
+            ev(GameReviewData.EV_POWER_USE, 32000, 2, 0, 0, false, false, 0.0, 7, false, "B2", "Bow Down Heavy", "Bow", null, null, false, true, false),
+            ev(GameReviewData.EV_HIT, 32300, 1, 2, 0, true, false, 18.0, 7, false, "A7", "Sword Recovery", "Sword"),
+            ev(GameReviewData.EV_KILL, 32900, 2, 1, 0, true, false, 0.0, 0, false, "", "", "", null, null, true)
         ];
         var eRep = GameReviewAnalyzer.analyze(em, "Lin Fei");
         var sawGroundWaste = false;
@@ -466,9 +466,9 @@ class TestGameReviewMain {
         var d4 = new GameReviewPlayer(); d4.entId = 4; d4.name = "D"; d4.team = 2;
         dm.players = [d1, d2, d3, d4];
         dm.events = [
-            {kind: GameReviewData.EV_HIT, tick: 1000, entA: 1, entB: 3, dirMask: 0, airborne: false, wasStunned: false, damage: 12.0, seq: 1, isThrow: false, atkKey: "A", atkName: "Sword Side Light", weaponKey: "Sword"},
-            {kind: GameReviewData.EV_DODGE, tick: 5000, entA: 1, entB: 0, dirMask: 4, airborne: true, wasStunned: false, damage: 0.0, seq: 0, isThrow: false, atkKey: "", atkName: "", weaponKey: "", x: 0, y: 0, threat: true, offStage: false},
-            {kind: GameReviewData.EV_POWER_USE, tick: 5200, entA: 4, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: 2, isThrow: false, atkKey: "B", atkName: "Hammer Down Heavy", weaponKey: "Hammer", x: 1200, y: 0, threat: true, hitLanded: false}
+            ev(GameReviewData.EV_HIT, 1000, 1, 3, 0, false, false, 12.0, 1, false, "A", "Sword Side Light", "Sword"),
+            ev(GameReviewData.EV_DODGE, 5000, 1, 0, 4, true, false, 0.0, 0, false, "", "", "", 0, 0, false, true),
+            ev(GameReviewData.EV_POWER_USE, 5200, 4, 0, 0, false, false, 0.0, 2, false, "B", "Hammer Down Heavy", "Hammer", 1200, 0, null, true, false)
         ];
         var dRep = GameReviewAnalyzer.analyze(dm, "Lin Fei");
         var sawCrossMap = false;
@@ -487,10 +487,36 @@ class TestGameReviewMain {
         hm.events = [];
         for (k in 0...10) {
             var tk = 2000 + k * 2500;
-            hm.events.push({kind: GameReviewData.EV_POWER_USE, tick: tk, entA: 1, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: k, isThrow: false, atkKey: "L", atkName: k == 0 ? "Sword Side Heavy" : "Sword Side Light", weaponKey: "Sword", hitLanded: k < 5});
-            hm.events.push({kind: GameReviewData.EV_POWER_USE, tick: tk + 500, entA: 2, entB: 0, dirMask: 0, airborne: false, wasStunned: false, damage: 0.0, seq: k, isThrow: false, atkKey: "H", atkName: k < 5 ? "Hammer Down Heavy" : "Hammer Side Light", weaponKey: "Hammer", hitLanded: k < 2});
+            hm.events.push(ev(GameReviewData.EV_POWER_USE, tk, 1, 0, 0, false, false, 0.0, k, false, "L", k == 0 ? "Sword Side Heavy" : "Sword Side Light", "Sword", null, null, null, null, k < 5));
+            hm.events.push(ev(GameReviewData.EV_POWER_USE, tk + 500, 2, 0, 0, false, false, 0.0, k, false, "H", k < 5 ? "Hammer Down Heavy" : "Hammer Side Light", "Hammer", null, null, null, null, k < 2));
         }
         var hRep = GameReviewAnalyzer.analyze(hm, "Lin Fei");
         assertEq(hRep.byEnt.get(1).estElo > hRep.byEnt.get(2).estElo + 200, true, "dodge mixup + low sig share scores meaningfully higher Elo");
+    }
+
+    static function ev(
+        kind:Int,
+        tick:Int,
+        entA:Int,
+        entB:Int = 0,
+        dirMask:Int = 0,
+        airborne:Bool = false,
+        wasStunned:Bool = false,
+        damage:Float = 0.0,
+        seq:Int = 0,
+        isThrow:Bool = false,
+        atkKey:String = "",
+        atkName:String = "",
+        weaponKey:String = "",
+        ?x:Null<Int>,
+        ?y:Null<Int>,
+        ?offStage:Null<Bool>,
+        ?threat:Null<Bool>,
+        ?hitLanded:Null<Bool>
+    ):GameReviewEvent {
+        return new GameReviewEvent(
+            kind, tick, entA, entB, dirMask, airborne, wasStunned, damage, seq, isThrow,
+            atkKey, atkName, weaponKey, x, y, offStage, threat, hitLanded
+        );
     }
 }

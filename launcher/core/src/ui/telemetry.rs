@@ -5,7 +5,6 @@ use crate::theme::{
     toggle, STATUS_OK, STATUS_WARN, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use eframe::egui::{self, RichText, Vec2};
-use std::collections::VecDeque;
 
 impl<P: PlatformLauncher> StudioApp<P> {
     pub(crate) fn ui_telemetry(&mut self, ui: &mut egui::Ui) {
@@ -142,7 +141,6 @@ impl<P: PlatformLauncher> StudioApp<P> {
 
             ui.add_space(14.0);
             if t.frame_history_ms.len() >= 2 {
-                let hist: VecDeque<f64> = t.frame_history_ms.iter().copied().collect();
                 let target = if self.cfg.fps_cap > 0 {
                     let ms = 1000.0 / self.cfg.fps_cap as f64;
                     Some((
@@ -156,14 +154,21 @@ impl<P: PlatformLauncher> StudioApp<P> {
                 } else {
                     None
                 };
-                draw_area_chart(ui, "Recent Frame Times", " ms", &hist, accent, target);
+                draw_area_chart(
+                    ui,
+                    "Recent Frame Times",
+                    " ms",
+                    t.frame_history_ms.iter().copied(),
+                    accent,
+                    target,
+                );
                 ui.add_space(10.0);
             }
             draw_area_chart(
                 ui,
                 "Session FPS Trend",
                 " fps",
-                &self.fps_history,
+                self.fps_history.iter().copied(),
                 STATUS_OK,
                 None,
             );
@@ -172,7 +177,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
                 ui,
                 "p99 Frame Time Trend",
                 " ms",
-                &self.p99_history,
+                self.p99_history.iter().copied(),
                 STATUS_WARN,
                 None,
             );

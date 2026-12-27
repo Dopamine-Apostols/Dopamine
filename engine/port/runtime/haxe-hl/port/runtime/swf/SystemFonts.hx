@@ -89,7 +89,7 @@ class SystemFonts {
     }
 
     public static function ensure(name:String):Bool {
-        if (SwfFonts.layout.exists(name)) return true;
+        if (SwfFonts.hasLayout(name)) return true;
         if (tried.exists(name) || !FILES.exists(name)) return false;
         tried.set(name, true);
         var path = fontPath(name);
@@ -102,7 +102,7 @@ class SystemFonts {
         SwfFonts.addPart(name, part);
         loaded++;
         loadMs += (Sys.time() - started) * 1000;
-        return SwfFonts.layout.exists(name);
+        return SwfFonts.hasLayout(name);
     }
 
     public static function parse(b:Bytes, bold:Bool, italic:Bool):FontPart {
@@ -139,10 +139,12 @@ class SystemFonts {
             var glyph = new Glyph();
             var raw:Array<Array<RawPoint>> = [];
             outline(b, glyf, offset, g, 0, 0, 1, 0, 0, 1, raw, 0);
+            var contours:Array<Array<Point>> = [];
             for (contour in raw) {
                 var c = alternate(contour, scale);
-                if (c.length > 1) glyph.contours.push(c);
+                if (c.length > 1) contours.push(c);
             }
+            if (contours.length > 0) glyph.packPoints(contours);
             glyph.advance = Math.round(advance(g) * scale);
             glyph.xMin = 0;
             part.glyphs.push(glyph);

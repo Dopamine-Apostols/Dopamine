@@ -110,9 +110,25 @@ class InputDisplay {
     public static var size(get, set):Int;
     public static var others(get, set):Int;
 
+    static var cachedPosition:Int = -1;
+    static var cachedSize:Int = -1;
+    static var cachedOthers:Int = -1;
+    static final PT_FEET_IN:Point = new Point(0, 0);
+    static final PT_HEAD_IN:Point = new Point(0, -160);
+    static final PT_SIDE_IN:Point = new Point(55, 0);
+    static final PT_FEET_OUT:Point = new Point();
+    static final PT_HEAD_OUT:Point = new Point();
+    static final PT_SIDE_OUT:Point = new Point();
+    static var rectPool:Array<Rectangle> = [];
+
     public static function init():Void {
         Hooks.gameCreated.add(function(main:Dynamic):Void {
             if (main != null) stage = main.stage;
+        });
+        Hooks.settingsAttached.add(function(_:Dynamic):Void {
+            cachedPosition = -1;
+            cachedSize = -1;
+            cachedOthers = -1;
         });
         Hooks.matchStarted.add(start);
         Hooks.matchEnded.add(function(_:UInt):Void {
@@ -121,48 +137,54 @@ class InputDisplay {
     }
 
     static function get_position():Int {
+        if (cachedPosition >= 0) return cachedPosition;
         var v:Dynamic = ModSettings.value("inputDisplay");
-        if (v == null) return 0;
+        if (v == null) return cachedPosition = 0;
         var n = port.runtime.As3.toInt(v);
-        return n < 0 ? 0 : (n >= POSITIONS.length ? POSITIONS.length - 1 : n);
+        return cachedPosition = (n < 0 ? 0 : (n >= POSITIONS.length ? POSITIONS.length - 1 : n));
     }
 
     static function set_position(p:Int):Int {
+        cachedPosition = p < 0 ? 0 : (p >= POSITIONS.length ? POSITIONS.length - 1 : p);
         ModSettings.setValue("inputDisplay", p);
-        if (position == 0) {
+        if (cachedPosition == 0) {
             stop();
         } else if (Platform.matchRunning) {
             start();
             layout();
         }
-        return position;
+        return cachedPosition;
     }
 
     static function get_size():Int {
+        if (cachedSize >= 0) return cachedSize;
         var v:Dynamic = ModSettings.value("inputDisplaySize");
         if (v != null) {
             var n = port.runtime.As3.toInt(v);
-            if (SIZES.indexOf(n) >= 0) return n;
+            if (SIZES.indexOf(n) >= 0) return cachedSize = n;
         }
-        return 100;
+        return cachedSize = 100;
     }
 
     static function set_size(percent:Int):Int {
+        cachedSize = SIZES.indexOf(percent) >= 0 ? percent : 100;
         ModSettings.setValue("inputDisplaySize", percent);
         layout();
-        return size;
+        return cachedSize;
     }
 
     static function get_others():Int {
+        if (cachedOthers >= 0) return cachedOthers;
         var v:Dynamic = ModSettings.value("inputDisplayOthers");
         if (v == null) {
-            return ModSettings.flag("inputDisplayOpponents", false) ? 2 : 0;
+            return cachedOthers = (ModSettings.flag("inputDisplayOpponents", false) ? 2 : 0);
         }
         var n = port.runtime.As3.toInt(v);
-        return n < 0 ? 0 : (n > 2 ? 2 : n);
+        return cachedOthers = (n < 0 ? 0 : (n > 2 ? 2 : n));
     }
 
     static function set_others(mode:Int):Int {
+        cachedOthers = mode < 0 ? 0 : (mode > 2 ? 2 : mode);
         ModSettings.setValue("inputDisplayOthers", mode);
         var i = order.length - 1;
         while (i >= 0) {
@@ -172,7 +194,7 @@ class InputDisplay {
             i--;
         }
         layout();
-        return others;
+        return cachedOthers;
     }
 
     static function panelFor(state:Dynamic):Null<InputPanel> {
@@ -248,9 +270,16 @@ class InputDisplay {
         }
     }
 
+    static final BOX_MAT:flash.geom.Matrix = new flash.geom.Matrix();
+    static final PANEL_W:Float = 6 * (CELL + GAP) - GAP + PAD * 2;
+    static final PANEL_H:Float = 3 * (CELL + GAP) - GAP + PAD * 2 + TITLE;
+    static final traceInputEnv:Bool = Sys.getEnv("BH_PORT_TRACE_INPUT") == "1";
+
+    @:access(flash.display.DisplayObject)
     static function dim(core:Dynamic):Void {
         if (root == null || !root.visible || stage == null || order.length == 0) return;
-        var bodies:Array<Rectangle> = [];
+        bodiesSeen.resize(0);
+        var bodyCount = 0;
         try {
             var players:Dynamic = core.mEntities;
             var count = players != null ? port.runtime.As3.toInt(players.length) : 0;
@@ -260,29 +289,44 @@ class InputDisplay {
                 if (bodyObj != null && Std.isOfType(bodyObj, DisplayObject3D)) {
                     var body:DisplayObject3D = cast bodyObj;
                     if (port.runtime.As3.toBool(body.isActive) && body.parent != null) {
-                        var feet:Point = body.localToGlobal(new Point(0, 0), null);
-                        var head:Point = body.localToGlobal(new Point(0, -160), null);
-                        var side:Point = body.localToGlobal(new Point(55, 0), null);
+                        var feet:Point = body.localToGlobal(PT_FEET_IN, PT_FEET_OUT);
+                        var head:Point = body.localToGlobal(PT_HEAD_IN, PT_HEAD_OUT);
+                        var side:Point = body.localToGlobal(PT_SIDE_IN, PT_SIDE_OUT);
                         var half = Math.abs(side.x - feet.x);
                         if (feet.y > head.y && half > 0) {
-                            bodies.push(new Rectangle(feet.x - half, head.y, half * 2, feet.y - head.y));
+                            var r = bodyCount < rectPool.length ? rectPool[bodyCount] : null;
+                            if (r == null) {
+                                r = new Rectangle();
+                                rectPool.push(r);
+                            }
+                            r.setTo(feet.x - half, head.y, half * 2, feet.y - head.y);
+                            bodiesSeen.push(r);
+                            bodyCount++;
                         }
                     }
                 }
             }
         } catch (_:Dynamic) {}
-        bodiesSeen = bodies;
         for (p in order) {
             var box = p.box;
-            var area = box.getBounds(stage);
+            var m = box.__concatenatedInto(BOX_MAT);
+            var x0 = m.tx;
+            var y0 = m.ty;
+            var x1 = m.a * PANEL_W + m.c * PANEL_H + m.tx;
+            var y1 = m.b * PANEL_W + m.d * PANEL_H + m.ty;
+            var ax0 = x0 < x1 ? x0 : x1;
+            var ax1 = x0 < x1 ? x1 : x0;
+            var ay0 = y0 < y1 ? y0 : y1;
+            var ay1 = y0 < y1 ? y1 : y0;
             var covered = false;
-            for (b in bodies) {
-                if (area.intersects(b)) {
+            for (b in bodiesSeen) {
+                if (ax0 < b.x + b.width && ax1 > b.x && ay0 < b.y + b.height && ay1 > b.y) {
                     covered = true;
                     break;
                 }
             }
-            box.alpha = covered ? DIM : 1.0;
+            var targetAlpha = covered ? DIM : 1.0;
+            if (box.alpha != targetAlpha) box.alpha = targetAlpha;
         }
     }
 
@@ -357,7 +401,7 @@ class InputDisplay {
         var changed:UInt = (p.bits ^ bits) & 0x3DF;
         if (changed == 0) return;
         p.bits = bits;
-        if (logged < 40) {
+        if (traceInputEnv && logged < 40) {
             logged++;
             Platform.log("input display: " + p.title.text + " shows 0x" + StringTools.hex(bits));
         }

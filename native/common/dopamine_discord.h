@@ -14,6 +14,9 @@ int dopamine_platform_discord_read(intptr_t handle, void *buf, int max_len, int 
 void dopamine_platform_discord_close(intptr_t handle);
 uint32_t dopamine_platform_discord_pid(void);
 void dopamine_platform_discord_sleep_ms(int ms);
+/* Block until woken by dopamine_platform_discord_wake() or timeout_ms expires (<0 = indefinite). */
+void dopamine_platform_discord_wait(int timeout_ms);
+void dopamine_platform_discord_wake(void);
 void dopamine_platform_discord_lock(void);
 void dopamine_platform_discord_unlock(void);
 int dopamine_platform_discord_start_thread(void (*entry)(void));

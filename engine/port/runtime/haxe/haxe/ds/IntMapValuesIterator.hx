@@ -6,17 +6,14 @@ class IntMapValuesIterator<T> {
    var keys:Array<String>;
    var index:Int = 0;
    #if hl
-   var table:port.runtime.HashTable.IntTable;
-   var intKeys:Array<Int>;
+   var nativeValues:hl.NativeArray<Dynamic>;
    #end
 
    public function new(h:Dynamic) {
       this.h = h;
       #if hl
       if (Std.isOfType(h, port.runtime.HashTable.IntTable)) {
-         table = cast h;
-         intKeys = table.intKeys();
-         keys = table.otherKeys();
+         nativeValues = (cast h : port.runtime.HashTable.IntTable).valuesNative();
          return;
       }
       #end
@@ -25,17 +22,14 @@ class IntMapValuesIterator<T> {
 
    public function hasNext():Bool {
       #if hl
-      if (table != null) return index < intKeys.length + keys.length;
+      if (nativeValues != null) return index < nativeValues.length;
       #end
       return index < keys.length;
    }
 
    public function next():T {
       #if hl
-      if (table != null) {
-         var i = index++;
-         return i < intKeys.length ? table.get(intKeys[i]) : table.getValue(keys[i - intKeys.length]);
-      }
+      if (nativeValues != null) return nativeValues[index++];
       #end
       return Reflect.field(h, keys[index++]);
    }
