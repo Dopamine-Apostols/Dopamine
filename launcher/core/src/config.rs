@@ -750,13 +750,10 @@ fn symlink_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
     if status.status.success() {
         Ok(())
     } else {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Other,
-            format!(
-                "New-Item Junction failed: {}",
-                String::from_utf8_lossy(&status.stderr).trim()
-            ),
-        ))
+        Err(std::io::Error::other(format!(
+            "New-Item Junction failed: {}",
+            String::from_utf8_lossy(&status.stderr).trim()
+        )))
     }
 }
 
