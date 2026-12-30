@@ -819,6 +819,16 @@ pub fn secondary_button(
     )
 }
 
+/// Destructive action: team-red plate with white text (Uninstall).
+pub fn danger_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    min_size: Vec2,
+    enabled: bool,
+) -> egui::Response {
+    plate_button(ui, label, TEAM_RED, 13.5, min_size, enabled, false, false)
+}
+
 /// Option chip in a row of presets: white, or cyan with the pink shadow when selected.
 pub fn choice_button(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
     plate_button(

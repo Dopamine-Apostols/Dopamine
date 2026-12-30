@@ -6,6 +6,7 @@ use crate::config::{
 use crate::platform::PlatformLauncher;
 use crate::runner::{stream_command, TaskEvent, TaskRunner, WakeFn};
 use crate::theme;
+use crate::uninstaller::{resolve_uninstall_plan, UninstallPlan};
 use crate::updater::{
     check_for_updates_in, cleanup_stale_old_binary, detect_installed_version_for,
     https_download_file, https_get_text, is_installer_asset_name, set_executable_0755,
@@ -65,6 +66,10 @@ pub struct StudioApp<P: PlatformLauncher> {
     pub(crate) update_rebuild_client_opt: bool,
     pub(crate) update_ready_to_restart: bool,
     pub(crate) active_is_update: bool,
+    pub(crate) uninstall_plan: UninstallPlan,
+    pub(crate) uninstall_confirm_open: bool,
+    pub(crate) uninstall_purge_data: bool,
+    pub(crate) uninstall_error: Option<String>,
 }
 
 impl<P: PlatformLauncher> StudioApp<P> {
@@ -104,6 +109,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
         let mods = scan_mods(&data_root);
         let (installed_version, install_mode) =
             detect_installed_version_for(&root, &data_root, in_flatpak);
+        let uninstall_plan = resolve_uninstall_plan(platform.os_id(), &root, in_flatpak);
 
         Self {
             platform,
@@ -139,6 +145,10 @@ impl<P: PlatformLauncher> StudioApp<P> {
             update_rebuild_client_opt: false,
             update_ready_to_restart: false,
             active_is_update: false,
+            uninstall_plan,
+            uninstall_confirm_open: false,
+            uninstall_purge_data: false,
+            uninstall_error: None,
         }
     }
 
@@ -185,6 +195,8 @@ impl<P: PlatformLauncher> StudioApp<P> {
             detect_installed_version_for(&self.root, &self.data_root, self.in_flatpak);
         self.installed_version = ver;
         self.install_mode = mode;
+        self.uninstall_plan =
+            resolve_uninstall_plan(self.platform.os_id(), &self.root, self.in_flatpak);
     }
 
     fn sync_extra_args(&mut self) {
@@ -513,6 +525,13 @@ impl<P: PlatformLauncher> StudioApp<P> {
                 i.key_pressed(egui::Key::F10),
             )
         });
+        if self.uninstall_confirm_open {
+            if back {
+                self.uninstall_confirm_open = false;
+                self.uninstall_error = None;
+            }
+            return;
+        }
         if back && self.tab != Tab::Dashboard {
             self.tab = Tab::Dashboard;
         }
@@ -812,6 +831,9 @@ mod tests {
         app.root = PathBuf::from("/app/share/dopaminebh");
         app.data_root = PathBuf::from("/tmp/dopamine-flatpak-data");
         app.install_mode = "Flatpak sandbox".to_string();
+        app.uninstall_plan =
+            resolve_uninstall_plan(app.platform.os_id(), &app.root, app.in_flatpak);
+        assert!(matches!(app.uninstall_plan, UninstallPlan::Flatpak { .. }));
         app.update_check = Some(UpdateCheckResult {
             repo: "Dopamine-Apostols/Dopamine".to_string(),
             installed_version: "v0.9.8".to_string(),
@@ -903,6 +925,162 @@ mod tests {
             });
             assert!(!out.shapes.is_empty(), "tab {tab:?} produced no shapes");
         }
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn updates_tab_renders_uninstall_states_and_confirmation_dialog_headlessly() {
+        let base = std::env::temp_dir().join(format!(
+            "dopamine_studio_uninstall_ui_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).expect("create temp root");
+        let script = base.join("uninstall-dopaminebh.sh");
+        fs::write(&script, "#!/usr/bin/env bash\n").expect("write script");
+
+        let ctx = egui::Context::default();
+        apply_theme(&ctx, theme::CYAN);
+        let mut app = StudioApp::new(DummyPlatform);
+        app.root = base.clone();
+        app.data_root = base.clone();
+        app.in_flatpak = false;
+        app.tab = Tab::Updates;
+
+        // Standard installed state with script present and confirmation dialog closed/open.
+        app.uninstall_plan = resolve_uninstall_plan("linux", &base, false);
+        assert!(matches!(app.uninstall_plan, UninstallPlan::Script { .. }));
+        for open in [false, true] {
+            app.uninstall_confirm_open = open;
+            let mut out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::Vec2::new(1100.0, 900.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| app.ui_updates(ui, ctx));
+                },
+            );
+            if open {
+                // Anchored egui areas measure on frame 1 and paint centered on frame 2.
+                out = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::Vec2::new(1100.0, 900.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| app.ui_updates(ui, ctx));
+                    },
+                );
+            }
+            assert!(
+                !out.shapes.is_empty(),
+                "uninstall dialog open={open} produced no shapes"
+            );
+            if open {
+                let mut texts = String::new();
+                fn gather_text(shape: &egui::Shape, buf: &mut String) {
+                    match shape {
+                        egui::Shape::Text(t) => {
+                            buf.push_str(t.galley.text());
+                            buf.push('\n');
+                        }
+                        egui::Shape::Vec(v) => v.iter().for_each(|s| gather_text(s, buf)),
+                        _ => {}
+                    }
+                }
+                for c in &out.shapes {
+                    gather_text(&c.shape, &mut texts);
+                }
+                assert!(
+                    texts.contains("UNINSTALL DOPAMINEBH?"),
+                    "missing confirmation heading in dialog: {texts}"
+                );
+                assert!(
+                    texts.contains("Steam and Brawlhalla"),
+                    "missing Steam/Brawlhalla safety notice in dialog: {texts}"
+                );
+            }
+        }
+
+        // Escape dismisses the confirmation dialog without switching tabs.
+        assert!(app.uninstall_confirm_open);
+        let esc_raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(1100.0, 720.0),
+            )),
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(esc_raw, |ctx| app.handle_shortcuts(ctx));
+        assert!(!app.uninstall_confirm_open);
+        assert_eq!(app.tab, Tab::Updates);
+
+        // macOS dialog with separate data directory renders cleanly.
+        let mac_data = base.join("AppSupport");
+        fs::create_dir_all(&mac_data).expect("create mac data dir");
+        fs::write(base.join("Uninstall DopamineBH.command"), "#!/bin/bash\n")
+            .expect("write mac script");
+        app.uninstall_plan = crate::uninstaller::resolve_uninstall_plan_with_data_dir(
+            "macos",
+            &base,
+            false,
+            Some(&mac_data),
+        );
+        app.uninstall_confirm_open = true;
+        let mac_out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::new(1100.0, 720.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| app.ui_updates(ui, ctx));
+            },
+        );
+        assert!(!mac_out.shapes.is_empty());
+
+        // Unavailable (git checkout) state renders cleanly.
+        let _ = fs::remove_file(&script);
+        fs::create_dir_all(base.join(".git")).expect("create .git");
+        app.uninstall_confirm_open = false;
+        app.uninstall_plan = resolve_uninstall_plan("linux", &base, false);
+        assert!(matches!(
+            app.uninstall_plan,
+            UninstallPlan::Unavailable {
+                is_git_checkout: true,
+                ..
+            }
+        ));
+        let unavail_out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::new(1100.0, 720.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| app.ui_updates(ui, ctx));
+            },
+        );
+        assert!(!unavail_out.shapes.is_empty());
 
         let _ = fs::remove_dir_all(&base);
     }

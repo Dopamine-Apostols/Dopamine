@@ -12,6 +12,7 @@ pub mod runner;
 pub mod theme;
 #[cfg(feature = "gui")]
 pub(crate) mod ui;
+pub mod uninstaller;
 pub mod updater;
 
 #[cfg(feature = "gui")]
