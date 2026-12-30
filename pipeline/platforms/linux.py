@@ -17,6 +17,79 @@ from pipeline import paths
 
 from .base import LaunchBlocked, PlatformBackend, RunCmdFn
 
+FLATPAK_PREBUILT_WINE_AUDIO_DIR = Path("/app/lib/dopaminebh/wine-audio")
+WINE_AUDIO_PE_FILES = ("Adobe AIR.dll", "DopamineBH-Audio.exe")
+
+
+def _install_wine_audio_wrapper(out_dir: Path) -> Path:
+    """Write the executable headless Wine/Proton audio helper wrapper into `out_dir`."""
+    helper_wrapper = out_dir / "dopamine-audio-helper"
+    helper_wrapper.write_text(WINE_HELPER_WRAPPER, encoding="utf-8")
+    helper_wrapper.chmod(0o755)
+    return helper_wrapper
+
+
+def _remove_stale_winelib_audio(wine_dir: Path) -> None:
+    for stale in (
+        wine_dir / "DopamineBH-Audio.exe.so",
+        wine_dir / "dopamine_air.dll.so",
+        wine_dir / "x86_64-unix" / "dopamine_air.dll.so",
+    ):
+        stale.unlink(missing_ok=True)
+
+
+def compile_mingw_wine_audio(
+    mingw_gcc: str,
+    native_dir: Path,
+    wine_dir: Path,
+    run_cmd: RunCmdFn,
+    cwd: Path,
+    *,
+    cmd_prefix: Sequence[str] = (),
+) -> tuple[Path, Path]:
+    """Cross-compile standalone Windows x86_64 PE audio helper + Adobe AIR.dll via mingw-w64."""
+    common_dir = native_dir / "common"
+    linux_dir = native_dir / "linux"
+    wine_dir.mkdir(parents=True, exist_ok=True)
+    _remove_stale_winelib_audio(wine_dir)
+    air_pe = wine_dir / "Adobe AIR.dll"
+    helper_exe = wine_dir / "DopamineBH-Audio.exe"
+    run_cmd(
+        [
+            *cmd_prefix,
+            mingw_gcc, "-O2", "-shared", "-static-libgcc",
+            f"-I{common_dir}",
+            str(common_dir / "dopamine_fre.c"),
+            "-o", str(air_pe),
+        ],
+        cwd=cwd,
+    )
+    run_cmd(
+        [
+            *cmd_prefix,
+            mingw_gcc, "-O2", "-static-libgcc",
+            f"-I{common_dir}",
+            str(linux_dir / "audio_helper_linux_wine.c"),
+            "-lole32", "-lws2_32",
+            "-o", str(helper_exe),
+        ],
+        cwd=cwd,
+    )
+    return air_pe, helper_exe
+
+
+def _install_prebuilt_flatpak_wine_audio(out_dir: Path, prebuilt_dir: Path | None = None) -> Path | None:
+    src_dir = FLATPAK_PREBUILT_WINE_AUDIO_DIR if prebuilt_dir is None else prebuilt_dir
+    if not all((src_dir / name).is_file() for name in WINE_AUDIO_PE_FILES):
+        return None
+    wine_dir = out_dir / "wine-audio"
+    wine_dir.mkdir(parents=True, exist_ok=True)
+    _remove_stale_winelib_audio(wine_dir)
+    for name in WINE_AUDIO_PE_FILES:
+        shutil.copy2(src_dir / name, wine_dir / name)
+    return _install_wine_audio_wrapper(out_dir)
+
+
 WINE_HELPER_WRAPPER = """#!/bin/sh
 set -eu
 if [ -f /.flatpak-info ] && command -v flatpak-spawn >/dev/null 2>&1; then
@@ -745,6 +818,11 @@ class LinuxPlatform(PlatformBackend):
         ]
 
     def _build_wine_audio_helper(self, out_dir: Path, native_dir: Path, run_cmd: RunCmdFn, cwd: Path) -> Path | None:
+        if paths.is_flatpak():
+            prebuilt = _install_prebuilt_flatpak_wine_audio(out_dir)
+            if prebuilt is not None:
+                return prebuilt
+
         winegcc = _find_tool("winegcc")
         winebuild = _find_tool("winebuild")
         mingw_gcc = _find_tool("x86_64-w64-mingw32-gcc")
@@ -843,31 +921,13 @@ class LinuxPlatform(PlatformBackend):
             elif mingw_gcc:
                 # Cross-compile standalone Windows x86_64 PE helper + Adobe AIR.dll for Proton/Wine
                 # on immutable distros (e.g. Bazzite) where wine-devel/winegcc is not layered.
-                wine_dir.mkdir(parents=True, exist_ok=True)
-                for stale in (wine_dir / "DopamineBH-Audio.exe.so", wine_dir / "dopamine_air.dll.so"):
-                    stale.unlink(missing_ok=True)
-                air_pe = wine_dir / "Adobe AIR.dll"
-                helper_exe = wine_dir / "DopamineBH-Audio.exe"
-                run_cmd(
-                    [
-                        *cmd_prefix,
-                        mingw_gcc, "-O2", "-shared", "-static-libgcc",
-                        f"-I{common_dir}",
-                        str(common_dir / "dopamine_fre.c"),
-                        "-o", str(air_pe),
-                    ],
-                    cwd=cwd,
-                )
-                run_cmd(
-                    [
-                        *cmd_prefix,
-                        mingw_gcc, "-O2", "-static-libgcc",
-                        f"-I{common_dir}",
-                        str(linux_dir / "audio_helper_linux_wine.c"),
-                        "-lole32", "-lws2_32",
-                        "-o", str(helper_exe),
-                    ],
-                    cwd=cwd,
+                compile_mingw_wine_audio(
+                    mingw_gcc,
+                    staged_src if staged_src is not None else native_dir,
+                    wine_dir,
+                    run_cmd,
+                    cwd,
+                    cmd_prefix=cmd_prefix,
                 )
             else:
                 print(
@@ -881,10 +941,7 @@ class LinuxPlatform(PlatformBackend):
                 shutil.rmtree(staged_src, ignore_errors=True)
 
         # Headless launcher wrapper invoked by native/linux/ane_linux.c
-        helper_wrapper = out_dir / "dopamine-audio-helper"
-        helper_wrapper.write_text(WINE_HELPER_WRAPPER, encoding="utf-8")
-        helper_wrapper.chmod(0o755)
-        return helper_wrapper
+        return _install_wine_audio_wrapper(out_dir)
 
     def build_native_helpers(self, out_dir: Path, native_dir: Path, run_cmd: RunCmdFn, cwd: Path) -> dict[str, Path]:
         out_dir.mkdir(parents=True, exist_ok=True)

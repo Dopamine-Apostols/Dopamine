@@ -33,6 +33,8 @@ FLATPAK_RUNTIME_VERSION = "25.08"
 FLATHUB_REPO_URL = "https://dl.flathub.org/repo/flathub.flatpakrepo"
 STUDIO_BINARY_NAME = "dopamine-studio-linux"
 FLATPAK_BUNDLE_NAME = "DopamineBH-linux-x86_64.flatpak"
+PREBUILT_WINE_AUDIO_REL = Path("prebuilt") / "wine-audio"
+PREBUILT_WINE_AUDIO_FILES = ("Adobe AIR.dll", "DopamineBH-Audio.exe")
 
 collect_payload_files = partial(
     _collect_payload_files,
@@ -47,12 +49,15 @@ __all__ = [
     "FLATHUB_REPO_URL",
     "FORBIDDEN_EXTENSIONS",
     "PAYLOAD_DIRS",
+    "PREBUILT_WINE_AUDIO_FILES",
+    "PREBUILT_WINE_AUDIO_REL",
     "ROOT_FILES",
     "SKIP_DIR_NAMES",
     "SKIP_EXTENSIONS",
     "SKIP_FILE_NAMES",
     "STUDIO_BINARY_NAME",
     "build_flatpak_bundle",
+    "build_prebuilt_wine_audio",
     "collect_payload_files",
     "desktop_path",
     "icon_path",
@@ -190,10 +195,37 @@ def render_staged_manifest(manifest_text: str) -> str:
     return updated
 
 
+def build_prebuilt_wine_audio(root: Path, out_dir: Path) -> Path | None:
+    """Cross-compile our open-source PE Wwise audio helper + Adobe AIR.dll when mingw-w64 is installed."""
+    mingw_gcc = shutil.which("x86_64-w64-mingw32-gcc")
+    if not mingw_gcc:
+        print(
+            "  | note: x86_64-w64-mingw32-gcc not found; Flatpak bundle will not include prebuilt "
+            "Wwise PE audio helpers (install mingw-w64 / gcc-mingw-w64-x86-64 to bundle audio helpers)",
+            flush=True,
+        )
+        return None
+    from pipeline.platforms import linux as linux_platform
+
+    def _run(cmd: list[str], cwd: Path | None = None) -> None:
+        res = subprocess.run(cmd, cwd=cwd)
+        if res.returncode != 0:
+            raise RuntimeError(f"Command failed (exit {res.returncode}): {' '.join(cmd)}")
+
+    root = root.resolve()
+    out_dir = out_dir.resolve()
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    linux_platform.compile_mingw_wine_audio(mingw_gcc, root / "native", out_dir, _run, out_dir)
+    return out_dir
+
+
 def stage_flatpak_context(
     root: Path,
     studio_bin: Path,
     stage_dir: Path,
+    *,
+    prebuilt_wine_audio: Path | None = None,
 ) -> dict[str, object]:
     """Stage a strictly hygiene-checked open-source directory for `flatpak-builder`."""
     root = root.resolve()
@@ -221,6 +253,14 @@ def stage_flatpak_context(
     for item in sorted(packaging_dir(root).iterdir()):
         if item.is_file():
             shutil.copy2(item, pkg_dst / item.name)
+
+    if prebuilt_wine_audio is not None:
+        prebuilt_src = prebuilt_wine_audio.resolve()
+        if all((prebuilt_src / name).is_file() for name in PREBUILT_WINE_AUDIO_FILES):
+            prebuilt_dst = stage_dir / PREBUILT_WINE_AUDIO_REL
+            prebuilt_dst.mkdir(parents=True, exist_ok=True)
+            for name in PREBUILT_WINE_AUDIO_FILES:
+                shutil.copy2(prebuilt_src / name, prebuilt_dst / name)
 
     staged_manifest = stage_dir / f"{FLATPAK_APP_ID}.yml"
     manifest_src = manifest_path(root).read_text(encoding="utf-8")
@@ -369,7 +409,13 @@ def build_flatpak_bundle(
     build_dir = flatpak_work / "build-dir"
     repo_dir = flatpak_work / "repo"
     state_dir = flatpak_work / ".flatpak-builder"
-    staged = stage_flatpak_context(root, studio_bin, stage_dir)
+    prebuilt_wine_audio = build_prebuilt_wine_audio(root, flatpak_work / "prebuilt-wine-audio")
+    staged = stage_flatpak_context(
+        root,
+        studio_bin,
+        stage_dir,
+        prebuilt_wine_audio=prebuilt_wine_audio,
+    )
     staged_manifest = Path(staged["manifest"])
     print(
         f"Staged {staged['file_count']} files "

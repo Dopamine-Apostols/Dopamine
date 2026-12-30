@@ -234,6 +234,11 @@ def cmd_setup(args: argparse.Namespace) -> int:
 
 
 def cmd_build(args: argparse.Namespace) -> int:
+    if getattr(args, "helpers_only", False):
+        out = (args.out or (data_root() / "build" / "client")).resolve()
+        helpers = build_client.build_native_helpers(out)
+        print("Native helpers ready:", {k: str(v) for k, v in helpers.items()})
+        return 0
     try:
         build_client.build_all(game_dir=args.game, work_dir=args.work, out_dir=args.out, force=args.force)
         return 0
@@ -779,6 +784,11 @@ def main(argv: list[str] | None = None) -> int:
     p_bld.add_argument("--work", type=Path, default=None)
     p_bld.add_argument("--out", type=Path, default=None)
     p_bld.add_argument("--force", action="store_true")
+    p_bld.add_argument(
+        "--helpers-only",
+        action="store_true",
+        help="Rebuild only native helpers (FRE shim, Steam helper, and audio helper) without recompiling the client",
+    )
 
     p_run = sub.add_parser("run", help="Launch built DopamineBH native client")
     p_run.add_argument("--game", type=Path, default=None)

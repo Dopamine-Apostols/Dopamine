@@ -692,6 +692,14 @@ fn absolutize_install_dir(dir: &Path) -> PathBuf {
     }
 }
 
+pub fn should_rebuild_audio_helper(install_dir: &Path, with_wine: bool, wine_ready: bool) -> bool {
+    if !with_wine || !wine_ready {
+        return false;
+    }
+    let client_dir = install_dir.join("build").join("client");
+    client_dir.join("DopamineBH").is_file() && !client_dir.join("dopamine-audio-helper").is_file()
+}
+
 pub fn run_full_install(
     payload: &[u8],
     mut opts: InstallOptions,
@@ -804,6 +812,60 @@ pub fn run_full_install(
                 prereqs.missing_dev_libs.join(", ")
             ),
         );
+    }
+
+    if opts.with_wine && !prereqs.wine_ready {
+        emit_log(
+            &tx,
+            format!(
+                "Warning: Wine audio toolchain incomplete (missing: {}); game audio will stay muted until installed and `python3 dopamine.py build --helpers-only` is run.",
+                prereqs.wine_missing.join(", ")
+            ),
+        );
+    }
+
+    if should_rebuild_audio_helper(&opts.common.install_dir, opts.with_wine, prereqs.wine_ready) {
+        if let Some(ref py) = python_exe {
+            emit_log(
+                &tx,
+                "Existing client found without audio helper; building Wwise audio helper (`dopamine.py build --helpers-only`)...",
+            );
+            let mut extra_env = vec![
+                ("PYTHONUTF8", "1".to_string()),
+                ("PYTHONIOENCODING", "utf-8:replace".to_string()),
+            ];
+            if let Some(p) = refreshed_linux_path() {
+                extra_env.push(("PATH", p));
+            }
+            match run_cmd_logged(
+                py,
+                &[
+                    "-u".to_string(),
+                    opts.common
+                        .install_dir
+                        .join("dopamine.py")
+                        .to_string_lossy()
+                        .to_string(),
+                    "build".to_string(),
+                    "--helpers-only".to_string(),
+                ],
+                Some(&opts.common.install_dir),
+                &extra_env,
+                &tx,
+            ) {
+                Ok(0) => emit_log(&tx, "Wwise audio helper built cleanly."),
+                Ok(code) => emit_log(
+                    &tx,
+                    format!(
+                        "Warning (optional Wine audio): `dopamine.py build --helpers-only` exited with code {code}."
+                    ),
+                ),
+                Err(e) => emit_log(
+                    &tx,
+                    format!("Warning (optional Wine audio): failed to build audio helper: {e}"),
+                ),
+            }
+        }
     }
 
     // Step 3: Bootstrap portable .tools/ toolchain
@@ -1118,5 +1180,31 @@ mod tests {
         assert!(
             uninstall.contains("if [ -d \"$INSTALL_DIR\" ] && [ -f \"$INSTALL_DIR/dopamine.py\" ]")
         );
+    }
+
+    #[test]
+    fn should_rebuild_audio_helper_only_when_client_lacks_helper() {
+        let base = std::env::temp_dir().join(format!(
+            "dopamine_linux_audio_helper_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let client_dir = base.join("build").join("client");
+        fs::create_dir_all(&client_dir).expect("mkdir client");
+
+        // Fresh install without DopamineBH yet -> let Build Client handle it.
+        assert!(!should_rebuild_audio_helper(&base, true, true));
+
+        // Existing client without dopamine-audio-helper -> rebuild when Wine is enabled and ready.
+        fs::write(client_dir.join("DopamineBH"), b"ELF").expect("write client");
+        assert!(should_rebuild_audio_helper(&base, true, true));
+        assert!(!should_rebuild_audio_helper(&base, false, true));
+        assert!(!should_rebuild_audio_helper(&base, true, false));
+
+        // Once dopamine-audio-helper exists, skip rebuilding.
+        fs::write(client_dir.join("dopamine-audio-helper"), b"#!/bin/sh\n").expect("write helper");
+        assert!(!should_rebuild_audio_helper(&base, true, true));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

@@ -57,7 +57,8 @@ modules:
         sha256: 27e55cf7083913bfb6826ca78cde9de7647cded648d35f24163f2d31bb9f51cd
 
   # Open-source DopamineBH payload + prebuilt dopamine-studio-linux binary.
-  # install_payload.py enforces pipeline.installer_common.collect_payload_files hygiene checks.
+  # install_payload.py enforces pipeline.installer_common.collect_payload_files hygiene checks
+  # and installs optional prebuilt PE Wwise audio helpers (prebuilt/wine-audio) under /app/lib/dopaminebh/wine-audio.
   - name: dopaminebh
     buildsystem: simple
     build-commands:

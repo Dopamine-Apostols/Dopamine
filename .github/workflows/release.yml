@@ -154,7 +154,7 @@ jobs:
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           sudo apt-get update
-          sudo apt-get install -y flatpak flatpak-builder appstream desktop-file-utils
+          sudo apt-get install -y flatpak flatpak-builder appstream desktop-file-utils gcc-mingw-w64-x86-64
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y flathub org.freedesktop.Sdk//25.08
 
@@ -191,6 +191,8 @@ jobs:
             test -x /app/share/dopaminebh/dopamine-studio-linux
             ! ldd /app/share/dopaminebh/dopamine-studio-linux | grep -F "not found"
             test -f /app/share/dopaminebh/dopamine.py
+            test -f /app/lib/dopaminebh/wine-audio/DopamineBH-Audio.exe
+            test -f "/app/lib/dopaminebh/wine-audio/Adobe AIR.dll"
           '
           flatpak run --command=python3 io.github.dopamine_apostols.DopamineBH - <<'PY'
           import pathlib, sys

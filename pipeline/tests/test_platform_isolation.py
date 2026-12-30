@@ -367,6 +367,38 @@ class TestLinuxWineAudioHelper(unittest.TestCase):
         self.assertIn("-fno-strict-aliasing", lin.hashlink_base_flags(Path("/tmp/hl"), "x86_64"))
         self.assertIn("-fno-strict-aliasing", lin.hlc_compile_flags(Path("/tmp/c"), Path("/tmp/hl"), "gcc"))
 
+    def test_flatpak_uses_prebuilt_wine_audio_without_host_compiler(self) -> None:
+        from pipeline.platforms import linux as linux_plat
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            prebuilt = d / "prebuilt"
+            prebuilt.mkdir()
+            (prebuilt / "Adobe AIR.dll").write_bytes(b"MZ_AIR")
+            (prebuilt / "DopamineBH-Audio.exe").write_bytes(b"MZ_AUDIO")
+
+            out = d / "client"
+            stale_unix = out / "wine-audio" / "x86_64-unix"
+            stale_unix.mkdir(parents=True)
+            (out / "wine-audio" / "DopamineBH-Audio.exe.so").write_bytes(b"ELF")
+            (out / "wine-audio" / "dopamine_air.dll.so").write_bytes(b"ELF")
+            (stale_unix / "dopamine_air.dll.so").write_bytes(b"ELF")
+
+            plat = platforms.get_platform("Linux", "x86_64")
+            with mock.patch.object(paths, "is_flatpak", return_value=True), \
+                    mock.patch.object(linux_plat, "FLATPAK_PREBUILT_WINE_AUDIO_DIR", prebuilt), \
+                    mock.patch.object(linux_plat, "_find_tool", return_value=None):
+                wrapper = plat._build_wine_audio_helper(out, ROOT / "native", lambda *a, **kw: None, out)
+
+            self.assertEqual(wrapper, out / "dopamine-audio-helper")
+            self.assertTrue(wrapper.is_file())
+            self.assertTrue(os.access(wrapper, os.X_OK))
+            self.assertEqual((out / "wine-audio" / "Adobe AIR.dll").read_bytes(), b"MZ_AIR")
+            self.assertEqual((out / "wine-audio" / "DopamineBH-Audio.exe").read_bytes(), b"MZ_AUDIO")
+            self.assertFalse((out / "wine-audio" / "DopamineBH-Audio.exe.so").exists())
+            self.assertFalse((out / "wine-audio" / "dopamine_air.dll.so").exists())
+            self.assertFalse((stale_unix / "dopamine_air.dll.so").exists())
+
 class TestStudioUiAssets(unittest.TestCase):
     """Bespoke Sans comes from Fontshare at setup; press-kit art stays in the ignored ui-assets/."""
 

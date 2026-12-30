@@ -522,6 +522,93 @@ class TestFlatpakPackaging(unittest.TestCase):
             stderr=mock.ANY,
         )
 
+    def test_flatpak_prebuilt_wine_audio_staging_and_install(self) -> None:
+        import contextlib
+        import importlib.util
+        import io
+        from unittest import mock
+        from pipeline import installer_flatpak
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            fake_studio = d / "dopamine-studio-linux"
+            fake_studio.write_bytes(b"\x7fELF_FAKE_STUDIO")
+            prebuilt = d / "prebuilt-src"
+            prebuilt.mkdir()
+            (prebuilt / "Adobe AIR.dll").write_bytes(b"MZ_AIR")
+            (prebuilt / "DopamineBH-Audio.exe").write_bytes(b"MZ_AUDIO")
+
+            stage_dir = d / "stage"
+            staged = installer_flatpak.stage_flatpak_context(
+                ROOT,
+                fake_studio,
+                stage_dir,
+                prebuilt_wine_audio=prebuilt,
+            )
+            self.assertTrue((stage_dir / "prebuilt" / "wine-audio" / "Adobe AIR.dll").is_file())
+            self.assertTrue((stage_dir / "prebuilt" / "wine-audio" / "DopamineBH-Audio.exe").is_file())
+
+            spec = importlib.util.spec_from_file_location(
+                "install_payload",
+                ROOT / "packaging" / "flatpak" / "install_payload.py",
+            )
+            assert spec is not None and spec.loader is not None
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+
+            prefix = d / "app"
+            stats = mod.install_flatpak_tree(
+                stage_dir,
+                stage_dir / "dopamine-studio-linux",
+                prefix,
+            )
+            self.assertEqual(stats["file_count"], staged["file_count"])
+            self.assertEqual(stats["wine_audio_bundled"], 2)
+            self.assertTrue((prefix / "lib" / "dopaminebh" / "wine-audio" / "Adobe AIR.dll").is_file())
+            self.assertTrue((prefix / "lib" / "dopaminebh" / "wine-audio" / "DopamineBH-Audio.exe").is_file())
+            for p in (prefix / "share" / "dopaminebh").rglob("*"):
+                if p.is_file() and p.name != "dopamine-studio-linux":
+                    self.assertNotIn(p.suffix.lower(), installer_flatpak.FORBIDDEN_EXTENSIONS)
+
+            # build_prebuilt_wine_audio skips cleanly when mingw-w64 is absent.
+            with mock.patch("shutil.which", return_value=None), contextlib.redirect_stdout(io.StringIO()):
+                self.assertIsNone(installer_flatpak.build_prebuilt_wine_audio(ROOT, d / "no-mingw"))
+
+            # build_prebuilt_wine_audio compiles both PE binaries via x86_64-w64-mingw32-gcc.
+            calls: list[list[str]] = []
+
+            def fake_run(cmd: list[str], cwd: Path | None = None):
+                calls.append(cmd)
+                Path(cmd[cmd.index("-o") + 1]).write_bytes(b"MZ")
+                return mock.Mock(returncode=0)
+
+            with mock.patch("shutil.which", return_value="/usr/bin/x86_64-w64-mingw32-gcc"), \
+                    mock.patch("subprocess.run", side_effect=fake_run):
+                out_dir = installer_flatpak.build_prebuilt_wine_audio(ROOT, d / "with-mingw")
+            self.assertEqual(out_dir, (d / "with-mingw").resolve())
+            self.assertEqual(len(calls), 2)
+            self.assertTrue(all("-static-libgcc" in c for c in calls))
+            self.assertTrue(((d / "with-mingw") / "Adobe AIR.dll").is_file())
+            self.assertTrue(((d / "with-mingw") / "DopamineBH-Audio.exe").is_file())
+
+    def test_build_helpers_only_cli_flag(self) -> None:
+        import contextlib
+        import io
+        from unittest import mock
+        import dopamine
+        from pipeline import build_client
+
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "client"
+            with mock.patch.object(
+                build_client,
+                "build_native_helpers",
+                return_value={"audio_helper": out / "dopamine-audio-helper"},
+            ) as m, contextlib.redirect_stdout(io.StringIO()):
+                rc = dopamine.main(["build", "--helpers-only", "--out", str(out)])
+            self.assertEqual(rc, 0)
+            m.assert_called_once_with(out.resolve())
+
 
 if __name__ == "__main__":
     unittest.main()
