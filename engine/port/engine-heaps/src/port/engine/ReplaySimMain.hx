@@ -21,15 +21,20 @@ class ReplaySimMain {
 			run();
 		} catch (e:Dynamic) {
 			Sys.println("replay-sim: stopped by an error: " + e + "\n" + haxe.CallStack.toString(haxe.CallStack.exceptionStack()));
-			Sys.exit(3);
+			exit(3);
 		}
+	}
+
+	static function exit(code:Int):Void {
+		try port.runtime.swf.SwfSpill.shutdown() catch (_:Dynamic) {}
+		Sys.exit(code);
 	}
 
 	static function run():Void {
 		var args = Sys.args();
 		if (args.length < 2) {
 			Sys.println("usage: replay-sim <replay file> <output .json|.jsonl>");
-			Sys.exit(2);
+			exit(2);
 		}
 		var replayPath = args[0];
 		var outPath = args[1];
@@ -168,7 +173,7 @@ class ReplaySimMain {
 		var simMs = Std.int((haxe.Timer.stamp() - simStart) * 1000);
 		Sys.println("replay-sim: " + name + ": " + match.events.length + " events, " + moments.length
 			+ " moments, boot " + Std.int(bootMs) + " ms, sim " + simMs + " ms -> " + outPath);
-		Sys.exit(0);
+		exit(0);
 	}
 
 	static function focused():String {
@@ -191,6 +196,6 @@ class ReplaySimMain {
 		try {
 			write(outPath, haxe.Json.stringify({format: "dopamine-replay-sim", replay: name, error: why}) + "\n");
 		} catch (_:Dynamic) {}
-		Sys.exit(1);
+		exit(1);
 	}
 }
