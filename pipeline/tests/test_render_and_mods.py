@@ -380,7 +380,10 @@ class TestModRuntimeHooks(unittest.TestCase):
             _helpers.ensure_engine_tools_path()
             import nc_layer  # type: ignore
 
-            with mock.patch.object(nc_layer, "GAME_PATCHES", fake_patches):
+            with (
+                mock.patch.object(nc_layer, "GAME_PATCHES", fake_patches),
+                mock.patch.object(build_client, "_apply_metal_lib_overlays"),
+            ):
                 overlay = build_client.assemble_official_overlay(
                     work_dir, game_src, stubs_dir, rt_dir, {"var_1": "var_1"}
                 )
