@@ -673,6 +673,35 @@ pub fn run_full_install(payload: &'static [u8], opts: InstallOptions, tx: Sender
         return;
     }
 
+    let default_renderer = if is_apple_silicon() {
+        "metal"
+    } else {
+        "opengl"
+    };
+    if let Err(e) = dopamine_launcher_core::config::apply_telemetry_opt_in(
+        &resources_dir,
+        default_renderer,
+        "async-helper",
+        opts.common.telemetry_opt_in,
+    ) {
+        emit_log(
+            &tx,
+            format!("Warning: failed to write dopamine-config.json ({e})"),
+        );
+    } else {
+        emit_log(
+            &tx,
+            format!(
+                "Anonymous performance telemetry: {}",
+                if opts.common.telemetry_opt_in {
+                    "enabled (opt-in)"
+                } else {
+                    "disabled (default)"
+                }
+            ),
+        );
+    }
+
     if let Err(e) = ad_hoc_codesign(&app_bundle, &tx) {
         send_done(
             false,

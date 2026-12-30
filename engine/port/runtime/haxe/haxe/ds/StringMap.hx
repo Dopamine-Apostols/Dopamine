@@ -8,7 +8,8 @@ class StringMap<T> implements haxe.Constraints.IMap<String, T> {
 
    static inline function isReserved(text:String):Bool {
       #if hl
-      return reserved != null && (cast reserved : port.runtime.HashTable.KeyTable).hasText(text);
+      // StringMap.reserved is never populated on HL; fold out per-access hash probes.
+      return false;
       #else
       return Reflect.hasField(reserved, text);
       #end

@@ -5,7 +5,10 @@ import flash.display.DisplayObjectContainer;
 import flash.display.Stage;
 import flash.geom.Matrix;
 
+@:access(flash.display.DisplayObject)
 class Layers {
+    static final scratchMatrix = new Matrix();
+
     public static function screens():DisplayObjectContainer {
         return UIManager.var_15573;
     }
@@ -22,11 +25,13 @@ class Layers {
                 holder.setChildIndex(layer, at);
             }
         }
-        var m = holder == s ? new Matrix() : holder.transform.concatenatedMatrix.clone();
-        m.invert();
-        var now = layer.transform.matrix;
-        if (now.a != m.a || now.b != m.b || now.c != m.c || now.d != m.d || now.tx != m.tx || now.ty != m.ty) {
-            layer.transform.matrix = m;
+        var m = scratchMatrix;
+        if (holder == s) {
+            m.a = 1.0; m.b = 0.0; m.c = 0.0; m.d = 1.0; m.tx = 0.0; m.ty = 0.0;
+        } else {
+            holder.__concatenatedInto(m);
+            m.invert();
         }
+        layer.__setMatrix(m.a, m.b, m.c, m.d, m.tx, m.ty);
     }
 }

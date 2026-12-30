@@ -74,7 +74,7 @@ class StagingPool {
 		}
 	}
 
-	public static var dynamicBuffers = Sys.getEnv("BH_PORT_DYNAMIC_BUFFERS") == "1";
+	public static var dynamicBuffers = Sys.getEnv("BH_PORT_DYNAMIC_BUFFERS") != "0";
 
 	public static function mapBuffer(res:dx.Resource, data:hl.Bytes, startByte:Int, count:Int):Void {
 		var ptr = res.map(0, startByte == 0 ? WriteDiscard : WriteNoOverwrite, true, null);

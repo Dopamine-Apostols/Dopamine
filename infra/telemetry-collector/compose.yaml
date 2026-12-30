@@ -1,0 +1,49 @@
+version: "3.8"
+
+services:
+  collector:
+    image: ghcr.io/dopamine-apostols/dopamine-telemetry:latest
+    environment:
+      TELEMETRY_DB: /data/telemetry.db
+      TELEMETRY_RATE_LIMIT: "20"
+      TELEMETRY_RATE_WINDOW: "3600"
+      TRUST_PROXY_HEADERS: "1"
+      DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}
+    networks:
+      internal:
+        aliases:
+          - dopamine-telemetry_collector
+    volumes:
+      - telemetry_data:/data
+    read_only: true
+    cap_drop:
+      - ALL
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.hostname == instance-20260808-1700
+      restart_policy:
+        condition: on-failure
+      update_config:
+        order: stop-first
+        failure_action: rollback
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN}
+    networks:
+      - internal
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: on-failure
+
+networks:
+  internal:
+    driver: overlay
+
+volumes:
+  telemetry_data:

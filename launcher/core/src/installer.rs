@@ -44,6 +44,7 @@ pub struct CommonInstallOptions {
     pub install_dir: PathBuf,
     pub install_deps: bool,
     pub bootstrap_toolchain: bool,
+    pub telemetry_opt_in: bool,
 }
 
 impl CommonInstallOptions {
@@ -52,6 +53,7 @@ impl CommonInstallOptions {
             install_dir,
             install_deps: true,
             bootstrap_toolchain: true,
+            telemetry_opt_in: true,
         }
     }
 }
@@ -164,6 +166,8 @@ pub fn parse_cli_args<P: PlatformInstaller>(
             "--silent" => cli.silent = true,
             "--skip-deps" => cli.common.install_deps = false,
             "--skip-toolchain" => cli.common.bootstrap_toolchain = false,
+            "--telemetry-opt-in" => cli.common.telemetry_opt_in = true,
+            "--no-telemetry" => cli.common.telemetry_opt_in = false,
             "--dir" => {
                 i += 1;
                 if i >= args.len() {
@@ -203,11 +207,13 @@ pub fn render_log_box(ui: &mut egui::Ui, logs: &VecDeque<String>, accent: Color3
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            egui::ScrollArea::vertical()
+            let row_h = 16.0_f32;
+            egui::ScrollArea::both()
                 .max_height(height)
                 .stick_to_bottom(true)
-                .show(ui, |ui| {
-                    for line in logs {
+                .show_rows(ui, row_h, logs.len(), |ui, range| {
+                    for idx in range {
+                        let line = &logs[idx];
                         let col = if line.starts_with("ERROR:") || line.starts_with("[err]") {
                             STATUS_ERR
                         } else if line.starts_with("Warning:") || line.starts_with("Note:") {
@@ -217,7 +223,10 @@ pub fn render_log_box(ui: &mut egui::Ui, logs: &VecDeque<String>, accent: Color3
                         } else {
                             TEXT_SECONDARY
                         };
-                        ui.label(RichText::new(line).size(11.5).monospace().color(col));
+                        ui.add(
+                            egui::Label::new(RichText::new(line).size(11.5).monospace().color(col))
+                                .wrap_mode(egui::TextWrapMode::Extend),
+                        );
                     }
                 });
         });
@@ -450,6 +459,20 @@ impl<P: PlatformInstaller> InstallerApp<P> {
                                 });
                                 ui.add_space(10.0);
                                 self.platform.render_options(ui, &mut self.common);
+                                ui.add_space(6.0);
+                                ui.separator();
+                                ui.add_space(4.0);
+                                ui.checkbox(
+                                    &mut self.common.telemetry_opt_in,
+                                    "Share anonymous performance telemetry",
+                                );
+                                ui.label(
+                                    RichText::new(
+                                        "Sends post-session FPS, frame-time percentiles, RSS RAM, CPU%, OS/GPU family, and renderer/audio settings. Never collects Steam IDs, usernames, IPs, paths, or replay data.",
+                                    )
+                                    .size(11.0)
+                                    .color(TEXT_MUTED),
+                                );
                             });
 
                             ui.add_space(14.0);
@@ -765,10 +788,50 @@ mod tests {
         assert_eq!(parsed.common.install_dir, PathBuf::from("/tmp/custom"));
         assert!(!parsed.common.install_deps);
         assert!(!parsed.common.bootstrap_toolchain);
+        assert!(
+            parsed.common.telemetry_opt_in,
+            "installer telemetry option defaults to enabled"
+        );
         assert!(mock.extra_flag_seen);
+
+        let opt_out = parse_cli_args(
+            &mut mock,
+            &["setup".into(), "--silent".into(), "--no-telemetry".into()],
+        )
+        .expect("parse opt-out");
+        assert!(!opt_out.common.telemetry_opt_in);
+
+        let opt_in = parse_cli_args(
+            &mut mock,
+            &[
+                "setup".into(),
+                "--no-telemetry".into(),
+                "--telemetry-opt-in".into(),
+            ],
+        )
+        .expect("parse opt-in");
+        assert!(opt_in.common.telemetry_opt_in);
 
         assert!(parse_cli_args(&mut mock, &["setup".into(), "--dir".into()]).is_err());
         assert!(parse_cli_args(&mut mock, &["setup".into(), "--unknown".into()]).is_err());
+    }
+
+    #[test]
+    fn installer_wizard_defaults_telemetry_on_and_renders_headlessly() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx, Color32::from_rgb(56, 189, 248));
+        let mock = MockInstaller {
+            extra_flag_seen: false,
+            succeed: true,
+        };
+        let common = CommonInstallOptions::with_default_dir(mock.default_install_dir());
+        assert!(common.telemetry_opt_in);
+        let mut app = InstallerApp::new(mock, common);
+        let out = ctx.run(egui::RawInput::default(), |ctx| {
+            app.render_ui(ctx);
+        });
+        assert!(!out.shapes.is_empty());
+        assert!(app.common.telemetry_opt_in);
     }
 
     #[test]

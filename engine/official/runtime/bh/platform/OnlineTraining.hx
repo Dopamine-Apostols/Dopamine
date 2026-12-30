@@ -15,6 +15,7 @@ class OnlineTraining {
     public static var roomId:Int = 0;
 
     static var cachedFieldByClass:Map<String, String> = new Map();
+    static var candidateFieldsByClass:Map<String, Array<String>> = new Map();
     static var cachedHasField:Map<String, Bool> = new Map();
 
     public static function core():Dynamic {
@@ -48,15 +49,35 @@ class OnlineTraining {
         }
         var targetCls = Type.resolveClass(targetClassName);
         if (targetCls == null) return null;
+        var candidates = candidateFieldsByClass.get(cacheKey);
+        if (candidates != null) {
+            for (name in candidates) {
+                try {
+                    var val:Dynamic = Reflect.field(obj, name);
+                    if (val != null && Std.isOfType(val, targetCls)) {
+                        cachedFieldByClass.set(cacheKey, name);
+                        candidateFieldsByClass.remove(cacheKey);
+                        return name;
+                    }
+                } catch (_:Dynamic) {}
+            }
+            return null;
+        }
+        // First miss on this class: keep only null object fields as candidates (skips ~280 methods/primitives/other objects
+        // on every future tick while still detecting late mid-match attachment like bot takeover without pinning any Entity).
+        var nextCandidates:Array<String> = [];
         for (name in Type.getInstanceFields(cls)) {
             try {
                 var val:Dynamic = Reflect.field(obj, name);
-                if (val != null && !Reflect.isFunction(val) && Std.isOfType(val, targetCls)) {
+                if (val == null) {
+                    nextCandidates.push(name);
+                } else if (!Reflect.isFunction(val) && Std.isOfType(val, targetCls)) {
                     cachedFieldByClass.set(cacheKey, name);
                     return name;
                 }
             } catch (_:Dynamic) {}
         }
+        candidateFieldsByClass.set(cacheKey, nextCandidates);
         return null;
     }
 
@@ -169,20 +190,38 @@ class OnlineTraining {
     }
 
     public static function findLocalHuman(c:Dynamic):Dynamic {
-        var humans = findHumans(c);
-        if (active && localSlot >= 0 && localSlot < humans.length) return humans[localSlot];
-        if (c != null && c.mClientEnt != null) return c.mClientEnt;
-        return humans.length > 0 ? humans[0] : null;
+        if (c == null || c.mEntities == null) return c != null ? c.mClientEnt : null;
+        if (!active && c.mClientEnt != null) return c.mClientEnt;
+        var list:Dynamic = c.mEntities;
+        var len:Int = port.runtime.As3.toInt(list.length);
+        var seen = 0;
+        var firstHuman:Dynamic = null;
+        for (i in 0...len) {
+            var ent:Dynamic = port.runtime.As3.index(list, i);
+            if (ent == null || isBot(ent)) continue;
+            if (firstHuman == null) firstHuman = ent;
+            if (active && seen == localSlot) return ent;
+            seen++;
+        }
+        if (c.mClientEnt != null) return c.mClientEnt;
+        return firstHuman;
     }
 
     public static function findRemoteHuman(c:Dynamic):Dynamic {
-        var humans = findHumans(c);
+        if (c == null || c.mEntities == null) return null;
+        var list:Dynamic = c.mEntities;
+        var len:Int = port.runtime.As3.toInt(list.length);
         var rslot = localSlot == 0 ? 1 : 0;
-        if (active && rslot >= 0 && rslot < humans.length) return humans[rslot];
-        for (ent in humans) {
-            if (ent != c.mClientEnt) return ent;
+        var seen = 0;
+        var fallback:Dynamic = null;
+        for (i in 0...len) {
+            var ent:Dynamic = port.runtime.As3.index(list, i);
+            if (ent == null || isBot(ent)) continue;
+            if (active && seen == rslot) return ent;
+            if (fallback == null && ent != c.mClientEnt) fallback = ent;
+            seen++;
         }
-        return null;
+        return fallback;
     }
 
     public static function findNearestAttacker(c:Dynamic, dummy:Dynamic):Dynamic {

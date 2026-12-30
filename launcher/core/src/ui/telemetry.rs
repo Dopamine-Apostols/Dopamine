@@ -1,11 +1,10 @@
 use crate::app::StudioApp;
 use crate::platform::PlatformLauncher;
 use crate::theme::{
-    self, card, draw_area_chart, kpi_tile, page_header, primary_button, secondary_button,
-    STATUS_OK, STATUS_WARN, TEXT_MUTED, TEXT_PRIMARY,
+    self, card, draw_area_chart, kpi_tile, page_header, pill, primary_button, secondary_button,
+    toggle, STATUS_OK, STATUS_WARN, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use eframe::egui::{self, RichText, Vec2};
-use std::collections::VecDeque;
 
 impl<P: PlatformLauncher> StudioApp<P> {
     pub(crate) fn ui_telemetry(&mut self, ui: &mut egui::Ui) {
@@ -45,6 +44,40 @@ impl<P: PlatformLauncher> StudioApp<P> {
                 if secondary_button(ui, "Refresh", Vec2::new(88.0, 34.0), true).clicked() {
                     self.refresh_disk_state();
                 }
+            });
+        });
+
+        ui.add_space(14.0);
+
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            theme::heavy("Anonymous Performance Sharing", 14.5).color(TEXT_PRIMARY),
+                        );
+                        if self.cfg.telemetry_opt_in {
+                            pill(ui, "OPTED IN", STATUS_OK);
+                        } else {
+                            pill(ui, "OFF BY DEFAULT", TEXT_MUTED);
+                        }
+                    });
+                    ui.add_space(2.0);
+                    ui.label(
+                        RichText::new(
+                            "Opt in to send a post-session summary (OS, CPU/GPU family, renderer, audio mode, FPS / 1% low / frame-time percentiles, RSS RAM, CPU%) to help optimize DopamineBH. Zero personal or Steam data is ever collected.",
+                        )
+                        .size(12.0)
+                        .color(TEXT_SECONDARY),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let prev = self.cfg.telemetry_opt_in;
+                    toggle(ui, &mut self.cfg.telemetry_opt_in);
+                    if self.cfg.telemetry_opt_in != prev {
+                        self.persist_config();
+                    }
+                });
             });
         });
 
@@ -108,7 +141,6 @@ impl<P: PlatformLauncher> StudioApp<P> {
 
             ui.add_space(14.0);
             if t.frame_history_ms.len() >= 2 {
-                let hist: VecDeque<f64> = t.frame_history_ms.iter().copied().collect();
                 let target = if self.cfg.fps_cap > 0 {
                     let ms = 1000.0 / self.cfg.fps_cap as f64;
                     Some((
@@ -122,14 +154,21 @@ impl<P: PlatformLauncher> StudioApp<P> {
                 } else {
                     None
                 };
-                draw_area_chart(ui, "Recent Frame Times", " ms", &hist, accent, target);
+                draw_area_chart(
+                    ui,
+                    "Recent Frame Times",
+                    " ms",
+                    t.frame_history_ms.iter().copied(),
+                    accent,
+                    target,
+                );
                 ui.add_space(10.0);
             }
             draw_area_chart(
                 ui,
                 "Session FPS Trend",
                 " fps",
-                &self.fps_history,
+                self.fps_history.iter().copied(),
                 STATUS_OK,
                 None,
             );
@@ -138,7 +177,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
                 ui,
                 "p99 Frame Time Trend",
                 " ms",
-                &self.p99_history,
+                self.p99_history.iter().copied(),
                 STATUS_WARN,
                 None,
             );

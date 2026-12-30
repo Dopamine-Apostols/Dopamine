@@ -28,11 +28,13 @@ class DummyRecovery {
 
     public static var mode(get, set):UInt;
     static var syncedMode:Int = -1;
+    static var cachedMode:Int = -1;
 
     public static function init():Void {
         Hooks.keyDown.add(onKey);
         Hooks.simulationFrame.add(onFrame);
         Hooks.inputSampling.add(onSampling);
+        Hooks.settingsAttached.add(function(_:Dynamic):Void cachedMode = -1);
         Hooks.matchStarted.add(function():Void {
             brain = null;
             waiting = false;
@@ -43,8 +45,11 @@ class DummyRecovery {
     static function get_mode():UInt {
         if (OnlineTraining.active && syncedMode >= 0) return cast syncedMode;
         if (!OnlineTraining.active) syncedMode = -1;
-        var v = port.runtime.As3.toUInt(ModSettings.value("dummyRecovery"));
-        return v < NAMES.length ? v : 0;
+        if (cachedMode < 0) {
+            var v = port.runtime.As3.toUInt(ModSettings.value("dummyRecovery"));
+            cachedMode = v < NAMES.length ? cast v : 0;
+        }
+        return cast cachedMode;
     }
 
     static function set_mode(v:UInt):UInt {
@@ -53,6 +58,7 @@ class DummyRecovery {
             syncedMode = cast next;
         } else {
             syncedMode = -1;
+            cachedMode = cast next;
             ModSettings.setValue("dummyRecovery", next);
         }
         Platform.log("dummy recovery " + NAMES[next]);

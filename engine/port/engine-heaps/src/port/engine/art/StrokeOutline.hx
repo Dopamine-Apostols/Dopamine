@@ -170,7 +170,12 @@ class StrokeOutline {
 	}
 
 	function tri(ax:Float, ay:Float, bx:Float, by:Float, cx:Float, cy:Float):Void {
-		for (v in [ax, ay, bx, by, cx, cy]) triangles.push(v);
+		triangles.push(ax);
+		triangles.push(ay);
+		triangles.push(bx);
+		triangles.push(by);
+		triangles.push(cx);
+		triangles.push(cy);
 		bound(ax, ay);
 		bound(bx, by);
 		bound(cx, cy);

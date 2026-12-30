@@ -39,6 +39,9 @@ class GameReview {
             if (main != null) stage = main.stage;
         });
         Hooks.matchStarted.add(onNewMatch);
+        #if !eval
+        Hooks.matchEnded.add(function(_:UInt):Void GameReviewRecorder.onMatchEnded());
+        #end
         Hooks.frameStarting.add(onFrame);
         Hooks.keyDown.add(onKeyDown);
         Hooks.uiInput.add(onUiInput);

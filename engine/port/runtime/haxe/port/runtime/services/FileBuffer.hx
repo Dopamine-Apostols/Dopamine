@@ -16,7 +16,7 @@ class FileBuffer extends DataBuffer {
     var writeOnly:Bool;
 
     public function new(path:String, mode:String) {
-        super();
+        super(0);
         this.path = path;
         this.mode = mode;
         writeOnly = mode == WRITE || mode == APPEND;
@@ -38,9 +38,14 @@ class FileBuffer extends DataBuffer {
     function load(mustExist:Bool):Void {
         if (Files.exists(path) && !Files.isDirectory(path)) {
             var bytes = Files.readBytes(path);
-            data = Bytes.alloc(bytes.length > 256 ? bytes.length : 256);
-            data.blit(0, bytes, 0, bytes.length);
-            len = bytes.length;
+            if (mode == READ) {
+                data = bytes;
+                len = bytes.length;
+            } else {
+                data = Bytes.alloc(bytes.length > 256 ? bytes.length : 256);
+                data.blit(0, bytes, 0, bytes.length);
+                len = bytes.length;
+            }
         } else if (mustExist) {
             throw new ServiceError(3003, "File or directory does not exist: " + path);
         } else {

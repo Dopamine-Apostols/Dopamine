@@ -134,7 +134,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
                 |ui| {
                     ui.add(
                         egui::DragValue::new(&mut self.cfg.fps_cap)
-                            .range(0..=500)
+                            .range(0..=1000)
                             .suffix(" fps"),
                     );
                 },
@@ -142,7 +142,7 @@ impl<P: PlatformLauncher> StudioApp<P> {
             // Presets on their own line, as in the game's option pickers.
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                for preset in [60u32, 120, 144, 240, 0] {
+                for preset in [60u32, 120, 144, 240, 360, 480, 0] {
                     let lbl = if preset == 0 {
                         "Max".to_string()
                     } else {
@@ -340,6 +340,16 @@ impl<P: PlatformLauncher> StudioApp<P> {
                     if chosen != cur {
                         self.cfg.set_online_mode(chosen);
                     }
+                },
+            );
+            ui.separator();
+
+            setting_row(
+                ui,
+                "Anonymous Performance Telemetry",
+                "Opt-in post-session summary (OS, CPU/GPU family, renderer, audio mode, FPS / 1% low / frame-time percentiles, RSS RAM, CPU%). Zero PII: never sends Steam IDs, usernames, IPs, paths, or replay data.",
+                |ui| {
+                    toggle(ui, &mut self.cfg.telemetry_opt_in);
                 },
             );
             ui.separator();

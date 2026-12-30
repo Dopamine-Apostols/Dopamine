@@ -7,6 +7,8 @@ import openfl.geom.Matrix;
 class SwfReader {
     public var pos:Int;
     public var end:Int;
+    public var tagCode:Int = 0;
+    public var tagLength:Int = 0;
 
     var bytes:Bytes;
     var bitBuffer:Int = 0;
@@ -16,6 +18,14 @@ class SwfReader {
         this.bytes = bytes;
         this.pos = pos;
         this.end = end;
+    }
+
+    public inline function reset(bytes:Bytes, pos:Int, end:Int):Void {
+        this.bytes = bytes;
+        this.pos = pos;
+        this.end = end;
+        this.bitBuffer = 0;
+        this.bitCount = 0;
     }
 
     public inline function u8():Int {
@@ -51,11 +61,18 @@ class SwfReader {
         return v;
     }
 
-    public function tagHeader():{code:Int, length:Int} {
+    public inline function readTagHeader():Int {
         var header = u16();
         var length = header & 0x3f;
         if (length == 0x3f) length = u32();
-        return {code: header >> 6, length: length};
+        tagCode = header >> 6;
+        tagLength = length;
+        return tagCode;
+    }
+
+    public function tagHeader():{code:Int, length:Int} {
+        readTagHeader();
+        return {code: tagCode, length: tagLength};
     }
 
     public function string():String {
@@ -101,12 +118,24 @@ class SwfReader {
         return sb(n) / 65536.0;
     }
 
-    public function rect():{xMin:Float, yMin:Float, xMax:Float, yMax:Float} {
+    public function skipRect():Void {
         bitCount = 0;
         var n = ub(5);
-        var r = {xMin: sb(n) / 20, xMax: sb(n) / 20, yMin: sb(n) / 20, yMax: sb(n) / 20};
+        var totalBits = 5 + n * 4;
+        var bytesUsed = (totalBits + 7) >> 3;
+        pos += bytesUsed - 1;
         bitCount = 0;
-        return r;
+    }
+
+    public function rect():SwfLibrary.Bounds {
+        bitCount = 0;
+        var n = ub(5);
+        var xMin = sb(n) / 20;
+        var xMax = sb(n) / 20;
+        var yMin = sb(n) / 20;
+        var yMax = sb(n) / 20;
+        bitCount = 0;
+        return new SwfLibrary.Bounds(xMin, yMin, xMax, yMax);
     }
 
     public function matrix():Matrix {

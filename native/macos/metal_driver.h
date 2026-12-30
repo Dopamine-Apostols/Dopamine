@@ -34,6 +34,7 @@ enum DopamineMetalPixelFormat {
     DMTL_FMT_BC5         = 20,
     DMTL_FMT_BC6H        = 21,
     DMTL_FMT_BC7         = 22,
+    DMTL_FMT_ABGR4       = 26,
     DMTL_FMT_DEPTH16     = 30,
     DMTL_FMT_DEPTH32F    = 31,
     DMTL_FMT_DEPTH32F_S8 = 32

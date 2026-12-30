@@ -51,6 +51,8 @@ class WindowInput {
 	}
 
 	var pendingBare:hxd.Event = null;
+	var pendingMouse:Array<{ev:hxd.Event, mods:Int}> = [];
+	public var queueMouse:Bool = false;
 
 	var held = 0;
 
@@ -63,14 +65,42 @@ class WindowInput {
 		}
 	}
 
+	inline function currentMods():Int {
+		var m = held;
+		if (hxd.Key.isDown(hxd.Key.CTRL)) m |= 1;
+		if (hxd.Key.isDown(hxd.Key.ALT)) m |= 2;
+		if (hxd.Key.isDown(hxd.Key.SHIFT)) m |= 4;
+		return m;
+	}
+
 	public function onEvent(e:hxd.Event):Void {
-		if (e.kind == EFocusLost) held = 0;
+		if (e.kind == EFocusLost) {
+			held = 0;
+			pendingMouse.resize(0);
+		}
+		if (queueMouse && (e.kind == EPush || e.kind == ERelease || e.kind == EReleaseOutside || e.kind == EWheel || e.kind == EMove
+				|| (e.kind == ETextInput && pendingMouse.length > 0))) {
+			var mods = currentMods();
+			if (e.kind == EMove && pendingMouse.length > 0 && pendingMouse[pendingMouse.length - 1].ev.kind == EMove) {
+				var last = pendingMouse[pendingMouse.length - 1];
+				last.ev.relX = e.relX;
+				last.ev.relY = e.relY;
+				last.mods = mods;
+				return;
+			}
+			var copy = new hxd.Event(e.kind, e.relX, e.relY);
+			copy.button = e.button;
+			copy.wheelDelta = e.wheelDelta;
+			copy.charCode = e.charCode;
+			pendingMouse.push({ev: copy, mods: mods});
+			return;
+		}
 		if (e.kind == EKeyDown || e.kind == EKeyUp) {
 			var code = e.keyCode;
 			var bit = modifierBit(code);
 			if (bit != 0) held = e.kind == EKeyDown ? held | bit : held & ~bit;
 			if (code == hxd.Key.SHIFT || code == hxd.Key.CTRL || code == hxd.Key.ALT) {
-				flush();
+				flushBare();
 				pendingBare = e;
 				return;
 			}
@@ -78,33 +108,44 @@ class WindowInput {
 				&& code & (hxd.Key.LOC_LEFT | hxd.Key.LOC_RIGHT) != 0)
 				pendingBare = null;
 		}
-		flush();
+		flushBare();
 		handle(e);
 	}
 
-	public function flush():Void {
+	function flushBare():Void {
 		if (pendingBare == null) return;
-		var held = pendingBare;
+		var bare = pendingBare;
 		pendingBare = null;
-		handle(held);
+		handle(bare);
 	}
 
-	function handle(e:hxd.Event):Void {
+	public function flush():Void {
+		flushBare();
+		if (pendingMouse.length == 0) return;
+		var queued = pendingMouse;
+		pendingMouse = [];
+		for (item in queued) handle(item.ev, item.mods);
+	}
+
+	function handle(e:hxd.Event, modsOverride:Int = -1):Void {
 		if (e.kind == EKeyDown && repeatOf != e.keyCode) InputTiming.keyDown(haxe.Timer.stamp());
 		try {
-			dispatch(e);
+			dispatch(e, modsOverride);
 		} catch (error:Dynamic) {
 			if (FrameLoop.onError == null) throw error;
 			FrameLoop.onError(error, haxe.CallStack.toString(haxe.CallStack.exceptionStack()), "window input");
 		}
 	}
 
-	function dispatch(e:hxd.Event):Void {
-		flash.display.DisplayObject.__pointerX = e.relX;
-		flash.display.DisplayObject.__pointerY = e.relY;
-		var ctrl = held & 1 != 0 || hxd.Key.isDown(hxd.Key.CTRL);
-		var alt = held & 2 != 0 || hxd.Key.isDown(hxd.Key.ALT);
-		var shift = held & 4 != 0 || hxd.Key.isDown(hxd.Key.SHIFT);
+	function dispatch(e:hxd.Event, modsOverride:Int = -1):Void {
+		if (e.kind != ETextInput) {
+			flash.display.DisplayObject.__pointerX = e.relX;
+			flash.display.DisplayObject.__pointerY = e.relY;
+		}
+		var m = modsOverride >= 0 ? modsOverride : currentMods();
+		var ctrl = m & 1 != 0;
+		var alt = m & 2 != 0;
+		var shift = m & 4 != 0;
 		switch (e.kind) {
 			case EKeyDown | EKeyUp:
 				var type = e.kind == EKeyDown ? flash.events.KeyboardEvent.KEY_DOWN : flash.events.KeyboardEvent.KEY_UP;

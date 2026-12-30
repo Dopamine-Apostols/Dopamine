@@ -433,11 +433,22 @@ class OnlineTrainingPanel {
         }
     }
 
+    static var cachedHub:Dynamic = null;
+    static var cachedHasFocusFn:Dynamic = null;
+    static var cachedHasChildFn:Dynamic = null;
+    static var cachedGrandFn:Dynamic = null;
+
     static function hubBlockingMainMenu(hub:Dynamic):Bool {
         if (hub == null || !port.runtime.As3.toBool(hub.isActive)) return false;
-        var hasFocusFn:Dynamic = Reflect.field(hub, "HasFocus");
-        var hasChildFn:Dynamic = Reflect.field(hub, "HasChildFocus");
-        var grandFn:Dynamic = Reflect.field(hub, "IsNotInteractingWithGrandchildScreens");
+        if (hub != cachedHub) {
+            cachedHub = hub;
+            cachedHasFocusFn = Reflect.field(hub, "HasFocus");
+            cachedHasChildFn = Reflect.field(hub, "HasChildFocus");
+            cachedGrandFn = Reflect.field(hub, "IsNotInteractingWithGrandchildScreens");
+        }
+        var hasFocusFn = cachedHasFocusFn;
+        var hasChildFn = cachedHasChildFn;
+        var grandFn = cachedGrandFn;
         if (!Reflect.isFunction(hasFocusFn) && !Reflect.isFunction(hasChildFn)) {
             return true;
         }
@@ -512,15 +523,14 @@ class OnlineTrainingPanel {
     // ------------------------------------------------------------------ Persistent Invite Card
 
     static function updateInviteBanner():Void {
-        var invs = NcTrainLink.listInvites();
-        if (invs.length == 0) {
+        var inv = NcTrainLink.firstInvite();
+        if (inv == null) {
             if (inviteLayer != null && inviteLayer.parent != null) {
                 inviteLayer.parent.removeChild(inviteLayer);
                 lastInviteSig = "";
             }
             return;
         }
-        var inv = invs[0];
         var rem = NcTrainLink.inviteRemainingSec(inv);
         var blocked = PeerTraining.notReady();
         var m = stageScale();
@@ -589,7 +599,7 @@ class OnlineTrainingPanel {
             return;
         }
         var m = stageScale();
-        var invCount = NcTrainLink.listInvites().length;
+        var invCount = NcTrainLink.inviteCount();
         var sig = Std.int(m.sw) + "x" + Std.int(m.sh) + "|" + keyToggle + "|" + invCount;
         if (sig == lastMenuBtnSig && menuBtnLayer != null && menuBtnLayer.parent != null) {
             Layers.put(menuBtnLayer, Layers.screens(), stage, false);

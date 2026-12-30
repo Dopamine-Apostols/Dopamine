@@ -45,6 +45,11 @@ class CoachWidget {
     var animT:Float = 0.0;
     var animActive:Bool = false;
     var animRating:String = "";
+    static final IDENTITY_CT:ColorTransform = new ColorTransform();
+
+    var fxDirty:Bool = false;
+    var tintDirty:Bool = false;
+    var flashCt:ColorTransform = new ColorTransform();
     var baseX:Float = 0.0;
     var baseY:Float = 0.0;
     var boxSize:Float = 76.0;
@@ -453,8 +458,14 @@ class CoachWidget {
         var rot = 0.0;
         var sc = 1.0;
 
-        fxLayer.graphics.clear();
-        try portraitWrap.transform.colorTransform = new ColorTransform() catch (_:Dynamic) {}
+        if (fxDirty) {
+            fxLayer.graphics.clear();
+            fxDirty = false;
+        }
+        if (tintDirty) {
+            try portraitWrap.transform.colorTransform = IDENTITY_CT catch (_:Dynamic) {}
+            tintDirty = false;
+        }
 
         if (animActive) {
             animT += dt;
@@ -473,6 +484,7 @@ class CoachWidget {
                         fxLayer.graphics.lineStyle();
                         UiKit.diamond(fxLayer.graphics, -6, 12 - animT * 14, 4.5 * decay, col);
                         UiKit.diamond(fxLayer.graphics, boxSize + 6, 16 - animT * 12, 4.0 * decay, UiKit.WHITE);
+                        fxDirty = true;
                     case GameReviewAnalyzer.R_EXCELLENT, GameReviewAnalyzer.R_GOOD:
                         py += Math.sin(animT * 8.0) * 4.0 * decay;
                         rot = Math.sin(animT * 7.0) * 3.0 * decay;
@@ -481,7 +493,16 @@ class CoachWidget {
                     case GameReviewAnalyzer.R_BLUNDER:
                         px += Math.sin(animT * 42.0) * 6.5 * decay;
                         var flash = 0.35 * decay;
-                        try portraitWrap.transform.colorTransform = new ColorTransform(1.0, 1.0 - flash, 1.0 - flash, 1.0, Std.int(90 * flash), 0, 0, 0) catch (_:Dynamic) {}
+                        flashCt.redMultiplier = 1.0;
+                        flashCt.greenMultiplier = 1.0 - flash;
+                        flashCt.blueMultiplier = 1.0 - flash;
+                        flashCt.alphaMultiplier = 1.0;
+                        flashCt.redOffset = Std.int(90 * flash);
+                        flashCt.greenOffset = 0;
+                        flashCt.blueOffset = 0;
+                        flashCt.alphaOffset = 0;
+                        try portraitWrap.transform.colorTransform = flashCt catch (_:Dynamic) {}
+                        tintDirty = true;
                     default:
                 }
             }

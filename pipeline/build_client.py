@@ -469,7 +469,7 @@ def assemble_official_overlay(
         if ref_to_local:
             stem = Path(rel).stem
             mapped_stem = symbol_bridge.translate_ffdec_token(stem, ref_to_local)
-            rel = str(Path(rel).with_name(mapped_stem + Path(rel).suffix))
+            rel = Path(rel).with_name(mapped_stem + Path(rel).suffix).as_posix()
             old = symbol_bridge.translate_ffdec_text(old, ref_to_local)
             new = symbol_bridge.translate_ffdec_text(new, ref_to_local)
         game_patches.setdefault(rel, []).append((old, new))
@@ -488,6 +488,10 @@ def assemble_official_overlay(
             changed = _patch_text(changed, old, new, f"game {rel}", optional=(rel.startswith("Class_")))
         changed, count = nc_layer.log_lines(changed)
         logged += count
+        changed = nc_layer.patch_csv_scanner(changed)
+        changed = nc_layer.patch_anm_spill(rel, changed)
+        changed = nc_layer.patch_sound_unload_delay(rel, changed)
+        changed = nc_layer.patch_match_precacher_batch(changed)
         if changed != text:
             target = overlay / rel
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -666,6 +670,8 @@ def compile_hlc_and_link(
         "-D bh_port_gc_marks",
         "-D openfl_big_endian",
         "-D dopamine_official",
+        "-D analyzer-optimize",
+        "-D no-traces",
         *[f"-D {d}" for d in plat.hxml_extra_defines()],
         f"--class-path {heaps_clean.as_posix()}",
         f"--class-path {format_dir.as_posix()}",
@@ -721,6 +727,10 @@ def compile_hlc_and_link(
     ]
 
     run_cmd(link_cmd, cwd=work, log=log)
+    if plat.name == "macos" and os.environ.get("DOPAMINE_KEEP_SYMBOLS") != "1":
+        strip_bin = shutil.which("strip")
+        if strip_bin:
+            run_cmd([strip_bin, "-x", str(bin_path)], cwd=work, log=log)
     print(f"  | Native binary built in {time.monotonic() - t1:.1f}s -> {bin_path} ({bin_path.stat().st_size / (1024*1024):.1f} MB)", flush=True)
     return bin_path
 
@@ -864,6 +874,13 @@ def build_replay_sim(
     (sim_overlay / "bh" / "platform").mkdir(parents=True, exist_ok=True)
     for rf in review_files:
         shutil.copy2(rf, sim_overlay / "bh" / "platform" / rf.name)
+    # Include dead-3D stubs (VHACD/MeshOptimizer) so incremental replay-sim builds on older work dirs link cleanly.
+    hxd_stubs = ROOT / "engine" / "official" / "runtime" / "hxd"
+    if hxd_stubs.is_dir():
+        for sp in sorted(hxd_stubs.rglob("*.hx")):
+            dst = sim_overlay / "hxd" / sp.relative_to(hxd_stubs)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(sp, dst)
 
     hlc_dir = out / "c-sim"
     shutil.rmtree(hlc_dir, ignore_errors=True)

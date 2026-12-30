@@ -102,6 +102,8 @@ impl PlatformInstaller for MacosInstaller {
                --skip-deps       Skip checking/installing Xcode CLT, Homebrew, libs & Python\n\
                --skip-rosetta    Skip checking/installing Rosetta 2 on Apple Silicon\n\
                --skip-toolchain  Skip running `dopamine.py setup`\n\
+               --telemetry-opt-in  Enable anonymous post-session performance telemetry (default: on)\n\
+               --no-telemetry      Disable anonymous performance telemetry\n\
                -h, --help        Show this help message"
         )
     }
@@ -293,6 +295,15 @@ mod tests {
         assert!(!cli.common.install_deps);
         assert!(!inst.install_rosetta);
         assert!(!cli.common.bootstrap_toolchain);
+        assert!(cli.common.telemetry_opt_in);
+
+        let opt_out = parse_cli_args(
+            &mut inst,
+            &["bin".into(), "--silent".into(), "--no-telemetry".into()],
+        )
+        .expect("opt-out");
+        assert!(!opt_out.common.telemetry_opt_in);
+        assert!(inst.help_text().contains("--no-telemetry"));
     }
 
     #[test]

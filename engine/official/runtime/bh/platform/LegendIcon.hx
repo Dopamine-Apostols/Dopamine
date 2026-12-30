@@ -93,7 +93,13 @@ class LegendIcon {
     }
 
     static function poll():Void {
-        if (pending.length == 0) return;
+        if (pending.length == 0) {
+            if (hooked) {
+                Hooks.frameStarting.remove(poll);
+                hooked = false;
+            }
+            return;
+        }
         var now = port.runtime.As3.getTimer();
         if (now - lastPoll < RETRY_MS) return;
         lastPoll = now;
@@ -106,6 +112,10 @@ class LegendIcon {
                 pending.splice(i, 1);
                 report(icon);
             }
+        }
+        if (pending.length == 0 && hooked) {
+            Hooks.frameStarting.remove(poll);
+            hooked = false;
         }
     }
 

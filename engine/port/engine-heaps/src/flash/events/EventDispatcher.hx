@@ -1,8 +1,20 @@
 package flash.events;
 
 class EventDispatcher implements flash.events.IEventDispatcher {
+	@:noCompletion public static var __addedListeners:Int = 0;
+	@:noCompletion public static var __addedToStageListeners:Int = 0;
+	@:noCompletion public static var __removedListeners:Int = 0;
+	@:noCompletion public static var __removedFromStageListeners:Int = 0;
+
 	@:noCompletion var __target:IEventDispatcher;
 	@:noCompletion var __listeners:Map<String, Array<Listener>>;
+
+	static inline function trackTreeListener(type:String, delta:Int):Void {
+		if (type == flash.events.Event.ADDED) __addedListeners += delta;
+		else if (type == flash.events.Event.ADDED_TO_STAGE) __addedToStageListeners += delta;
+		else if (type == flash.events.Event.REMOVED) __removedListeners += delta;
+		else if (type == flash.events.Event.REMOVED_FROM_STAGE) __removedFromStageListeners += delta;
+	}
 
 	public function new(?target:flash.events.IEventDispatcher) {
 		__target = target;
@@ -24,6 +36,7 @@ class EventDispatcher implements flash.events.IEventDispatcher {
 		var next = list.copy();
 		next.insert(at, entry);
 		__listeners.set(type, next);
+		trackTreeListener(type, 1);
 	}
 
 	static function same(a:Dynamic, b:Dynamic):Bool {
@@ -38,7 +51,14 @@ class EventDispatcher implements flash.events.IEventDispatcher {
 			if (list[i].capture == capture && same(list[i].call, listener)) {
 				var next = list.copy();
 				next.splice(i, 1);
-				__listeners.set(type, next);
+				trackTreeListener(type, -1);
+				if (next.length == 0) {
+					__listeners.remove(type);
+					if (port.engine.FrameLoop.BROADCAST.indexOf(type) >= 0 && Std.isOfType(this, flash.display.DisplayObject))
+						port.engine.FrameLoop.unlisten(this, type);
+				} else {
+					__listeners.set(type, next);
+				}
 				return;
 			}
 		}
@@ -87,7 +107,10 @@ class EventDispatcher implements flash.events.IEventDispatcher {
 		event.currentTarget = __target != null ? __target : this;
 		for (l in list) {
 			if (l.capture != capture) continue;
-			if (event.__broadcast && __listeners.get(event.type).indexOf(l) < 0) continue;
+			if (event.__broadcast) {
+				var cur = __listeners.get(event.type);
+				if (cur == null || cur.indexOf(l) < 0) continue;
+			}
 			l.call(event);
 			if (event.__stoppedNow) return false;
 		}

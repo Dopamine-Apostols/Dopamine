@@ -627,6 +627,30 @@ pub fn run_full_install(payload: &'static [u8], opts: InstallOptions, tx: Sender
         }
     }
 
+    if let Err(e) = dopamine_launcher_core::config::apply_telemetry_opt_in(
+        &opts.common.install_dir,
+        "dx11",
+        "native",
+        opts.common.telemetry_opt_in,
+    ) {
+        emit_log(
+            &tx,
+            format!("Warning: failed to write dopamine-config.json ({e})"),
+        );
+    } else {
+        emit_log(
+            &tx,
+            format!(
+                "Anonymous performance telemetry: {}",
+                if opts.common.telemetry_opt_in {
+                    "enabled (opt-in)"
+                } else {
+                    "disabled (default)"
+                }
+            ),
+        );
+    }
+
     // Step 2: Ensure Python 3.11+
     let mut python_exe: Option<PathBuf> = find_python().map(|(p, _)| p);
     if opts.common.install_deps {

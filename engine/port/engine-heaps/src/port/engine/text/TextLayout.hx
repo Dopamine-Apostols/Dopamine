@@ -171,7 +171,7 @@ class TextLayout {
 		} else {
 			deviceKind = 2;
 			deviceScale = m.a;
-			devicePhase = Math.floor((m.tx - Math.floor(m.tx)) * 64 + 0.5);
+			devicePhase = Math.floor((m.tx - Math.floor(m.tx)) * 4 + 0.5);
 		}
 	}
 
@@ -215,19 +215,20 @@ class TextLayout {
 					for (k in 0...run.codes.length) {
 						var gx = run.gxs[k];
 						if (device) {
-							var placed = advancedPen(run.codes[k], run.format, pen, m.a);
-							gx = (placed[0] - m.tx) / m.a;
-							pen = placed[1];
+							advancedPen(run.codes[k], run.format, pen, m.a);
+							gx = (advPlacedX - m.tx) / m.a;
+							pen = advNextPen;
 						} else if (ts > 0 && turnedMode == 2) {
 							gx = pen / ts;
 							pen += advanceOf(run.codes[k], run.format) * ts;
 						} else if (ts > 0 && turnedMode == 3) {
-							gx = advancedPen(run.codes[k], run.format, pen, ts)[0] / ts;
+							advancedPen(run.codes[k], run.format, pen, ts);
+							gx = advPlacedX / ts;
 							pen += advanceOf(run.codes[k], run.format) * ts;
 						} else if (ts > 0) {
-							var placed = advancedPen(run.codes[k], run.format, pen, ts);
-							gx = placed[0] / ts;
-							pen = placed[1];
+							advancedPen(run.codes[k], run.format, pen, ts);
+							gx = advPlacedX / ts;
+							pen = advNextPen;
 						}
 						var index = font.index.get(run.codes[k]);
 						if (index == null) continue;
@@ -293,23 +294,30 @@ class TextLayout {
 
 	static function glyph(g:flash.display.Graphics, glyph:port.runtime.swf.SwfFont.Glyph, ox:Float, baseline:Float,
 			scale:Float):Void {
-		for (contour in glyph.contours) {
-			var n = contour.length;
-			if (n < 2) continue;
-			var first = contour[0];
-			g.moveTo(ox + first.x * scale, baseline - first.y * scale);
+		var nc = glyph.contourCount();
+		if (nc == 0) return;
+		var pOff = glyph.pointsOffset();
+		for (ci in 0...nc) {
+			var n = glyph.contourLength(ci);
+			if (n < 2) {
+				pOff += n * 4;
+				continue;
+			}
+			g.moveTo(ox + glyph.pointXAt(pOff) * scale, baseline - glyph.pointYAt(pOff) * scale);
 			var i = 1;
 			while (i <= n) {
-				var p = contour[i % n];
-				if (p.on) {
-					g.lineTo(ox + p.x * scale, baseline - p.y * scale);
+				var iOff = pOff + (i % n) * 4;
+				if (glyph.pointOnAt(iOff)) {
+					g.lineTo(ox + glyph.pointXAt(iOff) * scale, baseline - glyph.pointYAt(iOff) * scale);
 					i++;
 				} else {
-					var q = contour[(i + 1) % n];
-					g.curveTo(ox + p.x * scale, baseline - p.y * scale, ox + q.x * scale, baseline - q.y * scale);
+					var qOff = pOff + ((i + 1) % n) * 4;
+					g.curveTo(ox + glyph.pointXAt(iOff) * scale, baseline - glyph.pointYAt(iOff) * scale,
+						ox + glyph.pointXAt(qOff) * scale, baseline - glyph.pointYAt(qOff) * scale);
 					i += 2;
 				}
 			}
+			pOff += n * 4;
 		}
 	}
 
@@ -325,11 +333,11 @@ class TextLayout {
 			if (format.italic == true) port.runtime.swf.SystemFonts.ensure(name + " Italic");
 			port.runtime.swf.SystemFonts.ensure(name);
 		}
-		if (format.bold == true && format.italic == true) font = SwfFonts.layout.get(name + " Bold Italic");
-		if (font == null && format.bold == true) font = SwfFonts.layout.get(name + " Bold");
-		if (font == null && format.italic == true) font = SwfFonts.layout.get(name + " Italic");
-		if (font == null) font = SwfFonts.layout.get(name);
-		if (font == null && full != name) font = SwfFonts.layout.get(full);
+		if (format.bold == true && format.italic == true) font = SwfFonts.getLayout(name + " Bold Italic");
+		if (font == null && format.bold == true) font = SwfFonts.getLayout(name + " Bold");
+		if (font == null && format.italic == true) font = SwfFonts.getLayout(name + " Italic");
+		if (font == null) font = SwfFonts.getLayout(name);
+		if (font == null && full != name) font = SwfFonts.getLayout(full);
 		if (font == null && name != null) missing.set(name, (missing.exists(name) ? missing.get(name) : 0) + 1);
 		return font;
 	}
@@ -417,23 +425,39 @@ class TextLayout {
 		return SwfFonts.twipAdvance(font.advances[index] * size) + spacing;
 	}
 
-	static function advancedPen(code:Int, format:openfl.text.TextFormat, P:Float, scale:Float = 1):Array<Float> {
+	static var advPlacedX:Float = 0.0;
+	static var advNextPen:Float = 0.0;
+
+	static function advancedPen(code:Int, format:openfl.text.TextFormat, P:Float, scale:Float = 1):Void {
 		var font = fontFor(format);
 		var spacing = num(format.letterSpacing) * scale;
-		if (font == null) return [P, P + spacing];
+		if (font == null) {
+			advPlacedX = P;
+			advNextPen = P + spacing;
+			return;
+		}
 		var index = font.index.get(code);
-		if (index == null) return [P, P + spacing];
+		if (index == null) {
+			advPlacedX = P;
+			advNextPen = P + spacing;
+			return;
+		}
 		var s = sizeOf(format) * scale;
 		var adv = font.advances[index];
 		var zones = SwfFonts.zones.get(font.name);
 		var zone = zones != null ? zones.get(code) : null;
-		if (zone == null) return [P, P + adv * s + spacing];
+		if (zone == null) {
+			advPlacedX = P;
+			advNextPen = P + adv * s + spacing;
+			return;
+		}
 		var x0 = zone[0], xw = zone[1];
 		var f = xw == 0 ? 1.0 : Math.max(1, Math.floor(xw * s + 0.5)) / (xw * s);
 		var edge = x0 * s * f;
 		var pq = Math.floor(P * 8 + 0.5) / 8;
 		var d = Math.floor(pq + edge) + 0.5 - (pq + edge);
-		return [P + d + ADV_DX, P + adv * s * f + d + spacing];
+		advPlacedX = P + d + ADV_DX;
+		advNextPen = P + adv * s * f + d + spacing;
 	}
 
 	static var deviceMode = Sys.getEnv("BH_PORT_TEXT_DEVICE") == null ? 2 : Std.parseInt(Sys.getEnv("BH_PORT_TEXT_DEVICE"));
@@ -465,9 +489,9 @@ class TextLayout {
 			run.codes.push(text.charCodeAt(i));
 			run.xs.push(x);
 			if (advanced) {
-				var placed = advancedPen(text.charCodeAt(i), format, pen);
-				run.gxs.push(placed[0] - base);
-				pen = placed[1];
+				advancedPen(text.charCodeAt(i), format, pen);
+				run.gxs.push(advPlacedX - base);
+				pen = advNextPen;
 				var next = twipFloor(pen) - twipFloor(base);
 				run.ws.push(next - x);
 				x = next;

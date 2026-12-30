@@ -11,7 +11,7 @@ import flash.text.TextField;
  */
 class RankedPanel {
     public static inline var WIDTH:Float = 236;
-    public static inline var HEIGHT:Float = 426;
+    public static inline var HEIGHT:Float = 496;
     public static inline var TEAM_WIDTH:Float = 442;
     public static inline var TEAM_HEIGHT:Float = 68;
 
@@ -34,6 +34,9 @@ class RankedPanel {
     static inline var FOOTER_Y:Float = 368;
     static inline var LEGEND_Y:Float = 379;
     static inline var LEGEND_ICON:Float = 28;
+    static inline var WEAPONS_Y:Float = 424;
+    static inline var WEAPONS_H:Float = 56;
+    static inline var WEAPON_ICON:Float = 16;
     static inline var TEAM_INFO_X:Float = 66;
     static inline var TEAM_RULE_X:Float = 280;
 
@@ -58,6 +61,14 @@ class RankedPanel {
     var progressText:TextField;
     var legendNameText:TextField;
     var legendStatText:TextField;
+    var legendAllText:TextField;
+    var weaponsBg:Shape;
+    var weaponIconHolders:Array<Sprite> = [];
+    var weaponIconKeys:Array<String> = ["", ""];
+    var hasWeaponIcon:Array<Bool> = [false, false];
+    var weaponNameTexts:Array<TextField> = [];
+    var weaponWrTexts:Array<TextField> = [];
+    var weaponDetailTexts:Array<TextField> = [];
     var statusText:TextField;
     var values:Array<TextField> = [];
 
@@ -120,8 +131,29 @@ class RankedPanel {
                 values.push(field(17, UiKit.WHITE, UiKit.HEAVY, top ? 305 : 345));
             }
             legendNameText = field(13, UiKit.WHITE, UiKit.HEAVY, LEGEND_Y + 7);
-            legendStatText = field(9.5, UiKit.SOFT, UiKit.STRONG, LEGEND_Y + 22);
-            statusText = field(7.5, UiKit.DIM, UiKit.STRONG, 416);
+            legendStatText = field(9.5, UiKit.SOFT, UiKit.STRONG, LEGEND_Y + 21);
+            legendAllText = field(8.5, UiKit.CAPTION, UiKit.STRONG, LEGEND_Y + 34);
+
+            weaponsBg = new Shape();
+            var wg = weaponsBg.graphics;
+            UiKit.well(wg, WELL_X, WEAPONS_Y, WELL_W, WEAPONS_H, 6.5);
+            wg.beginFill(UiKit.EDGE, 0.14);
+            wg.drawRect(WELL_X + 8, WEAPONS_Y + 28, WELL_W - 16, 1);
+            wg.endFill();
+            box.addChild(weaponsBg);
+
+            for (i in 0...2) {
+                var rowY = WEAPONS_Y + i * 28;
+                var holder = new Sprite();
+                holder.x = 18;
+                holder.y = rowY + 6;
+                box.addChild(holder);
+                weaponIconHolders.push(holder);
+                weaponNameTexts.push(field(9, UiKit.WHITE, UiKit.HEAVY, rowY + 9));
+                weaponWrTexts.push(field(9, UiKit.CYAN, UiKit.HEAVY, rowY + 9));
+                weaponDetailTexts.push(field(8, UiKit.CAPTION, UiKit.STRONG, rowY + 21));
+            }
+            statusText = field(7.5, UiKit.DIM, UiKit.STRONG, 488);
         }
         refresh();
     }
@@ -178,13 +210,19 @@ class RankedPanel {
         var visible = line.legendName != "";
         legendNameText.visible = visible;
         legendStatText.visible = visible;
+        legendAllText.visible = visible;
         legendIconHolder.visible = visible;
-        if (!visible) return;
+        if (!visible) {
+            showWeapons(false);
+            return;
+        }
         showLegendIcon();
         var left:Float = hasLegendIcon ? 52 : 18;
         var maxW:Float = WIDTH - left - 16;
         putLeft(legendNameText, line.legendName.toUpperCase(), left, maxW);
         putLeft(legendStatText, legendSummary(), left, maxW);
+        putLeft(legendAllText, legendOverallSummary(), left, maxW);
+        showWeapons(line.weapon1Key != "" || line.weapon2Key != "");
     }
 
     function legendSummary():String {
@@ -197,6 +235,70 @@ class RankedPanel {
             return line.legendElo > 0 ? line.legendElo + " ELO · " + record : record;
         }
         return line.status == "loading" ? "Loading..." : "-";
+    }
+
+    function legendOverallSummary():String {
+        if (line.legendAllGames > 0) {
+            return "OVERALL  " + ProfileStatsMath.formatWinrate(line.legendAllWins, line.legendAllGames)
+                + " WR · " + ProfileStatsMath.formatNumber(line.legendAllGames) + "G";
+        }
+        if (line.legendAllGames == 0) return "OVERALL  0 GAMES";
+        return line.profileStatus == "loading" ? "OVERALL  Loading..." : "OVERALL  -";
+    }
+
+    function showWeapons(visible:Bool):Void {
+        weaponsBg.visible = visible;
+        if (!visible) {
+            for (i in 0...2) {
+                weaponIconHolders[i].visible = false;
+                weaponNameTexts[i].visible = false;
+                weaponWrTexts[i].visible = false;
+                weaponDetailTexts[i].visible = false;
+            }
+            return;
+        }
+        showWeaponRow(0, line.weapon1Key, line.weapon1Games, line.weapon1Wins, line.weapon1Dps, line.weapon1Kos, line.weapon1Time);
+        showWeaponRow(1, line.weapon2Key, line.weapon2Games, line.weapon2Wins, line.weapon2Dps, line.weapon2Kos, line.weapon2Time);
+    }
+
+    function showWeaponRow(idx:Int, key:String, games:Int, wins:Int, dps:Float, kos:Int, time:Float):Void {
+        var active = key != "";
+        weaponIconHolders[idx].visible = active;
+        weaponNameTexts[idx].visible = active;
+        weaponWrTexts[idx].visible = active;
+        weaponDetailTexts[idx].visible = active;
+        if (!active) return;
+
+        showWeaponIcon(idx, key);
+        var left:Float = hasWeaponIcon[idx] ? 38 : 18;
+        var wrText = games > 0
+            ? ProfileStatsMath.formatWinrate(wins, games) + " WR"
+            : (games == 0 ? "0G" : (line.profileStatus == "loading" ? "..." : "-"));
+        var detail = games > 0
+            ? (Math.round(dps * 10) / 10) + " DPS · " + ProfileStatsMath.formatNumber(kos) + " KO · " + ProfileStatsMath.formatDuration(time)
+            : (games == 0 ? "Not played yet" : (line.profileStatus == "loading" ? "Loading weapon stats..." : "-"));
+
+        putRight(weaponWrTexts[idx], wrText, WIDTH - 16, 66);
+        putLeft(weaponNameTexts[idx], ProfileStatsMath.weaponDisplayName(key).toUpperCase(), left, WIDTH - left - 74);
+        putLeft(weaponDetailTexts[idx], detail, left, WIDTH - left - 16);
+    }
+
+    function showWeaponIcon(idx:Int, key:String):Void {
+        if (key == weaponIconKeys[idx]) return;
+        weaponIconKeys[idx] = key;
+        weaponIconHolders[idx].removeChildren();
+        hasWeaponIcon[idx] = false;
+        var icon = ProfileStats.weaponIcon(key);
+        if (icon == null) return;
+        var b = icon.getBounds(icon);
+        if (b == null || b.width <= 0 || b.height <= 0) return;
+        var scale = Math.min(WEAPON_ICON / b.width, WEAPON_ICON / b.height);
+        icon.scaleX = scale;
+        icon.scaleY = scale;
+        icon.x = Math.round((WEAPON_ICON - b.width * scale) / 2 - b.x * scale);
+        icon.y = Math.round((WEAPON_ICON - b.height * scale) / 2 - b.y * scale);
+        weaponIconHolders[idx].addChild(icon);
+        hasWeaponIcon[idx] = true;
     }
 
     function showLegendIcon():Void {
@@ -332,5 +434,13 @@ class RankedPanel {
             UiKit.fit(field, maxWidth);
         }
         field.x = x;
+    }
+
+    static function putRight(field:TextField, text:String, rightX:Float, maxWidth:Float):Void {
+        if (field.text != text) {
+            field.text = text;
+            UiKit.fit(field, maxWidth);
+        }
+        field.x = Math.round(rightX - field.width);
     }
 }

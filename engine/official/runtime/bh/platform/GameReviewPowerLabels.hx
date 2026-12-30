@@ -346,38 +346,68 @@ class GameReviewPowerLabels {
         }
     }
 
+    static var throwCache:haxe.ds.ObjectMap<Dynamic, Bool> = new haxe.ds.ObjectMap();
+    static var tauntCache:haxe.ds.ObjectMap<Dynamic, Bool> = new haxe.ds.ObjectMap();
+    static var labelCache0:haxe.ds.ObjectMap<Dynamic, PowerLabel> = new haxe.ds.ObjectMap();
+    static var labelCacheSlot:haxe.ds.ObjectMap<Dynamic, Map<Int, PowerLabel>> = new haxe.ds.ObjectMap();
+    static final UNKNOWN_LABEL:PowerLabel = {key: "Unknown", name: "Attack", weaponKey: ""};
+
     public static function isThrowPower(power:Dynamic, root:Dynamic):Bool {
         if (power == null) return false;
+        if (root == null && throwCache.exists(power)) return throwCache.get(power);
         detectPowerExtraFields();
+        var result = false;
         if (powerTargetMethodField != null) {
             try {
-                if (port.runtime.As3.toInt(Reflect.field(power, powerTargetMethodField)) == 11) return true;
-                if (root != null && port.runtime.As3.toInt(Reflect.field(root, powerTargetMethodField)) == 11) return true;
+                if (port.runtime.As3.toInt(Reflect.field(power, powerTargetMethodField)) == 11) result = true;
+                else if (root != null && port.runtime.As3.toInt(Reflect.field(root, powerTargetMethodField)) == 11) result = true;
             } catch (_:Dynamic) {}
         }
-        if (port.runtime.As3.toInt(power.targetMethod) == 11) return true;
-        if (root != null && port.runtime.As3.toInt(root.targetMethod) == 11) return true;
-        var pn = readPowerName(root != null ? root : power);
-        if (StringTools.startsWith(pn, "Thrown")) return true;
-        return port.runtime.As3.toBool(power.mbOriginatesFromThrownItem)
-            || (root != null && port.runtime.As3.toBool(root.mbOriginatesFromThrownItem));
+        if (!result && port.runtime.As3.toInt(power.targetMethod) == 11) result = true;
+        if (!result && root != null && port.runtime.As3.toInt(root.targetMethod) == 11) result = true;
+        if (!result) {
+            var pn = readPowerName(root != null ? root : power);
+            if (StringTools.startsWith(pn, "Thrown")) result = true;
+        }
+        if (!result) {
+            result = port.runtime.As3.toBool(power.mbOriginatesFromThrownItem)
+                || (root != null && port.runtime.As3.toBool(root.mbOriginatesFromThrownItem));
+        }
+        if (root == null) throwCache.set(power, result);
+        return result;
     }
 
     public static function isTauntPower(power:Dynamic):Bool {
         if (power == null) return false;
+        if (tauntCache.exists(power)) return tauntCache.get(power);
         detectPowerExtraFields();
+        var result = false;
         if (powerTargetMethodField != null) {
             try {
-                if (port.runtime.As3.toInt(Reflect.field(power, powerTargetMethodField)) == 12) return true;
+                if (port.runtime.As3.toInt(Reflect.field(power, powerTargetMethodField)) == 12) result = true;
             } catch (_:Dynamic) {}
         }
-        var pn = readPowerName(power);
-        if (StringTools.startsWith(pn, "Taunt")) return true;
-        return port.runtime.As3.toBool(power.mbIsTaunt);
+        if (!result) {
+            var pn = readPowerName(power);
+            if (StringTools.startsWith(pn, "Taunt")) result = true;
+        }
+        if (!result) result = port.runtime.As3.toBool(power.mbIsTaunt);
+        tauntCache.set(power, result);
+        return result;
     }
 
     public static function resolvePowerType(power:Dynamic, slotIdx:Int = 0):PowerLabel {
-        if (power == null) return {key: "Unknown", name: "Attack", weaponKey: ""};
+        if (power == null) return UNKNOWN_LABEL;
+        if (slotIdx == 0) {
+            var cached = labelCache0.get(power);
+            if (cached != null) return cached;
+        } else {
+            var bySlot = labelCacheSlot.get(power);
+            if (bySlot != null) {
+                var cached = bySlot.get(slotIdx);
+                if (cached != null) return cached;
+            }
+        }
         ensurePowerIndex();
         detectPowerExtraFields();
         var root = rootOriginPower(power);
@@ -396,6 +426,7 @@ class GameReviewPowerLabels {
         var isThrow = isThrowPower(power, root);
         var isAir = port.runtime.As3.toBool(root.mbAirPower);
 
+        var resolved:PowerLabel = null;
         if (!isThrow && powerIndex != null && pName != "") {
             var hit = powerIndex.get(pName);
             if (hit == null) {
@@ -405,14 +436,27 @@ class GameReviewPowerLabels {
             if (hit != null) {
                 var disp = weaponDisplay(hit.weaponKey);
                 var wkOut = hit.weaponKey == "Unarmed" ? "" : hit.weaponKey;
-                return {
+                resolved = {
                     key: hit.weaponKey + "_" + hit.slotName,
                     name: disp + " " + hit.slotName,
                     weaponKey: wkOut
                 };
             }
         }
-        return resolveLabel(pName, parentItem, slotIdx, isThrow, isAir);
+        if (resolved == null) {
+            resolved = resolveLabel(pName, parentItem, slotIdx, isThrow, isAir);
+        }
+        if (slotIdx == 0) {
+            labelCache0.set(power, resolved);
+        } else {
+            var bySlot = labelCacheSlot.get(power);
+            if (bySlot == null) {
+                bySlot = new Map();
+                labelCacheSlot.set(power, bySlot);
+            }
+            bySlot.set(slotIdx, resolved);
+        }
+        return resolved;
     }
     #end
 }

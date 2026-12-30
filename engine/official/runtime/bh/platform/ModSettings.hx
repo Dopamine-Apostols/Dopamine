@@ -4,6 +4,8 @@ class ModSettings {
     public static inline var FILE = "bh-mod-settings.json";
 
     static var data:Dynamic = null;
+    static var cache:Map<String, Dynamic> = new Map();
+    static var cacheLoaded:Bool = false;
 
     static function load():Dynamic {
         if (data != null) return data;
@@ -19,6 +21,11 @@ class ModSettings {
         } catch (e:Dynamic) {
             Platform.log("mod settings unreadable, starting empty: " + Std.string(e));
         }
+        cache = new Map();
+        for (k in Reflect.fields(data)) {
+            cache.set(k, Reflect.field(data, k));
+        }
+        cacheLoaded = true;
         return data;
     }
 
@@ -36,21 +43,25 @@ class ModSettings {
     }
 
     public static function value(name:String):Dynamic {
-        return Reflect.field(load(), name);
+        if (!cacheLoaded) load();
+        return cache.get(name);
     }
 
     public static function setValue(name:String, v:Dynamic):Void {
         Reflect.setField(load(), name, v);
+        cache.set(name, v);
         save();
     }
 
     public static function flag(name:String, unset:Bool = false):Bool {
-        var v:Dynamic = Reflect.field(load(), name);
+        if (!cacheLoaded) load();
+        var v:Dynamic = cache.get(name);
         return Std.isOfType(v, Bool) ? (v : Bool) : unset;
     }
 
     public static function setFlag(name:String, on:Bool):Void {
         Reflect.setField(load(), name, on);
+        cache.set(name, on);
         save();
     }
 }

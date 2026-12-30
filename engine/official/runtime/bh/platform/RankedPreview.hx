@@ -33,6 +33,24 @@ class RankedPreview {
     static var fadeStart:Int = -1;
     static var generation:Int = 0;
     static var ticking = false;
+    static var layoutDirty = true;
+    static var lastSw:Int = -1;
+    static var lastSh:Int = -1;
+    static var lastHx:Float = Math.NaN;
+    static var lastHy:Float = Math.NaN;
+    static var lastHsx:Float = Math.NaN;
+    static var lastHsy:Float = Math.NaN;
+    static var lastFx:Float = Math.NaN;
+    static var lastFy:Float = Math.NaN;
+    static var lastFs:Float = Math.NaN;
+    static var lastSx:Float = Math.NaN;
+    static var lastSy:Float = Math.NaN;
+    static var lastHas3:Bool = false;
+    static var lastHas4:Bool = false;
+    static var lastTx:Float = Math.NaN;
+    static var lastQx:Float = Math.NaN;
+    static final PT_ORIGIN:Point = new Point(0, 0);
+    static final PT_STAGE:Point = new Point();
 
     public static var enabled(get, set):Bool;
 
@@ -111,8 +129,11 @@ class RankedPreview {
 
         Platform.log("ranked preview: " + describe(left) + " vs " + describe(right));
         var ticket = ++generation;
-        ask(left, right, ticket);
-        ask(right, left, ticket);
+        // Queue ranked stats before lifetime profiles so Elo/rank always populate first under API pacing.
+        askRanked(left, right, ticket);
+        askRanked(right, left, ticket);
+        askProfile(left, ticket);
+        askProfile(right, ticket);
         for (panel in panels) panel.refresh();
     }
 
@@ -191,14 +212,24 @@ class RankedPreview {
     }
 
     /** Asks the API for what the game did not send about `line`, then redraws both panels (stale answers are dropped). */
-    static function ask(line:RankedLine, other:RankedLine, ticket:Int):Void {
-        if (line.complete() || (line.userId <= 0 && (!line.isTeam || line.teammateId <= 0))) return;
-        RankedStats.fetch(line, function():Void {
-            if (ticket != generation) return;
-            line.opponentElo = other.elo;
-            other.opponentElo = line.elo;
-            for (panel in panels) panel.refresh();
-        });
+    static function askRanked(line:RankedLine, other:RankedLine, ticket:Int):Void {
+        if (!line.complete() && (line.userId > 0 || (line.isTeam && line.teammateId > 0))) {
+            RankedStats.fetch(line, function():Void {
+                if (ticket != generation) return;
+                line.opponentElo = other.elo;
+                other.opponentElo = line.elo;
+                for (panel in panels) panel.refresh();
+            });
+        }
+    }
+
+    static function askProfile(line:RankedLine, ticket:Int):Void {
+        if (!line.isTeam && !line.profileComplete() && line.userId > 0 && line.legendId > 0) {
+            RankedStats.fetchProfile(line, function():Void {
+                if (ticket != generation) return;
+                for (panel in panels) panel.refresh();
+            });
+        }
     }
 
     static function describe(line:RankedLine):String {
@@ -222,6 +253,9 @@ class RankedPreview {
         screenMode = MODE_1V1;
         orderChecked = false;
         fadeStart = -1;
+        layoutDirty = true;
+        lastSw = -1;
+        lastSh = -1;
         if (ticking) {
             Hooks.frameStarting.remove(onFrame);
             ticking = false;
@@ -265,6 +299,7 @@ class RankedPreview {
             var tmpP = panels[0];
             panels[0] = panels[1];
             panels[1] = tmpP;
+            layoutDirty = true;
         }
     }
 
@@ -275,12 +310,12 @@ class RankedPreview {
             return;
         }
         alignSides();
-        layout();
+        layoutIfChanged();
         var shown = cardShown(previewAt(screen, 0)) && cardShown(previewAt(screen, 1))
             && (screenMode != MODE_2V2 || (cardShown(previewAt(screen, 2)) && cardShown(previewAt(screen, 3))));
         if (!shown) {
             fadeStart = -1;
-            for (panel in panels) panel.box.alpha = 0;
+            for (panel in panels) if (panel.box.alpha != 0) panel.box.alpha = 0;
             return;
         }
         var now = port.runtime.As3.getTimer();
@@ -294,6 +329,46 @@ class RankedPreview {
 
     static function cardShown(card:Dynamic):Bool {
         return card != null && port.runtime.As3.toBool(card.mbActive);
+    }
+
+    static function layoutIfChanged():Void {
+        if (screen == null || panels.length < 2) return;
+        var holder:DisplayObjectContainer = screen.panelClip;
+        var first = previewClip(screen, 0);
+        var second = previewClip(screen, 1);
+        if (holder == null || holder.stage == null || first == null || second == null) return;
+        var sw = holder.stage.stageWidth;
+        var sh = holder.stage.stageHeight;
+        var third = screenMode == MODE_2V2 ? previewClip(screen, 2) : null;
+        var fourth = screenMode == MODE_2V2 ? previewClip(screen, 3) : null;
+        var has3 = third != null;
+        var has4 = fourth != null;
+        var tx = has3 ? third.x : 0.0;
+        var qx = has4 ? fourth.x : 0.0;
+        if (!layoutDirty && sw == lastSw && sh == lastSh
+            && holder.x == lastHx && holder.y == lastHy && holder.scaleX == lastHsx && holder.scaleY == lastHsy
+            && first.x == lastFx && first.y == lastFy && first.scaleX == lastFs
+            && second.x == lastSx && second.y == lastSy
+            && has3 == lastHas3 && has4 == lastHas4 && tx == lastTx && qx == lastQx) {
+            return;
+        }
+        lastSw = sw;
+        lastSh = sh;
+        lastHx = holder.x;
+        lastHy = holder.y;
+        lastHsx = holder.scaleX;
+        lastHsy = holder.scaleY;
+        lastFx = first.x;
+        lastFy = first.y;
+        lastFs = first.scaleX;
+        lastSx = second.x;
+        lastSy = second.y;
+        lastHas3 = has3;
+        lastHas4 = has4;
+        lastTx = tx;
+        lastQx = qx;
+        layoutDirty = false;
+        layout();
     }
 
     /** Beside each 1v1 card, or centered above each 2v2 team's pair of cards. */
@@ -323,10 +398,12 @@ class RankedPreview {
         }
         var cardW = CARD_W * (first.scaleX > 0 ? first.scaleX : 1.0);
         var stage = holder.stage;
-        var topLeft = holder.globalToLocal(new Point(0, 0));
-        var bottomRight = holder.globalToLocal(new Point(stage.stageWidth, stage.stageHeight));
+        PT_STAGE.setTo(stage.stageWidth, stage.stageHeight);
+        var topLeft = holder.globalToLocal(PT_ORIGIN);
+        var bottomRight = holder.globalToLocal(PT_STAGE);
         var room = Math.min(first.x - topLeft.x, bottomRight.x - (second.x + cardW)) - EDGE_MARGIN;
-        var scale = Math.min(1.0, room / (RankedPanel.WIDTH + GAP));
+        var availH = bottomRight.y - first.y - EDGE_MARGIN;
+        var scale = Math.min(1.0, Math.min(room / (RankedPanel.WIDTH + GAP), availH / RankedPanel.HEIGHT));
         var fits = scale >= MIN_SCALE;
         var leftX = first.x - (GAP + RankedPanel.WIDTH) * scale;
         var rightX = second.x + cardW + GAP * scale;

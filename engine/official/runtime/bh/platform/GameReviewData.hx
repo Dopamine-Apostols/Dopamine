@@ -157,26 +157,73 @@ typedef GameReviewRosterEntry = {
     portraitFile:String
 };
 
-typedef GameReviewEvent = {
-    kind:Int,
-    tick:Int,
-    entA:Int,
-    entB:Int,
-    dirMask:Int,
-    airborne:Bool,
-    wasStunned:Bool,
-    damage:Float,
-    seq:Int,
-    isThrow:Bool,
-    atkKey:String,
-    atkName:String,
-    weaponKey:String,
-    ?x:Int,
-    ?y:Int,
-    ?offStage:Bool,
-    ?threat:Bool,
-    ?hitLanded:Bool
-};
+class GameReviewEvent {
+    public var kind:Int;
+    public var tick:Int;
+    public var entA:Int;
+    public var entB:Int;
+    public var dirMask:Int;
+    public var airborne:Bool;
+    public var wasStunned:Bool;
+    public var damage:Float;
+    public var seq:Int;
+    public var isThrow:Bool;
+    public var atkKey:String;
+    public var atkName:String;
+    public var weaponKey:String;
+    public var x:Null<Int>;
+    public var y:Null<Int>;
+    public var offStage:Null<Bool>;
+    public var threat:Null<Bool>;
+    public var hitLanded:Null<Bool>;
+
+    public function new(
+        kind:Int,
+        tick:Int,
+        entA:Int,
+        entB:Int = 0,
+        dirMask:Int = 0,
+        airborne:Bool = false,
+        wasStunned:Bool = false,
+        damage:Float = 0.0,
+        seq:Int = 0,
+        isThrow:Bool = false,
+        atkKey:String = "",
+        atkName:String = "",
+        weaponKey:String = "",
+        ?x:Null<Int>,
+        ?y:Null<Int>,
+        ?offStage:Null<Bool>,
+        ?threat:Null<Bool>,
+        ?hitLanded:Null<Bool>
+    ) {
+        this.kind = kind;
+        this.tick = tick;
+        this.entA = entA;
+        this.entB = entB;
+        this.dirMask = dirMask;
+        this.airborne = airborne;
+        this.wasStunned = wasStunned;
+        this.damage = damage;
+        this.seq = seq;
+        this.isThrow = isThrow;
+        this.atkKey = atkKey;
+        this.atkName = atkName;
+        this.weaponKey = weaponKey;
+        this.x = x;
+        this.y = y;
+        this.offStage = offStage;
+        this.threat = threat;
+        this.hitLanded = hitLanded;
+    }
+
+    public function withTick(newTick:Int):GameReviewEvent {
+        return new GameReviewEvent(
+            kind, newTick, entA, entB, dirMask, airborne, wasStunned, damage, seq, isThrow,
+            atkKey, atkName, weaponKey, x, y, offStage, threat, hitLanded
+        );
+    }
+}
 
 class GameReviewData {
     public static inline var EV_DODGE:Int = 1;
@@ -341,61 +388,18 @@ class GameReviewFold {
         offStage:Bool = false,
         threat:Bool = false
     ):Void {
-        events.push({
-            kind: GameReviewData.EV_DODGE,
-            tick: tick,
-            entA: entId,
-            entB: 0,
-            dirMask: dirMask,
-            airborne: airborne,
-            wasStunned: false,
-            damage: 0.0,
-            seq: 0,
-            isThrow: false,
-            atkKey: "",
-            atkName: "",
-            weaponKey: "",
-            x: x,
-            y: y,
-            offStage: offStage,
-            threat: threat
-        });
+        events.push(new GameReviewEvent(
+            GameReviewData.EV_DODGE, tick, entId, 0, dirMask, airborne,
+            false, 0.0, 0, false, "", "", "", x, y, offStage, threat
+        ));
     }
 
     public function recordDash(tick:Int, entId:Int):Void {
-        events.push({
-            kind: GameReviewData.EV_DASH,
-            tick: tick,
-            entA: entId,
-            entB: 0,
-            dirMask: 0,
-            airborne: false,
-            wasStunned: false,
-            damage: 0.0,
-            seq: 0,
-            isThrow: false,
-            atkKey: "",
-            atkName: "",
-            weaponKey: ""
-        });
+        events.push(new GameReviewEvent(GameReviewData.EV_DASH, tick, entId));
     }
 
     public function recordJump(tick:Int, entId:Int):Void {
-        events.push({
-            kind: GameReviewData.EV_JUMP,
-            tick: tick,
-            entA: entId,
-            entB: 0,
-            dirMask: 0,
-            airborne: false,
-            wasStunned: false,
-            damage: 0.0,
-            seq: 0,
-            isThrow: false,
-            atkKey: "",
-            atkName: "",
-            weaponKey: ""
-        });
+        events.push(new GameReviewEvent(GameReviewData.EV_JUMP, tick, entId));
     }
 
     public function recordClash(tick:Int, entA:Int, entB:Int):Void {
@@ -408,21 +412,7 @@ class GameReviewFold {
             }
             i--;
         }
-        events.push({
-            kind: GameReviewData.EV_CLASH,
-            tick: tick,
-            entA: entA,
-            entB: entB,
-            dirMask: 0,
-            airborne: false,
-            wasStunned: false,
-            damage: 0.0,
-            seq: 0,
-            isThrow: false,
-            atkKey: "",
-            atkName: "",
-            weaponKey: ""
-        });
+        events.push(new GameReviewEvent(GameReviewData.EV_CLASH, tick, entA, entB));
     }
 
     public function recordPowerUse(
@@ -438,26 +428,10 @@ class GameReviewFold {
         offStage:Bool = false,
         threat:Bool = false
     ):Void {
-        events.push({
-            kind: GameReviewData.EV_POWER_USE,
-            tick: tick,
-            entA: entId,
-            entB: 0,
-            dirMask: 0,
-            airborne: false,
-            wasStunned: false,
-            damage: 0.0,
-            seq: seq,
-            isThrow: isThrow,
-            atkKey: atkKey,
-            atkName: atkName,
-            weaponKey: weaponKey,
-            x: x,
-            y: y,
-            offStage: offStage,
-            threat: threat,
-            hitLanded: false
-        });
+        events.push(new GameReviewEvent(
+            GameReviewData.EV_POWER_USE, tick, entId, 0, 0, false, false, 0.0,
+            seq, isThrow, atkKey, atkName, weaponKey, x, y, offStage, threat, false
+        ));
     }
 
     public function recordHit(
@@ -476,64 +450,22 @@ class GameReviewFold {
         offStage:Bool = false,
         dirMask:Int = 0
     ):Void {
-        events.push({
-            kind: GameReviewData.EV_HIT,
-            tick: tick,
-            entA: attackerId,
-            entB: victimId,
-            dirMask: dirMask,
-            airborne: false,
-            wasStunned: wasStunned,
-            damage: damage,
-            seq: seq,
-            isThrow: isThrow,
-            atkKey: atkKey,
-            atkName: atkName,
-            weaponKey: weaponKey,
-            x: x,
-            y: y,
-            offStage: offStage
-        });
+        events.push(new GameReviewEvent(
+            GameReviewData.EV_HIT, tick, attackerId, victimId, dirMask, false, wasStunned,
+            damage, seq, isThrow, atkKey, atkName, weaponKey, x, y, offStage
+        ));
     }
 
     public function recordKill(tick:Int, victimId:Int, killerId:Int, x:Int = 0, y:Int = 0, offStage:Bool = false):Void {
-        events.push({
-            kind: GameReviewData.EV_KILL,
-            tick: tick,
-            entA: victimId,
-            entB: killerId,
-            dirMask: 0,
-            airborne: false,
-            wasStunned: false,
-            damage: 0.0,
-            seq: 0,
-            isThrow: false,
-            atkKey: "",
-            atkName: "",
-            weaponKey: "",
-            x: x,
-            y: y,
-            offStage: offStage
-        });
+        events.push(new GameReviewEvent(
+            GameReviewData.EV_KILL, tick, victimId, killerId, 0, false, false,
+            0.0, 0, false, "", "", "", x, y, offStage
+        ));
     }
 
     public function recordInputPresses(tick:Int, entId:Int, count:Int):Void {
         if (count <= 0) return;
-        events.push({
-            kind: GameReviewData.EV_INPUT,
-            tick: tick,
-            entA: entId,
-            entB: 0,
-            dirMask: count,
-            airborne: false,
-            wasStunned: false,
-            damage: 0.0,
-            seq: 0,
-            isThrow: false,
-            atkKey: "",
-            atkName: "",
-            weaponKey: ""
-        });
+        events.push(new GameReviewEvent(GameReviewData.EV_INPUT, tick, entId, 0, count));
     }
 
     public function rollback(rollbackTick:Int):Void {
@@ -565,7 +497,26 @@ class GameReviewFold {
  */
 class GameReviewStore {
     public static var dirOverride:Null<String> = null;
-    static var cache:Map<String, Null<GameReviewMatch>> = new Map();
+    static inline var CACHE_MAX:Int = 8;
+    static var cache:Map<String, GameReviewMatch> = new Map();
+    static var cacheOrder:Array<String> = [];
+    static var missing:Map<String, Bool> = new Map();
+
+    static function cacheTouch(key:String):Void {
+        var idx = cacheOrder.indexOf(key);
+        if (idx >= 0) cacheOrder.splice(idx, 1);
+        cacheOrder.push(key);
+    }
+
+    static function cachePut(key:String, match:GameReviewMatch):Void {
+        missing.remove(key);
+        cache.set(key, match);
+        cacheTouch(key);
+        while (cacheOrder.length > CACHE_MAX) {
+            var evict = cacheOrder.shift();
+            if (evict != null) cache.remove(evict);
+        }
+    }
 
     public static function sanitizeKey(replayName:String):String {
         if (replayName == null) return "unknown.json";
@@ -599,6 +550,8 @@ class GameReviewStore {
 
     public static function clearCache():Void {
         cache = new Map();
+        cacheOrder = [];
+        missing = new Map();
     }
 
     public static function save(replayName:String, match:GameReviewMatch):Bool {
@@ -611,27 +564,136 @@ class GameReviewStore {
             }
             var key = sanitizeKey(replayName);
             var p = haxe.io.Path.join([dir, key]);
-            sys.io.File.saveContent(p, GameReviewData.toJson(match));
-            cache.set(key, match);
+            var json = withMatchLock(() -> GameReviewData.toJson(match));
+            writeAtomic(p, json);
+            cachePut(key, match);
             return true;
         } catch (_:Dynamic) {}
         #end
         return false;
     }
 
+    #if (hl && sys)
+    static var matchMutex:sys.thread.Mutex = new sys.thread.Mutex();
+    static var saveQueue:sys.thread.Deque<{dir:String, path:String, match:GameReviewMatch}> = null;
+    static var saveStateMutex:sys.thread.Mutex = new sys.thread.Mutex();
+    static var pendingSaves:Int = 0;
+
+    static function ensureWriter():Void {
+        if (saveQueue != null) return;
+        saveQueue = new sys.thread.Deque();
+        sys.thread.Thread.create(function() {
+            while (true) {
+                var job = saveQueue.pop(true);
+                if (job == null) continue;
+                try {
+                    if (!sys.FileSystem.exists(job.dir)) {
+                        sys.FileSystem.createDirectory(job.dir);
+                    }
+                    var json = withMatchLock(() -> GameReviewData.toJson(job.match));
+                    writeAtomic(job.path, json);
+                } catch (_:Dynamic) {}
+                saveStateMutex.acquire();
+                if (pendingSaves > 0) pendingSaves--;
+                saveStateMutex.release();
+            }
+        });
+    }
+    #end
+
+    public static function withMatchLock<T>(fn:Void->T):T {
+        #if (hl && sys)
+        matchMutex.acquire();
+        try {
+            var r = fn();
+            matchMutex.release();
+            return r;
+        } catch (e:Dynamic) {
+            matchMutex.release();
+            throw e;
+        }
+        #else
+        return fn();
+        #end
+    }
+
+    #if sys
+    static function writeAtomic(path:String, content:String):Void {
+        var tmp = path + ".tmp";
+        try {
+            sys.io.File.saveContent(tmp, content);
+            try sys.FileSystem.rename(tmp, path) catch (_:Dynamic) {
+                sys.io.File.saveContent(path, content);
+                try sys.FileSystem.deleteFile(tmp) catch (_:Dynamic) {}
+            }
+        } catch (_:Dynamic) {
+            try sys.FileSystem.deleteFile(tmp) catch (_:Dynamic) {}
+            sys.io.File.saveContent(path, content);
+        }
+    }
+    #end
+
+    /** Cache immediately on main thread and serialize + write sidecar JSON off-thread on HashLink. */
+    public static function saveAsync(replayName:String, match:GameReviewMatch):Bool {
+        if (replayName == null || replayName == "" || match == null) return false;
+        #if (hl && sys)
+        try {
+            var dir = baseDir();
+            var key = sanitizeKey(replayName);
+            var p = haxe.io.Path.join([dir, key]);
+            cachePut(key, match);
+            ensureWriter();
+            saveStateMutex.acquire();
+            pendingSaves++;
+            saveStateMutex.release();
+            try {
+                saveQueue.add({dir: dir, path: p, match: match});
+            } catch (e:Dynamic) {
+                saveStateMutex.acquire();
+                if (pendingSaves > 0) pendingSaves--;
+                saveStateMutex.release();
+                throw e;
+            }
+            return true;
+        } catch (_:Dynamic) {
+            return false;
+        }
+        #else
+        return save(replayName, match);
+        #end
+    }
+
+    public static function flushAsync(timeoutSec:Float = 1.0):Void {
+        #if (hl && sys)
+        if (saveQueue == null) return;
+        var deadline = Sys.time() + timeoutSec;
+        while (Sys.time() < deadline) {
+            saveStateMutex.acquire();
+            var left = pendingSaves;
+            saveStateMutex.release();
+            if (left <= 0) return;
+            Sys.sleep(0.002);
+        }
+        #end
+    }
+
     public static function load(replayName:String):Null<GameReviewMatch> {
         if (replayName == null || replayName == "") return null;
         var key = sanitizeKey(replayName);
-        if (cache.exists(key)) return cache.get(key);
+        if (cache.exists(key)) {
+            cacheTouch(key);
+            return cache.get(key);
+        }
+        if (missing.exists(key)) return null;
         #if sys
         try {
             var p = haxe.io.Path.join([baseDir(), key]);
             if (!sys.FileSystem.exists(p) || sys.FileSystem.isDirectory(p)) {
-                cache.set(key, null);
+                missing.set(key, true);
                 return null;
             }
             var parsed = GameReviewData.fromJson(sys.io.File.getContent(p));
-            cache.set(key, parsed);
+            if (parsed != null) cachePut(key, parsed) else missing.set(key, true);
             return parsed;
         } catch (_:Dynamic) {}
         #end

@@ -42,6 +42,7 @@ class NativeApplication extends EventDispatcher {
     public function exit(errorCode:Int = 0):Void {
         #if sys
         #if dopamine_official
+        port.runtime.DopaminePerf.flushAllForExit();
         port.runtime.NcPresence.shutdown();
         flash.net.SharedObject.flushAll();
         port.runtime.services.NativeAne.disposeAll();

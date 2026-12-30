@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -28,6 +29,7 @@ static pid_t g_audio_pid = -1;
 static int g_audio_fd = -1;
 static int g_audio_ipc_count = 0;
 static int g_audio_atexit_registered = 0;
+static char g_audio_helper_path[1024] = {0};
 
 void *dopamine_platform_dlopen(const char *path, int global_symbols) {
     return dlopen(path, RTLD_NOW | (global_symbols ? RTLD_GLOBAL : RTLD_LOCAL));
@@ -98,14 +100,27 @@ static int audio_send_timeout(uint8_t op, uint8_t sync, const char *name, const 
                               int timeout_ms, int32_t *out_status, double *out_res) {
     if (g_audio_fd < 0) return 0;
     uint16_t name_len = name ? (uint16_t)strlen(name) : 0;
-    uint8_t hdr[DOPAMINE_AUDIO_HDR_BYTES];
-    hdr[0] = op;
-    hdr[1] = sync;
-    memcpy(hdr + 2, &name_len, 2);
-    memcpy(hdr + 4, &payload_len, 4);
-    if (!sock_write_all(g_audio_fd, hdr, sizeof(hdr))) return 0;
-    if (name_len && !sock_write_all(g_audio_fd, name, name_len)) return 0;
-    if (payload_len && !sock_write_all(g_audio_fd, payload, payload_len)) return 0;
+    size_t total = (size_t)DOPAMINE_AUDIO_HDR_BYTES + (size_t)name_len + (size_t)payload_len;
+    if (total <= 1024) {
+        /* Coalesce header + name + payload into a single stack buffer / single send() syscall. */
+        uint8_t pkt[1024];
+        pkt[0] = op;
+        pkt[1] = sync;
+        memcpy(pkt + 2, &name_len, 2);
+        memcpy(pkt + 4, &payload_len, 4);
+        if (name_len) memcpy(pkt + DOPAMINE_AUDIO_HDR_BYTES, name, name_len);
+        if (payload_len) memcpy(pkt + DOPAMINE_AUDIO_HDR_BYTES + name_len, payload, payload_len);
+        if (!sock_write_all(g_audio_fd, pkt, total)) return 0;
+    } else {
+        uint8_t hdr[DOPAMINE_AUDIO_HDR_BYTES];
+        hdr[0] = op;
+        hdr[1] = sync;
+        memcpy(hdr + 2, &name_len, 2);
+        memcpy(hdr + 4, &payload_len, 4);
+        if (!sock_write_all(g_audio_fd, hdr, sizeof(hdr))) return 0;
+        if (name_len && !sock_write_all(g_audio_fd, name, name_len)) return 0;
+        if (payload_len && !sock_write_all(g_audio_fd, payload, payload_len)) return 0;
+    }
     if (sync) {
         uint8_t rep[DOPAMINE_AUDIO_REP_BYTES];
         if (!sock_read_all_timeout(g_audio_fd, rep, sizeof(rep), timeout_ms)) return 0;
@@ -141,6 +156,26 @@ void dopamine_platform_audio_helper_shutdown(void) {
         }
         g_audio_pid = -1;
     }
+    /* Shut down DopamineBH's private wineserver so it does not linger after exit. */
+    if (g_audio_helper_path[0] && !getenv("DOPAMINE_WINEPREFIX")) {
+        pid_t spid = fork();
+        if (spid == 0) {
+            int devnull = open("/dev/null", O_RDWR);
+            if (devnull >= 0) {
+                dup2(devnull, STDIN_FILENO);
+                dup2(devnull, STDOUT_FILENO);
+                dup2(devnull, STDERR_FILENO);
+                if (devnull > STDERR_FILENO) close(devnull);
+            }
+            execl(g_audio_helper_path, g_audio_helper_path, "--shutdown-server", (char *)NULL);
+            _exit(127);
+        } else if (spid > 0) {
+            for (int i = 0; i < 40; i++) {
+                if (waitpid(spid, NULL, WNOHANG) == spid) break;
+                usleep(25000);
+            }
+        }
+    }
     g_audio_ipc_count = 0;
 }
 
@@ -162,6 +197,7 @@ int dopamine_platform_audio_helper_start(const char *ext_path, const char *initi
         }
     }
     if (helper_path[0] == 0 || access(helper_path, X_OK) != 0) return -10;
+    snprintf(g_audio_helper_path, sizeof(g_audio_helper_path), "%s", helper_path);
 
     int lfd = socket(AF_INET, SOCK_STREAM, 0);
     if (lfd < 0) return -11;
@@ -184,12 +220,15 @@ int dopamine_platform_audio_helper_start(const char *ext_path, const char *initi
     char port_str[16];
     snprintf(port_str, sizeof(port_str), "%d", (int)ntohs(addr.sin_port));
 
+    pid_t parent_pid = getpid();
     pid_t pid = fork();
     if (pid < 0) {
         close(lfd);
         return -12;
     }
     if (pid == 0) {
+        prctl(PR_SET_PDEATHSIG, SIGTERM);
+        if (getppid() != parent_pid) _exit(0);
         close(lfd);
         int devnull = open("/dev/null", O_RDWR);
         if (devnull >= 0) {
