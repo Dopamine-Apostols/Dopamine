@@ -529,6 +529,136 @@ static void test_live_anes(const char *steam_fw, const char *helper_bin, const c
 #endif
 }
 
+#ifdef __linux__
+#include <sys/stat.h>
+
+extern int dopamine_linux_select_gpu_source(
+    const char *drm_dir,
+    const char *nv_offload,
+    const char *glx_vendor,
+    const char *dri_prime,
+    char *out_nvidia_slot, size_t nvidia_slot_cap,
+    char *out_sysfs_busy_path, size_t sysfs_busy_path_cap,
+    int *out_nvidia_count,
+    int *out_strict_nvidia
+);
+
+static void write_text_file(const char *path, const char *content) {
+    FILE *f = fopen(path, "w");
+    assert(f != NULL);
+    assert(fputs(content, f) >= 0);
+    assert(fclose(f) == 0);
+}
+
+static void add_fake_drm_card(
+    const char *drm_dir,
+    const char *card_name,
+    const char *driver,
+    const char *slot,
+    const char *pci_class,
+    const char *boot_vga,
+    const char *busy_pct,
+    const char *runtime_status
+) {
+    char p[512];
+    char buf[256];
+    assert(snprintf(p, sizeof(p), "%s/%s", drm_dir, card_name) < (int)sizeof(p));
+    assert(mkdir(p, 0755) == 0);
+    assert(snprintf(p, sizeof(p), "%s/%s/device", drm_dir, card_name) < (int)sizeof(p));
+    assert(mkdir(p, 0755) == 0);
+    assert(snprintf(p, sizeof(p), "%s/%s/device/uevent", drm_dir, card_name) < (int)sizeof(p));
+    assert(snprintf(buf, sizeof(buf), "DRIVER=%s\nPCI_CLASS=%s\nPCI_SLOT_NAME=%s\n", driver, pci_class, slot) < (int)sizeof(buf));
+    write_text_file(p, buf);
+    if (boot_vga) {
+        assert(snprintf(p, sizeof(p), "%s/%s/device/boot_vga", drm_dir, card_name) < (int)sizeof(p));
+        write_text_file(p, boot_vga);
+    }
+    if (busy_pct) {
+        assert(snprintf(p, sizeof(p), "%s/%s/device/gpu_busy_percent", drm_dir, card_name) < (int)sizeof(p));
+        write_text_file(p, busy_pct);
+    }
+    if (runtime_status) {
+        assert(snprintf(p, sizeof(p), "%s/%s/device/power", drm_dir, card_name) < (int)sizeof(p));
+        assert(mkdir(p, 0755) == 0);
+        assert(snprintf(p, sizeof(p), "%s/%s/device/power/runtime_status", drm_dir, card_name) < (int)sizeof(p));
+        write_text_file(p, runtime_status);
+    }
+}
+
+static void rm_fake_drm_card(const char *drm_dir, const char *card_name) {
+    char p[512];
+    const char *files[] = {
+        "device/power/runtime_status",
+        "device/gpu_busy_percent",
+        "device/boot_vga",
+        "device/uevent",
+    };
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        assert(snprintf(p, sizeof(p), "%s/%s/%s", drm_dir, card_name, files[i]) < (int)sizeof(p));
+        (void)unlink(p);
+    }
+    assert(snprintf(p, sizeof(p), "%s/%s/device/power", drm_dir, card_name) < (int)sizeof(p));
+    (void)rmdir(p);
+    assert(snprintf(p, sizeof(p), "%s/%s/device", drm_dir, card_name) < (int)sizeof(p));
+    (void)rmdir(p);
+    assert(snprintf(p, sizeof(p), "%s/%s", drm_dir, card_name) < (int)sizeof(p));
+    (void)rmdir(p);
+}
+
+static void test_linux_gpu_selection(void) {
+    char tmpl[] = "/tmp/dopamine-drm-test-XXXXXX";
+    char *drm = mkdtemp(tmpl);
+    assert(drm != NULL);
+
+    char nv_slot[64], busy[512];
+    int nv_count = 0, strict_nv = 0, sel = 0;
+
+    /* 1. Desktop AMD iGPU (card1, boot_vga=0, busy=0) + NVIDIA RTX 3070 (card2, boot_vga=1) */
+    add_fake_drm_card(drm, "card1", "amdgpu", "0000:06:00.0", "30000", "0\n", "0\n", "active\n");
+    add_fake_drm_card(drm, "card2", "nvidia", "0000:01:00.0", "30000", "1\n", NULL, "active\n");
+
+    sel = dopamine_linux_select_gpu_source(drm, NULL, NULL, NULL, nv_slot, sizeof(nv_slot), busy, sizeof(busy), &nv_count, &strict_nv);
+    assert(sel == 1 && strict_nv == 1 && nv_count == 1 && strcmp(nv_slot, "0000:01:00.0") == 0);
+
+    sel = dopamine_linux_select_gpu_source(drm, "1", "nvidia", NULL, nv_slot, sizeof(nv_slot), busy, sizeof(busy), &nv_count, &strict_nv);
+    assert(sel == 1 && strict_nv == 1 && strcmp(nv_slot, "0000:01:00.0") == 0);
+
+    sel = dopamine_linux_select_gpu_source(drm, NULL, NULL, "0", nv_slot, sizeof(nv_slot), busy, sizeof(busy), &nv_count, &strict_nv);
+    assert(sel == 0 && strstr(busy, "/card1/device/gpu_busy_percent") != NULL);
+
+    rm_fake_drm_card(drm, "card1");
+    rm_fake_drm_card(drm, "card2");
+
+    /* 2. Optimus laptop: AMD iGPU (card0, boot_vga=1) + suspended NVIDIA 3D controller (card4, boot_vga=0) */
+    add_fake_drm_card(drm, "card0", "amdgpu", "0000:05:00.0", "30000", "1\n", "12\n", "active\n");
+    add_fake_drm_card(drm, "card4", "nvidia", "0000:01:00.0", "30200", "0\n", NULL, "suspended\n");
+
+    sel = dopamine_linux_select_gpu_source(drm, NULL, NULL, NULL, nv_slot, sizeof(nv_slot), busy, sizeof(busy), &nv_count, &strict_nv);
+    assert(sel == 0 && strstr(busy, "/card0/device/gpu_busy_percent") != NULL);
+
+    sel = dopamine_linux_select_gpu_source(drm, "1", "nvidia", NULL, nv_slot, sizeof(nv_slot), busy, sizeof(busy), &nv_count, &strict_nv);
+    assert(sel == 1 && strict_nv == 1 && strcmp(nv_slot, "0000:01:00.0") == 0);
+
+    rm_fake_drm_card(drm, "card0");
+    rm_fake_drm_card(drm, "card4");
+
+    /* 3. Dual AMD GPUs with card5 selected via DRI_PRIME */
+    add_fake_drm_card(drm, "card0", "amdgpu", "0000:06:00.0", "30000", "1\n", "1\n", "active\n");
+    add_fake_drm_card(drm, "card5", "amdgpu", "0000:03:00.0", "30000", "0\n", "55\n", "active\n");
+
+    sel = dopamine_linux_select_gpu_source(drm, NULL, NULL, "pci-0000_03_00_0", nv_slot, sizeof(nv_slot), busy, sizeof(busy), &nv_count, &strict_nv);
+    assert(sel == 0 && strstr(busy, "/card5/device/gpu_busy_percent") != NULL);
+
+    sel = dopamine_linux_select_gpu_source(drm, NULL, NULL, NULL, nv_slot, sizeof(nv_slot), busy, sizeof(busy), &nv_count, &strict_nv);
+    assert(sel == 0 && strstr(busy, "/card0/device/gpu_busy_percent") != NULL);
+
+    rm_fake_drm_card(drm, "card0");
+    rm_fake_drm_card(drm, "card5");
+    assert(rmdir(drm) == 0);
+    printf("[PASS] Linux DRM/NVML GPU selection (hybrid desktop, Optimus D3cold, DRI_PRIME)\n");
+}
+#endif
+
 static void test_system_metrics(void) {
     double mem = dopamine_memory_mb();
     assert(mem > 0.1 && mem < 65536.0);
@@ -818,6 +948,9 @@ int main(int argc, char **argv) {
     test_fre_shim();
     test_ipc_codec();
     test_system_metrics();
+#ifdef __linux__
+    test_linux_gpu_selection();
+#endif
     test_frame_pacer_120hz();
     test_udp_ringbuffer();
     test_discord_ipc();
