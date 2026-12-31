@@ -6,26 +6,32 @@ coverage:
   status:
     project:
       default:
-        target: auto
-        informational: true
+        target: 75%
+        threshold: 1%
+        informational: false
       c:
         flags:
           - c
         target: auto
+        threshold: 2%
         informational: true
       python:
         flags:
           - python
         target: auto
+        threshold: 2%
         informational: true
       rust:
         flags:
           - rust
         target: auto
+        threshold: 2%
         informational: true
     patch:
       default:
-        informational: true
+        target: 75%
+        threshold: 2%
+        informational: false
 
 flags:
   c:
