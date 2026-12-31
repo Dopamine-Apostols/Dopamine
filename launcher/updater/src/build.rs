@@ -512,9 +512,8 @@ mod tests {
         assert!(err.contains("expected binary was not found"), "err: {err}");
 
         // 3. Cargo exits 0 and produces binary -> installs to explicit target
-        let script = format!(
-            "#!/bin/sh\nmkdir -p target/release\nprintf 'compiled-bin' > target/release/{bin_name}\n"
-        );
+        fs::create_dir_all(root.join("launcher/target/release")).unwrap();
+        let script = format!("#!/bin/sh\nprintf 'compiled-bin' > target/release/{bin_name}\n");
         crate::test_support::write_executable_script(&fake_cargo, &script);
         let explicit_dest = tmp.path().join("installed/custom-studio");
         let installed = rebuild_and_install_launcher(&root, Some(&explicit_dest), "v1.2.3", None)
