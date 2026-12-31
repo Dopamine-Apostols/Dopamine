@@ -656,3 +656,327 @@ fn bullet_line(ui: &mut egui::Ui, text: &str) {
         ui.label(RichText::new(text).size(12.5).color(TEXT_SECONDARY));
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{
+        click_at, find_last_text_center, find_text_center, unique_temp_dir, TestPlatform,
+    };
+    use crate::updater::{ReleaseAsset, UpdateCheckResult};
+    use std::path::PathBuf;
+    use std::sync::mpsc;
+
+    fn sample_check(
+        update_available: bool,
+        with_asset: bool,
+        with_sums: bool,
+    ) -> UpdateCheckResult {
+        UpdateCheckResult {
+            repo: "Dopamine-Apostols/Dopamine".to_string(),
+            installed_version: "v1.0.0".to_string(),
+            latest_tag: if update_available {
+                "v1.1.0".to_string()
+            } else {
+                "v1.0.0".to_string()
+            },
+            release_name: "Release Name".to_string(),
+            published_at: "2026-12-20T00:00:00Z".to_string(),
+            notes: "Changelog line 1\nChangelog line 2".to_string(),
+            html_url: "https://github.com/Dopamine-Apostols/Dopamine/releases/tag/v1.1.0"
+                .to_string(),
+            expected_asset_name: "DopamineBH-Updater-linux-x86_64".to_string(),
+            updater_asset: with_asset.then(|| ReleaseAsset {
+                name: "DopamineBH-Updater-linux-x86_64".to_string(),
+                browser_download_url:
+                    "https://github.com/Dopamine-Apostols/Dopamine/releases/download/v1.1.0/DopamineBH-Updater-linux-x86_64"
+                        .to_string(),
+                size: 2_500_000,
+            }),
+            checksums_asset: with_sums.then(|| ReleaseAsset {
+                name: "SHA256SUMS.txt".to_string(),
+                browser_download_url:
+                    "https://github.com/Dopamine-Apostols/Dopamine/releases/download/v1.1.0/SHA256SUMS.txt"
+                        .to_string(),
+                size: 256,
+            }),
+            skipped_installers: vec!["DopamineBH-Setup-linux-x86_64".to_string()],
+            update_available,
+        }
+    }
+
+    #[test]
+    fn ui_updates_covers_status_pills_release_variants_copy_restart_and_clear() {
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx, theme::CYAN);
+        let size = Vec2::new(1100.0, 1200.0);
+        let screen = egui::Rect::from_min_size(Pos2::ZERO, size);
+
+        let mut app = StudioApp::new(TestPlatform::default());
+        app.in_flatpak = false;
+
+        let render = |ctx: &egui::Context, app: &mut StudioApp<TestPlatform>| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| app.ui_updates(ui, ctx));
+            });
+        };
+
+        // 1. NOT CHECKED + update_check_error
+        app.update_check_error = Some("simulated network error".to_string());
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| render(ctx, &mut app),
+        );
+        assert!(find_text_center(&out.shapes, "NOT CHECKED").is_some());
+        assert!(find_text_center(&out.shapes, "simulated network error").is_some());
+
+        // 2. CHECKING pill
+        let (_chk_tx, chk_rx) = mpsc::channel();
+        app.update_check_rx = Some(chk_rx);
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| render(ctx, &mut app),
+        );
+        assert!(find_text_center(&out.shapes, "CHECKING").is_some());
+        app.update_check_rx = None;
+
+        // 3. UPDATE AVAILABLE with asset + checksums + notes
+        app.update_check_error = None;
+        app.update_check = Some(sample_check(true, true, true));
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| render(ctx, &mut app),
+        );
+        assert!(find_text_center(&out.shapes, "UPDATE AVAILABLE").is_some());
+        assert!(find_text_center(&out.shapes, "SHA256SUMS.txt verification enabled").is_some());
+
+        // 4. UP TO DATE without checksums + empty release_name/published_at/notes
+        let mut up_to_date = sample_check(false, true, false);
+        up_to_date.release_name.clear();
+        up_to_date.published_at.clear();
+        up_to_date.notes.clear();
+        up_to_date.skipped_installers.clear();
+        app.update_check = Some(up_to_date);
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| render(ctx, &mut app),
+        );
+        assert!(find_text_center(&out.shapes, "UP TO DATE").is_some());
+        assert!(find_text_center(&out.shapes, "no SHA256SUMS.txt in release").is_some());
+
+        // 5. Missing updater asset warning
+        app.update_check = Some(sample_check(true, false, false));
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| render(ctx, &mut app),
+        );
+        assert!(find_text_center(&out.shapes, "does not contain").is_some());
+
+        // 6. RESTART REQUIRED + clicking Restart with launcher_exe = None triggers error banner
+        app.update_check = Some(sample_check(true, true, true));
+        app.update_ready_to_restart = true;
+        app.launcher_exe = None;
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| render(ctx, &mut app),
+        );
+        assert!(find_text_center(&out.shapes, "RESTART REQUIRED").is_some());
+        let restart_pos =
+            find_text_center(&out.shapes, "RESTART DOPAMINEBH STUDIO").expect("restart button");
+        let _ = click_at(&ctx, size, restart_pos, |ctx| render(ctx, &mut app));
+        assert!(app.status_banner.starts_with("Restart failed:"));
+        app.update_ready_to_restart = false;
+
+        // 7. UPDATING pill + Clear logs button
+        app.push_log("updater line".to_string());
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        app.active_is_update = true;
+        app.runner.start_task("Updating", move |tx| {
+            let _ = done_rx.recv();
+            let _ = tx.send(crate::runner::TaskEvent::Finished {
+                ok: true,
+                summary: "done".into(),
+            });
+        });
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| render(ctx, &mut app),
+        );
+        assert!(find_text_center(&out.shapes, "UPDATING").is_some());
+        let clear_pos = find_text_center(&out.shapes, "CLEAR").expect("clear logs button");
+        let _ = click_at(&ctx, size, clear_pos, |ctx| render(ctx, &mut app));
+        assert!(app.logs.is_empty());
+        let _ = done_tx.send(());
+        app.active_is_update = false;
+
+        // 8. Flatpak copy buttons + Flatpak uninstall copy buttons
+        app.in_flatpak = true;
+        app.update_check = None;
+        app.uninstall_plan = UninstallPlan::Flatpak {
+            uninstall_cmd: "flatpak uninstall --user io.github.dopamine_apostols.DopamineBH",
+            purge_data_cmd:
+                "flatpak uninstall --user --delete-data io.github.dopamine_apostols.DopamineBH",
+        };
+        let fp_idle = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| render(ctx, &mut app),
+        );
+        assert!(find_text_center(&fp_idle.shapes, "FLATPAK MANAGED").is_some());
+
+        app.update_check = Some(sample_check(true, false, false));
+        let fp_out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| render(ctx, &mut app),
+        );
+        for (btn, expect_substr) in [
+            ("COPY FLATPAK UPDATE COMMAND", "flatpak install"),
+            ("COPY RELEASE URL", "https://github.com/"),
+            ("COPY UNINSTALL COMMAND", "flatpak uninstall --user io."),
+            ("COPY PURGE COMMAND", "--delete-data"),
+        ] {
+            let pos = find_text_center(&fp_out.shapes, btn)
+                .unwrap_or_else(|| panic!("missing button {btn}"));
+            let _ = click_at(&ctx, size, pos, |ctx| render(ctx, &mut app));
+            assert!(
+                app.status_banner.contains(expect_substr),
+                "button {btn} gave banner: {}",
+                app.status_banner
+            );
+        }
+    }
+
+    #[test]
+    fn ui_uninstall_dialog_covers_windows_unavailable_cancel_and_spawn_error() {
+        let base = unique_temp_dir("dopamine_ui_uninstall_dlg");
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx, theme::CYAN);
+        let size = Vec2::new(1100.0, 960.0);
+        let screen = egui::Rect::from_min_size(Pos2::ZERO, size);
+
+        let mut app = StudioApp::new(TestPlatform::default());
+        app.in_flatpak = false;
+
+        let render = |ctx: &egui::Context, app: &mut StudioApp<TestPlatform>| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| app.ui_updates(ui, ctx));
+            });
+        };
+
+        // 1. Unavailable (non-git checkout) branch + auto-close dialog when plan != Script
+        app.uninstall_confirm_open = true;
+        app.uninstall_plan = UninstallPlan::Unavailable {
+            expected_path: base.join("uninstall-dopaminebh.sh"),
+            is_git_checkout: false,
+        };
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| render(ctx, &mut app),
+        );
+        assert!(!app.uninstall_confirm_open);
+        assert!(find_text_center(&out.shapes, "No installer-generated uninstaller").is_some());
+
+        // 2. Script plan: open dialog via Uninstall button, render Windows bullets + error, click Cancel
+        app.uninstall_plan = UninstallPlan::Script {
+            os_id: "windows".to_string(),
+            script_path: base.join("missing-uninstall.ps1"),
+            target_display: r"C:\DopamineBH".to_string(),
+            separate_data_dir: None,
+        };
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| render(ctx, &mut app),
+        );
+        let open_btn =
+            find_last_text_center(&out.shapes, "UNINSTALL DOPAMINEBH").expect("uninstall btn");
+        let _ = click_at(&ctx, size, open_btn, |ctx| render(ctx, &mut app));
+        assert!(app.uninstall_confirm_open);
+
+        app.uninstall_error = Some("previous failure".to_string());
+        // Run two frames so centered egui::Area stabilizes its rect
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| render(ctx, &mut app),
+        );
+        let dlg_out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| render(ctx, &mut app),
+        );
+        assert!(find_text_center(&dlg_out.shapes, "Start Menu").is_some());
+        assert!(find_text_center(&dlg_out.shapes, "previous failure").is_some());
+
+        // Click Confirm Uninstall on nonexistent script -> spawn_uninstaller fails and records error
+        let confirm_pos =
+            find_text_center(&dlg_out.shapes, "CONFIRM UNINSTALL").expect("confirm button");
+        let _ = click_at(&ctx, size, confirm_pos, |ctx| render(ctx, &mut app));
+        assert!(app.uninstall_error.is_some());
+        assert!(app.status_banner.starts_with("Uninstall failed to start:"));
+
+        // Click Cancel -> closes dialog and clears error
+        let cancel_pos = find_text_center(&dlg_out.shapes, "CANCEL").expect("cancel button");
+        let _ = click_at(&ctx, size, cancel_pos, |ctx| render(ctx, &mut app));
+        assert!(!app.uninstall_confirm_open);
+        assert!(app.uninstall_error.is_none());
+
+        // 3. Script plan while runner is busy shows wait warning
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        app.runner.start_task("BusyTask", move |tx| {
+            let _ = done_rx.recv();
+            let _ = tx.send(crate::runner::TaskEvent::Finished {
+                ok: true,
+                summary: "done".into(),
+            });
+        });
+        let busy_out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| render(ctx, &mut app),
+        );
+        assert!(find_text_center(&busy_out.shapes, "Wait for the active task").is_some());
+        let _ = done_tx.send(());
+
+        // Keep PathBuf imported/used cleanly across platforms
+        let _ = PathBuf::from(&base);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

@@ -918,9 +918,99 @@ pub fn launch_installed_studio(app_bundle: &Path) -> Result<(), String> {
 }
 
 #[cfg(test)]
+pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{mpsc, MutexGuard};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct EnvGuard {
+        _lock: MutexGuard<'static, ()>,
+        saved: Vec<(String, Option<OsString>)>,
+    }
+
+    impl EnvGuard {
+        fn new(keys: &[&str]) -> Self {
+            let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let saved = keys
+                .iter()
+                .map(|k| ((*k).to_string(), std::env::var_os(k)))
+                .collect();
+            Self { _lock: lock, saved }
+        }
+
+        fn set(&self, key: &str, val: impl AsRef<std::ffi::OsStr>) {
+            std::env::set_var(key, val);
+        }
+
+        fn remove(&self, key: &str) {
+            std::env::remove_var(key);
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (k, v) in self.saved.iter().rev() {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "dopamine_macos_deps_{tag}_{}_{nanos}_{seq}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn pack_dbh1(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        use dopamine_launcher_core::bundle::BUNDLE_MAGIC;
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(BUNDLE_MAGIC).unwrap();
+        enc.write_all(&(entries.len() as u32).to_le_bytes())
+            .unwrap();
+        for (path, data) in entries {
+            enc.write_all(&(path.len() as u32).to_le_bytes()).unwrap();
+            enc.write_all(path.as_bytes()).unwrap();
+            enc.write_all(&(data.len() as u64).to_le_bytes()).unwrap();
+            enc.write_all(data).unwrap();
+        }
+        enc.finish().unwrap()
+    }
 
     #[test]
     fn info_plist_contains_required_bundle_metadata() {
@@ -934,13 +1024,78 @@ mod tests {
     }
 
     #[test]
-    fn uninstall_script_targets_app_bundle_and_leaves_steam_untouched() {
+    fn uninstall_script_targets_app_bundle_and_escapes_single_quotes() {
         let script =
             generate_uninstall_script(Path::new("/Users/test/Applications/DopamineBH Studio.app"));
         assert!(script.starts_with("#!/bin/bash"));
         assert!(script.contains("'/Users/test/Applications/DopamineBH Studio.app'"));
         assert!(script.contains("Library/Application Support/DopamineBH"));
+        assert!(script.contains("--purge-data"));
         assert!(!script.contains("steamapps"));
+
+        let quoted = generate_uninstall_script(Path::new(
+            "/Users/o'brien/Applications/DopamineBH Studio.app",
+        ));
+        assert!(quoted.contains("o'\"'\"'brien"));
+    }
+
+    #[test]
+    fn prereq_status_helpers_and_arch_metadata() {
+        let _env = EnvGuard::new(&[]);
+        let opts = InstallOptions::default();
+        assert_eq!(opts.install_rosetta, is_apple_silicon());
+        assert!(opts.common.install_deps);
+        assert!(opts.common.bootstrap_toolchain);
+        assert!(opts.common.telemetry_opt_in);
+
+        if is_apple_silicon() {
+            assert_eq!(arch_label(), "Apple Silicon arm64");
+        } else {
+            assert_eq!(arch_label(), "Intel x64");
+        }
+        assert_eq!(
+            system_applications_dir(),
+            PathBuf::from("/Applications/DopamineBH Studio.app")
+        );
+
+        let mut st = PrereqStatus::default();
+        assert!(!st.xcode_ok());
+        assert!(!st.brew_libs_ok());
+
+        st.xcode_clt_dir = Some(PathBuf::from("/Library/Developer/CommandLineTools"));
+        assert!(!st.xcode_ok());
+        st.clang_version = Some("Apple clang 16.0".to_string());
+        assert!(st.xcode_ok());
+
+        st.brew_exe = Some(PathBuf::from("/opt/homebrew/bin/brew"));
+        assert!(st.brew_libs_ok());
+        st.missing_brew_libs.push("libuv".to_string());
+        assert!(!st.brew_libs_ok());
+    }
+
+    #[test]
+    fn default_install_dir_respects_home_env() {
+        let env = EnvGuard::new(&["HOME"]);
+
+        env.set("HOME", "  /Users/alice  ");
+        assert_eq!(
+            default_install_dir(),
+            PathBuf::from("/Users/alice")
+                .join("Applications")
+                .join("DopamineBH Studio.app")
+        );
+
+        env.set("HOME", "   ");
+        assert_eq!(
+            default_install_dir(),
+            PathBuf::from("DopamineBH Studio.app")
+        );
+
+        env.remove("HOME");
+        assert_eq!(
+            default_install_dir(),
+            PathBuf::from("DopamineBH Studio.app")
+        );
     }
 
     #[test]
@@ -969,14 +1124,66 @@ mod tests {
     }
 
     #[test]
+    fn find_steam_brawlhalla_supports_env_app_bundle_and_vdf() {
+        let env = EnvGuard::new(&["DOPAMINE_GAME_DIR", "HOME"]);
+        let tmp = TempDir::new("steam_mac");
+        env.remove("DOPAMINE_GAME_DIR");
+        env.set("HOME", tmp.path());
+        assert!(find_steam_brawlhalla().is_none());
+
+        // 1. Direct DOPAMINE_GAME_DIR with BrawlhallaAir.swf
+        let direct = TempDir::new("steam_direct");
+        fs::write(direct.path().join("BrawlhallaAir.swf"), b"FWS").unwrap();
+        env.set("DOPAMINE_GAME_DIR", direct.path());
+        assert_eq!(find_steam_brawlhalla(), Some(direct.path().to_path_buf()));
+
+        // 2. DOPAMINE_GAME_DIR containing Brawlhalla.app/Contents/Resources
+        let app_root = TempDir::new("steam_app_env");
+        let app_res = app_root.path().join("Brawlhalla.app/Contents/Resources");
+        fs::create_dir_all(&app_res).unwrap();
+        fs::write(app_res.join("BrawlhallaAir.swf"), b"FWS").unwrap();
+        env.set("DOPAMINE_GAME_DIR", app_root.path());
+        assert_eq!(find_steam_brawlhalla(), Some(app_res));
+
+        // 3. HOME Steam library with libraryfolders.vdf pointing to external volume
+        env.remove("DOPAMINE_GAME_DIR");
+        let ext = TempDir::new("steam_ext");
+        let ext_res = ext
+            .path()
+            .join("steamapps/common/Brawlhalla/Brawlhalla.app/Contents/Resources");
+        fs::create_dir_all(&ext_res).unwrap();
+        fs::write(ext_res.join("BrawlhallaAir.swf"), b"FWS").unwrap();
+
+        let steamapps = tmp
+            .path()
+            .join("Library/Application Support/Steam/steamapps");
+        fs::create_dir_all(&steamapps).unwrap();
+        let ext_str = ext.path().to_string_lossy().replace('\\', "\\\\");
+        fs::write(
+            steamapps.join("libraryfolders.vdf"),
+            format!(
+                "\"libraryfolders\"\n{{\n  \"0\"\n  {{\n    \"path\" \"{ext_str}\"\n  }}\n}}\n"
+            ),
+        )
+        .unwrap();
+        assert_eq!(find_steam_brawlhalla(), Some(ext_res));
+
+        // 4. Flat BrawlhallaAir.swf directly in HOME Steam common/Brawlhalla
+        let tmp2 = TempDir::new("steam_flat");
+        let flat_game = tmp2
+            .path()
+            .join("Library/Application Support/Steam/steamapps/common/Brawlhalla");
+        fs::create_dir_all(&flat_game).unwrap();
+        fs::write(flat_game.join("BrawlhallaAir.swf"), b"FWS").unwrap();
+        env.set("HOME", tmp2.path());
+        assert_eq!(find_steam_brawlhalla(), Some(flat_game));
+    }
+
+    #[test]
     fn detects_brew_prefix_and_missing_hashlink_libs() {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let base = std::env::temp_dir().join(format!("dopamine-brew-probe-{stamp}"));
-        let p_arm = base.join("opt/homebrew");
-        let p_intel = base.join("usr/local");
+        let base = TempDir::new("brew_probe");
+        let p_arm = base.path().join("opt/homebrew");
+        let p_intel = base.path().join("usr/local");
         fs::create_dir_all(p_arm.join("bin")).unwrap();
         fs::create_dir_all(p_arm.join("opt/sdl2")).unwrap();
         fs::create_dir_all(p_arm.join("opt/libpng")).unwrap();
@@ -986,15 +1193,51 @@ mod tests {
         let found = detect_brew_prefix_from(&[p_arm.clone(), p_intel.clone()]);
         assert_eq!(found, Some(p_arm.clone()));
 
+        // Fallback to `opt/` directory when no `bin/brew` exists.
+        fs::create_dir_all(p_intel.join("opt")).unwrap();
+        assert_eq!(
+            detect_brew_prefix_from(std::slice::from_ref(&p_intel)),
+            Some(p_intel.clone())
+        );
+        assert_eq!(
+            detect_brew_prefix_from(&[base.path().join("nonexistent")]),
+            None
+        );
+
+        let _ = find_missing_brew_libs(Some(&p_arm));
+
         // `sdl2` satisfies `sdl2-compat`, leaving only `libuv` and `zlib` missing.
         let missing = find_missing_brew_libs_in(&[p_arm.join("opt")]);
         assert_eq!(missing, vec!["libuv".to_string(), "zlib".to_string()]);
+
+        // Empty opt_dirs reports all 5 required formulae.
+        assert_eq!(
+            find_missing_brew_libs_in(&[]).len(),
+            BREW_REQUIRED_FORMULAE.len()
+        );
 
         fs::create_dir_all(p_arm.join("opt/libuv")).unwrap();
         fs::create_dir_all(p_arm.join("opt/zlib")).unwrap();
         assert!(find_missing_brew_libs_in(&[p_arm.join("opt")]).is_empty());
 
-        let _ = fs::remove_dir_all(&base);
+        // `sdl2-compat` also satisfies directly.
+        let p_compat = base.path().join("compat/opt");
+        for pkg in BREW_REQUIRED_FORMULAE {
+            fs::create_dir_all(p_compat.join(pkg)).unwrap();
+        }
+        assert!(find_missing_brew_libs_in(&[p_compat]).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn find_brew_exe_discovers_brew_in_path() {
+        let env = EnvGuard::new(&["PATH"]);
+        let tmp = TempDir::new("brew_path");
+        let fake_brew = tmp.path().join("brew");
+        fs::write(&fake_brew, b"#!/bin/sh\n").unwrap();
+        env.set("PATH", format!(":{}", tmp.path().display()));
+        let found = find_brew_exe();
+        assert!(found.is_some());
     }
 
     #[test]
@@ -1004,19 +1247,23 @@ mod tests {
             PathBuf::from("/Applications/DopamineBH Studio.app")
         );
         assert_eq!(
+            resolve_app_bundle_path(Path::new("/Applications/Custom.APP")),
+            PathBuf::from("/Applications/Custom.APP")
+        );
+        assert_eq!(
             resolve_app_bundle_path(Path::new("/Users/me/Applications")),
             PathBuf::from("/Users/me/Applications/DopamineBH Studio.app")
         );
     }
 
     #[test]
-    fn refreshed_path_prepends_homebrew_and_python() {
+    fn refreshed_path_prepends_homebrew_python_and_deduplicates() {
         let p = build_refreshed_env_path(
-            "/usr/bin:/bin",
+            "/usr/bin:/bin:/opt/homebrew/bin/",
             Some(Path::new(
                 "/Library/Frameworks/Python.framework/Versions/3.14/bin/python3",
             )),
-            Some(Path::new("/opt/homebrew")),
+            Some(Path::new("/opt/homebrew/")),
         );
         let items: Vec<&str> = p.split(':').collect();
         assert_eq!(
@@ -1026,53 +1273,49 @@ mod tests {
         assert_eq!(items[1], "/opt/homebrew/bin");
         assert!(items.contains(&"/usr/local/bin"));
         assert!(items.contains(&"/usr/bin"));
+        assert_eq!(
+            items.iter().filter(|&&x| x == "/opt/homebrew/bin").count(),
+            1
+        );
+
+        // Empty existing PATH falls back to standard POSIX system dirs.
+        let fallback = build_refreshed_env_path("", Some(Path::new("python3")), None);
+        let fb_items: Vec<&str> = fallback.split(':').collect();
+        assert!(fb_items.contains(&"/usr/bin"));
+        assert!(fb_items.contains(&"/bin"));
+        assert!(fb_items.contains(&"/usr/sbin"));
+        assert!(fb_items.contains(&"/sbin"));
     }
 
     #[test]
     fn roundtrip_extracts_into_app_bundle_with_exec_bits() {
-        use dopamine_launcher_core::bundle::BUNDLE_MAGIC;
-        use flate2::write::GzEncoder;
-        use flate2::Compression;
-        use std::io::Write;
-
-        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
-        enc.write_all(BUNDLE_MAGIC).unwrap();
-        let entries: &[(&str, &[u8])] = &[
+        let blob = pack_dbh1(&[
             ("dopamine-studio-macos", b"\xcf\xfa\xed\xfeFAKE"),
             ("dopamine.py", b"#!/usr/bin/env python3\nprint('ok')\n"),
+            ("scripts/helper.sh", b"#!/bin/sh\necho hi\n"),
             ("pipeline/platforms/macos.py", b"# macos\n"),
-        ];
-        enc.write_all(&(entries.len() as u32).to_le_bytes())
-            .unwrap();
-        for (path, data) in entries {
-            enc.write_all(&(path.len() as u32).to_le_bytes()).unwrap();
-            enc.write_all(path.as_bytes()).unwrap();
-            enc.write_all(&(data.len() as u64).to_le_bytes()).unwrap();
-            enc.write_all(data).unwrap();
-        }
-        let blob = enc.finish().unwrap();
+        ]);
 
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let tmp = std::env::temp_dir().join(format!("dopamine-macos-bundle-test-{stamp}.app"));
+        let tmp = TempDir::new("bundle_roundtrip");
+        let app_dir = tmp.path().join("DopamineBH Studio.app");
         let mut seen = Vec::new();
-        let stats = extract_app_bundle(&blob, &tmp, |i, n, p| {
+        let stats = extract_app_bundle(&blob, &app_dir, |i, n, p| {
             seen.push((i, n, p.to_string()));
         })
         .expect("extract");
-        assert_eq!(stats.files, 3);
-        assert_eq!(seen.len(), 3);
+        assert_eq!(stats.files, 4);
+        assert_eq!(seen.len(), 4);
 
-        let bin = tmp.join("Contents/MacOS/dopamine-studio-macos");
-        let py = tmp.join("Contents/Resources/dopamine.py");
-        let plat = tmp.join("Contents/Resources/pipeline/platforms/macos.py");
+        let bin = app_dir.join("Contents/MacOS/dopamine-studio-macos");
+        let py = app_dir.join("Contents/Resources/dopamine.py");
+        let sh = app_dir.join("Contents/Resources/scripts/helper.sh");
+        let plat = app_dir.join("Contents/Resources/pipeline/platforms/macos.py");
         assert_eq!(fs::read(&bin).unwrap(), b"\xcf\xfa\xed\xfeFAKE");
         assert_eq!(
             fs::read(&py).unwrap(),
             b"#!/usr/bin/env python3\nprint('ok')\n"
         );
+        assert_eq!(fs::read(&sh).unwrap(), b"#!/bin/sh\necho hi\n");
         assert_eq!(fs::read(&plat).unwrap(), b"# macos\n");
 
         #[cfg(unix)]
@@ -1086,8 +1329,147 @@ mod tests {
                 fs::metadata(&py).unwrap().permissions().mode() & 0o111,
                 0o111
             );
+            assert_eq!(
+                fs::metadata(&sh).unwrap().permissions().mode() & 0o111,
+                0o111
+            );
         }
 
-        let _ = fs::remove_dir_all(&tmp);
+        // Empty payload fails extraction cleanly.
+        assert!(extract_app_bundle(&[], &app_dir, |_, _, _| {}).is_err());
+    }
+
+    #[test]
+    fn non_host_helpers_and_launch_error_path() {
+        let tmp = TempDir::new("launch_missing");
+        let err = launch_installed_studio(tmp.path()).unwrap_err();
+        assert!(err.contains("Launcher binary not found"));
+
+        let (tx, _rx) = mpsc::channel();
+        #[cfg(not(target_os = "macos"))]
+        assert!(ad_hoc_codesign(tmp.path(), &tx).is_ok());
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        assert!(ensure_rosetta(&tx).is_ok());
+    }
+
+    #[test]
+    fn run_full_install_handles_empty_and_valid_payloads() {
+        let _env = EnvGuard::new(&[]);
+        // 1. Empty payload reports extraction failure.
+        let bad_dir = TempDir::new("full_empty");
+        let (tx, rx) = mpsc::channel();
+        let opts = InstallOptions {
+            common: CommonInstallOptions {
+                install_dir: bad_dir.path().to_path_buf(),
+                install_deps: false,
+                bootstrap_toolchain: false,
+                telemetry_opt_in: false,
+            },
+            install_rosetta: false,
+        };
+        run_full_install(&[], opts, tx);
+        let events: Vec<InstallEvent> = rx.into_iter().collect();
+        assert!(events.iter().any(|e| matches!(
+            e,
+            InstallEvent::Done { ok: false, summary, .. } if summary.contains("Extraction failed")
+        )));
+
+        // 2. Valid DBH1 bundle writes Info.plist, uninstaller, config, and runs steps.
+        let good_dir = TempDir::new("full_good");
+        let payload: &'static [u8] = Box::leak(
+            pack_dbh1(&[
+                ("dopamine-studio-macos", b"\xcf\xfa\xed\xfeFAKE"),
+                ("dopamine.py", b"import sys\nprint('ok')\nsys.exit(0)\n"),
+            ])
+            .into_boxed_slice(),
+        );
+        let (tx2, rx2) = mpsc::channel();
+        let opts2 = InstallOptions {
+            common: CommonInstallOptions {
+                install_dir: good_dir.path().to_path_buf(),
+                install_deps: false,
+                bootstrap_toolchain: false,
+                telemetry_opt_in: true,
+            },
+            install_rosetta: false,
+        };
+        run_full_install(payload, opts2, tx2);
+        let events2: Vec<InstallEvent> = rx2.into_iter().collect();
+        let app_bundle = good_dir.path().join("DopamineBH Studio.app");
+        assert!(app_bundle.join("Contents/Info.plist").is_file());
+        assert!(app_bundle
+            .join("Contents/Resources/Uninstall DopamineBH.command")
+            .is_file());
+        assert!(app_bundle
+            .join("Contents/Resources/build/dopamine-config.json")
+            .is_file());
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert!(events2
+                .iter()
+                .any(|e| matches!(e, InstallEvent::Done { ok: true, .. })));
+
+            // 3. Bootstrap toolchain ok + doctor non-zero exit.
+            let setup_dir = TempDir::new("full_setup_ok");
+            let setup_py = concat!(
+                "import sys\n",
+                "cmd = sys.argv[1] if len(sys.argv) > 1 else ''\n",
+                "print('mac ' + cmd)\n",
+                "sys.exit(0 if cmd == 'setup' else 1)\n",
+            );
+            let payload3: &'static [u8] = Box::leak(
+                pack_dbh1(&[
+                    ("dopamine-studio-macos", b"\xcf\xfa\xed\xfeFAKE"),
+                    ("dopamine.py", setup_py.as_bytes()),
+                ])
+                .into_boxed_slice(),
+            );
+            let (tx3, rx3) = mpsc::channel();
+            let opts3 = InstallOptions {
+                common: CommonInstallOptions {
+                    install_dir: setup_dir.path().to_path_buf(),
+                    install_deps: false,
+                    bootstrap_toolchain: true,
+                    telemetry_opt_in: false,
+                },
+                install_rosetta: false,
+            };
+            run_full_install(payload3, opts3, tx3);
+            let events3: Vec<InstallEvent> = rx3.into_iter().collect();
+            assert!(events3
+                .iter()
+                .any(|e| matches!(e, InstallEvent::Done { ok: true, .. })));
+
+            // 4. Bootstrap toolchain fails (exit 2).
+            if find_python().is_some() {
+                let fail_dir = TempDir::new("full_setup_fail");
+                let payload4: &'static [u8] = Box::leak(
+                    pack_dbh1(&[
+                        ("dopamine-studio-macos", b"\xcf\xfa\xed\xfeFAKE"),
+                        ("dopamine.py", b"import sys\nsys.exit(2)\n"),
+                    ])
+                    .into_boxed_slice(),
+                );
+                let (tx4, rx4) = mpsc::channel();
+                let opts4 = InstallOptions {
+                    common: CommonInstallOptions {
+                        install_dir: fail_dir.path().to_path_buf(),
+                        install_deps: false,
+                        bootstrap_toolchain: true,
+                        telemetry_opt_in: true,
+                    },
+                    install_rosetta: false,
+                };
+                run_full_install(payload4, opts4, tx4);
+                assert!(rx4
+                    .into_iter()
+                    .any(|e| matches!(e, InstallEvent::Done { ok: false, .. })));
+            }
+        }
+        #[cfg(target_os = "macos")]
+        assert!(events2
+            .iter()
+            .any(|e| matches!(e, InstallEvent::Done { .. })));
     }
 }

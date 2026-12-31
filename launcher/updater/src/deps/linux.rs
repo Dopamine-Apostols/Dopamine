@@ -16,23 +16,38 @@ fn is_root() -> bool {
         .unwrap_or(false)
 }
 
+fn collect_missing_system(
+    has_python: bool,
+    has_compiler: bool,
+    has_pkg_config: bool,
+    missing_dev_libs: Vec<String>,
+) -> Vec<String> {
+    let mut missing = Vec::new();
+    if !has_python {
+        missing.push("python3 (>=3.11)".to_string());
+    }
+    if !has_compiler {
+        missing.push("clang/gcc".to_string());
+    }
+    if !has_pkg_config {
+        missing.push("pkg-config".to_string());
+    }
+    missing.extend(missing_dev_libs);
+    missing
+}
+
 pub fn probe() -> DepStatus {
     let python = find_python().map(|(p, _)| p);
     let compiler = find_bin("clang").or_else(|| find_bin("gcc"));
     let pkg_config = find_bin("pkg-config").or_else(|| find_bin("pkgconf"));
     let cargo = find_cargo();
 
-    let mut missing = Vec::new();
-    if python.is_none() {
-        missing.push("python3 (>=3.11)".to_string());
-    }
-    if compiler.is_none() {
-        missing.push("clang/gcc".to_string());
-    }
-    if pkg_config.is_none() {
-        missing.push("pkg-config".to_string());
-    }
-    missing.extend(probe_missing_dev_libs(pkg_config.as_deref()));
+    let missing = collect_missing_system(
+        python.is_some(),
+        compiler.is_some(),
+        pkg_config.is_some(),
+        probe_missing_dev_libs(pkg_config.as_deref()),
+    );
 
     DepStatus {
         python,
@@ -147,6 +162,64 @@ fn distro_command(distro: LinuxDistro) -> Option<(String, Vec<String>, String)> 
     }
 }
 
+fn plan_fedora_atomic_brew(
+    missing: &[String],
+    brew: Option<PathBuf>,
+) -> Result<Option<(PathBuf, Vec<String>, String)>, String> {
+    let formulae = brew_formulae_for_missing(missing);
+    if formulae.is_empty() {
+        return Ok(None);
+    }
+    let human = format!("brew install {}", formulae.join(" "));
+    let Some(brew_path) = brew else {
+        return Err(format!(
+            "Immutable Linux (Bazzite / Fedora Atomic) detected, but Homebrew (`brew`) was not found.\n\
+             Install Homebrew from https://brew.sh (no reboot required) and run:\n  {human}"
+        ));
+    };
+    let mut args = vec!["install".to_string()];
+    args.extend(formulae);
+    Ok(Some((brew_path, args, human)))
+}
+
+struct ElevationTools {
+    prog_path: Option<PathBuf>,
+    pkexec: Option<PathBuf>,
+    sudo: Option<PathBuf>,
+}
+
+fn select_elevation_command(
+    prog: String,
+    prog_args: Vec<String>,
+    human: &str,
+    root: bool,
+    has_display: bool,
+    tools: ElevationTools,
+) -> Result<(PathBuf, Vec<String>), String> {
+    if root {
+        Ok((
+            tools.prog_path.unwrap_or_else(|| PathBuf::from(&prog)),
+            prog_args,
+        ))
+    } else if has_display && tools.pkexec.is_some() {
+        let mut full = vec![prog];
+        full.extend(prog_args);
+        Ok((tools.pkexec.unwrap(), full))
+    } else if let Some(sudo) = tools.sudo {
+        let mut full = vec![prog];
+        full.extend(prog_args);
+        Ok((sudo, full))
+    } else if let Some(pkexec) = tools.pkexec {
+        let mut full = vec![prog];
+        full.extend(prog_args);
+        Ok((pkexec, full))
+    } else {
+        Err(format!(
+            "Cannot elevate to install missing packages. Run manually:\n  {human}"
+        ))
+    }
+}
+
 pub fn ensure_system_deps() -> Result<(), String> {
     let status = probe();
     if status.missing_system.is_empty() {
@@ -160,23 +233,15 @@ pub fn ensure_system_deps() -> Result<(), String> {
 
     let (distro, _) = detect_distro();
     if distro == LinuxDistro::FedoraAtomic {
-        let formulae = brew_formulae_for_missing(&status.missing_system);
-        if formulae.is_empty() {
+        let Some((brew, args, human)) =
+            plan_fedora_atomic_brew(&status.missing_system, find_brew())?
+        else {
             return Ok(());
-        }
-        let human = format!("brew install {}", formulae.join(" "));
-        let Some(brew) = find_brew() else {
-            return Err(format!(
-                "Immutable Linux (Bazzite / Fedora Atomic) detected, but Homebrew (`brew`) was not found.\n\
-                 Install Homebrew from https://brew.sh (no reboot required) and run:\n  {human}"
-            ));
         };
         println!(
             "Installing missing packages user-locally via Homebrew (no root/reboot required): {}",
-            formulae.join(" ")
+            args[1..].join(" ")
         );
-        let mut args = vec!["install".to_string()];
-        args.extend(formulae);
         let rc = run_prefixed(
             &brew,
             &args,
@@ -201,28 +266,14 @@ pub fn ensure_system_deps() -> Result<(), String> {
 
     let has_display =
         std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some();
-    let (exec_path, exec_args) = if is_root() {
-        (
-            find_bin(&prog).unwrap_or_else(|| PathBuf::from(&prog)),
-            prog_args,
-        )
-    } else if has_display && find_bin("pkexec").is_some() {
-        let mut full = vec![prog];
-        full.extend(prog_args);
-        (find_bin("pkexec").unwrap(), full)
-    } else if let Some(sudo) = find_bin("sudo") {
-        let mut full = vec![prog];
-        full.extend(prog_args);
-        (sudo, full)
-    } else if let Some(pkexec) = find_bin("pkexec") {
-        let mut full = vec![prog];
-        full.extend(prog_args);
-        (pkexec, full)
-    } else {
-        return Err(format!(
-            "Cannot elevate to install missing packages. Run manually:\n  {human}"
-        ));
+    let root = is_root();
+    let tools = ElevationTools {
+        prog_path: if root { find_bin(&prog) } else { None },
+        pkexec: if root { None } else { find_bin("pkexec") },
+        sudo: if root { None } else { find_bin("sudo") },
     };
+    let (exec_path, exec_args) =
+        select_elevation_command(prog, prog_args, &human, root, has_display, tools)?;
 
     let rc = run_prefixed(&exec_path, &exec_args, None, &[], "  [pkg]")?;
     if rc != 0 {
@@ -236,6 +287,7 @@ pub fn ensure_system_deps() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::EnvGuard;
     use dopamine_launcher_core::linux_deps::parse_os_release;
 
     #[test]
@@ -257,16 +309,256 @@ mod tests {
     }
 
     #[test]
-    fn maps_missing_deps_to_homebrew_formulae() {
-        let missing = vec![
-            "sdl2".to_string(),
-            "libpng".to_string(),
-            "libturbojpeg".to_string(),
-            "libuv".to_string(),
-        ];
+    fn maps_all_missing_deps_to_homebrew_formulae_with_dedup() {
+        let missing: Vec<String> = [
+            "python3 (>=3.11)",
+            "clang/gcc",
+            "pkg-config",
+            "sdl2",
+            "gl",
+            "libpng",
+            "libturbojpeg",
+            "libuv",
+            "zlib",
+            "sdl2",
+            "unknown-ignored",
+        ]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
         assert_eq!(
             brew_formulae_for_missing(&missing),
-            vec!["sdl2-compat", "libpng", "jpeg-turbo", "libuv"]
+            vec![
+                "python@3.12",
+                "gcc",
+                "pkgconf",
+                "sdl2-compat",
+                "mesa",
+                "libpng",
+                "jpeg-turbo",
+                "libuv",
+                "zlib",
+            ]
+        );
+        assert!(brew_formulae_for_missing(&[]).is_empty());
+        assert!(brew_formulae_for_missing(&["unmapped".to_string()]).is_empty());
+    }
+
+    #[test]
+    fn collect_missing_system_reports_missing_tools_and_dev_libs() {
+        assert!(collect_missing_system(true, true, true, vec![]).is_empty());
+
+        let all_missing = collect_missing_system(
+            false,
+            false,
+            false,
+            vec!["sdl2".to_string(), "zlib".to_string()],
+        );
+        assert_eq!(
+            all_missing,
+            vec![
+                "python3 (>=3.11)",
+                "clang/gcc",
+                "pkg-config",
+                "sdl2",
+                "zlib"
+            ]
+        );
+
+        let partial = collect_missing_system(true, false, true, vec!["libuv".to_string()]);
+        assert_eq!(partial, vec!["clang/gcc", "libuv"]);
+    }
+
+    #[test]
+    fn distro_command_builds_expected_commands_for_all_distros() {
+        let (prog, args, human) = distro_command(LinuxDistro::Arch).expect("arch cmd");
+        assert_eq!(prog, "pacman");
+        assert_eq!(&args[..3], &["-S", "--needed", "--noconfirm"]);
+        assert!(args.iter().any(|a| a == "sdl2"));
+        assert!(args.iter().any(|a| a == "libjpeg-turbo"));
+        assert!(args.iter().any(|a| a == "ttf-dejavu"));
+        assert!(human.starts_with("sudo pacman -S --needed --noconfirm "));
+
+        let (prog, args, human) = distro_command(LinuxDistro::Debian).expect("debian cmd");
+        assert_eq!(prog, "sh");
+        assert_eq!(args.len(), 2);
+        assert_eq!(args[0], "-c");
+        assert!(args[1].starts_with("apt-get update && apt-get install -y "));
+        assert!(args[1].contains("libsdl2-dev"));
+        assert!(args[1].contains("libturbojpeg0-dev"));
+        assert!(args[1].contains("libssl-dev"));
+        assert!(human.starts_with("sudo apt-get update && apt-get install -y "));
+
+        let (prog, args, human) = distro_command(LinuxDistro::Fedora).expect("fedora cmd");
+        assert_eq!(prog, "dnf");
+        assert_eq!(&args[..2], &["install", "-y"]);
+        assert!(args.iter().any(|a| a == "SDL2-devel"));
+        assert!(args.iter().any(|a| a == "mesa-libGL-devel"));
+        assert!(args.iter().any(|a| a == "turbojpeg-devel"));
+        assert!(args.iter().any(|a| a == "pkgconf-pkg-config"));
+        assert!(human.starts_with("sudo dnf install -y "));
+
+        assert!(distro_command(LinuxDistro::FedoraAtomic).is_none());
+        assert!(distro_command(LinuxDistro::Unknown).is_none());
+    }
+
+    #[test]
+    fn plan_fedora_atomic_brew_handles_empty_missing_brew_and_ready_plan() {
+        // Nothing mappable -> Ok(None)
+        assert_eq!(
+            plan_fedora_atomic_brew(&["unmapped".to_string()], None).unwrap(),
+            None
+        );
+
+        let missing = vec!["sdl2".to_string(), "libuv".to_string()];
+
+        // Missing brew binary -> descriptive Err with manual command
+        let err = plan_fedora_atomic_brew(&missing, None).expect_err("missing brew");
+        assert!(
+            err.contains("Homebrew (`brew`) was not found"),
+            "err: {err}"
+        );
+        assert!(err.contains("brew install sdl2-compat libuv"), "err: {err}");
+
+        // Brew found -> returns Ok(Some((brew, ["install", ...], human)))
+        let brew = PathBuf::from("/home/linuxbrew/.linuxbrew/bin/brew");
+        let (path, args, human) = plan_fedora_atomic_brew(&missing, Some(brew.clone()))
+            .expect("brew plan ok")
+            .expect("some plan");
+        assert_eq!(path, brew);
+        assert_eq!(args, vec!["install", "sdl2-compat", "libuv"]);
+        assert_eq!(human, "brew install sdl2-compat libuv");
+    }
+
+    #[test]
+    fn select_elevation_command_covers_root_pkexec_sudo_and_failure() {
+        let base_args = vec!["install".to_string(), "-y".to_string(), "sdl2".to_string()];
+        let human = "sudo dnf install -y sdl2";
+
+        // 1. Root with resolved prog path
+        let (exe, args) = select_elevation_command(
+            "dnf".to_string(),
+            base_args.clone(),
+            human,
+            true,
+            true,
+            ElevationTools {
+                prog_path: Some(PathBuf::from("/usr/bin/dnf")),
+                pkexec: Some(PathBuf::from("/usr/bin/pkexec")),
+                sudo: Some(PathBuf::from("/usr/bin/sudo")),
+            },
+        )
+        .expect("root resolved");
+        assert_eq!(exe, PathBuf::from("/usr/bin/dnf"));
+        assert_eq!(args, base_args);
+
+        // 2. Root without resolved prog path falls back to bare program name
+        let (exe, args) = select_elevation_command(
+            "dnf".to_string(),
+            base_args.clone(),
+            human,
+            true,
+            false,
+            ElevationTools {
+                prog_path: None,
+                pkexec: None,
+                sudo: None,
+            },
+        )
+        .expect("root fallback");
+        assert_eq!(exe, PathBuf::from("dnf"));
+        assert_eq!(args, base_args);
+
+        // 3. Non-root with display prefers pkexec over sudo
+        let (exe, args) = select_elevation_command(
+            "dnf".to_string(),
+            base_args.clone(),
+            human,
+            false,
+            true,
+            ElevationTools {
+                prog_path: None,
+                pkexec: Some(PathBuf::from("/usr/bin/pkexec")),
+                sudo: Some(PathBuf::from("/usr/bin/sudo")),
+            },
+        )
+        .expect("pkexec with display");
+        assert_eq!(exe, PathBuf::from("/usr/bin/pkexec"));
+        assert_eq!(args, vec!["dnf", "install", "-y", "sdl2"]);
+
+        // 4. Non-root headless prefers sudo over pkexec
+        let (exe, args) = select_elevation_command(
+            "dnf".to_string(),
+            base_args.clone(),
+            human,
+            false,
+            false,
+            ElevationTools {
+                prog_path: None,
+                pkexec: Some(PathBuf::from("/usr/bin/pkexec")),
+                sudo: Some(PathBuf::from("/usr/bin/sudo")),
+            },
+        )
+        .expect("sudo headless");
+        assert_eq!(exe, PathBuf::from("/usr/bin/sudo"));
+        assert_eq!(args, vec!["dnf", "install", "-y", "sdl2"]);
+
+        // 5. Non-root headless without sudo falls back to pkexec
+        let (exe, args) = select_elevation_command(
+            "dnf".to_string(),
+            base_args.clone(),
+            human,
+            false,
+            false,
+            ElevationTools {
+                prog_path: None,
+                pkexec: Some(PathBuf::from("/usr/bin/pkexec")),
+                sudo: None,
+            },
+        )
+        .expect("pkexec fallback");
+        assert_eq!(exe, PathBuf::from("/usr/bin/pkexec"));
+        assert_eq!(args, vec!["dnf", "install", "-y", "sdl2"]);
+
+        // 6. Non-root with neither sudo nor pkexec returns manual instructions error
+        let err = select_elevation_command(
+            "dnf".to_string(),
+            base_args,
+            human,
+            false,
+            false,
+            ElevationTools {
+                prog_path: None,
+                pkexec: None,
+                sudo: None,
+            },
+        )
+        .expect_err("no elevation tools");
+        assert!(err.contains("Cannot elevate"), "err: {err}");
+        assert!(err.contains(human), "err: {err}");
+    }
+
+    #[test]
+    fn is_root_and_probe_are_consistent() {
+        let _env = EnvGuard::lock();
+        let uid = Command::new("id")
+            .arg("-u")
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+        assert_eq!(is_root(), uid.as_deref() == Some("0"));
+
+        let status = probe();
+        assert_eq!(
+            status.python.is_none(),
+            status
+                .missing_system
+                .iter()
+                .any(|s| s == "python3 (>=3.11)")
+        );
+        assert_eq!(
+            status.compiler.is_none(),
+            status.missing_system.iter().any(|s| s == "clang/gcc")
         );
     }
 }

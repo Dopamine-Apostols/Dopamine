@@ -832,24 +832,233 @@ pub fn launch_installed_studio(
 }
 
 #[cfg(test)]
+pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{mpsc, MutexGuard};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct EnvGuard {
+        _lock: MutexGuard<'static, ()>,
+        saved: Vec<(String, Option<OsString>)>,
+    }
+
+    impl EnvGuard {
+        fn new(keys: &[&str]) -> Self {
+            let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let saved = keys
+                .iter()
+                .map(|k| ((*k).to_string(), std::env::var_os(k)))
+                .collect();
+            Self { _lock: lock, saved }
+        }
+
+        fn set(&self, key: &str, val: impl AsRef<std::ffi::OsStr>) {
+            std::env::set_var(key, val);
+        }
+
+        fn remove(&self, key: &str) {
+            std::env::remove_var(key);
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (k, v) in self.saved.iter().rev() {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "dopamine_win_deps_{tag}_{}_{nanos}_{seq}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn crc32_ieee(data: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for &b in data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                if (crc & 1) != 0 {
+                    crc = (crc >> 1) ^ 0xedb8_8320;
+                } else {
+                    crc >>= 1;
+                }
+            }
+        }
+        !crc
+    }
+
+    fn gzip_stored(raw: &[u8]) -> Vec<u8> {
+        let mut out = vec![0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0, 0xff];
+        let mut offset = 0usize;
+        loop {
+            let end = (offset + 65535).min(raw.len());
+            let chunk = &raw[offset..end];
+            let is_final = end == raw.len();
+            out.push(if is_final { 0x01 } else { 0x00 });
+            let len = chunk.len() as u16;
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&(!len).to_le_bytes());
+            out.extend_from_slice(chunk);
+            offset = end;
+            if is_final {
+                break;
+            }
+        }
+        out.extend_from_slice(&crc32_ieee(raw).to_le_bytes());
+        out.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+        out
+    }
+
+    fn pack_dbh1(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(bundle::BUNDLE_MAGIC);
+        raw.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        for (path, data) in entries {
+            let pb = path.as_bytes();
+            raw.extend_from_slice(&(pb.len() as u32).to_le_bytes());
+            raw.extend_from_slice(pb);
+            raw.extend_from_slice(&(data.len() as u64).to_le_bytes());
+            raw.extend_from_slice(data);
+        }
+        gzip_stored(&raw)
+    }
 
     #[test]
-    fn merge_user_path_deduplicates_case_insensitively() {
+    fn defaults_and_constants_are_consistent() {
+        let _env = EnvGuard::new(&[]);
+        let opts = InstallOptions::default();
+        assert!(opts.create_start_menu);
+        assert!(opts.create_desktop_shortcut);
+        assert!(opts.register_uninstaller);
+        assert!(opts.common.install_deps);
+        assert!(opts.common.bootstrap_toolchain);
+        assert!(opts.common.telemetry_opt_in);
+
+        assert_eq!(msys2_root(), PathBuf::from(r"C:\msys64"));
+        assert_eq!(
+            clang64_bin_dir(),
+            PathBuf::from(r"C:\msys64").join("clang64").join("bin")
+        );
+        assert!(MSYS2_PACKAGES.contains(&"mingw-w64-clang-x86_64-clang"));
+        assert!(REQUIRED_STATIC_LIBS.contains(&"libturbojpeg.a"));
+        assert!(!APP_VERSION.is_empty());
+
+        let st = PrereqStatus::default();
+        assert!(!st.static_libs_ok);
+        assert!(st.python_exe.is_none());
+    }
+
+    #[test]
+    fn default_install_dir_prefers_localappdata_then_userprofile_then_relative() {
+        let env = EnvGuard::new(&["LOCALAPPDATA", "USERPROFILE"]);
+
+        env.set("LOCALAPPDATA", r"C:\Users\Alice\AppData\Local");
+        env.set("USERPROFILE", r"C:\Users\Bob");
+        assert_eq!(
+            default_install_dir(),
+            PathBuf::from(r"C:\Users\Alice\AppData\Local").join("DopamineBH")
+        );
+
+        env.set("LOCALAPPDATA", "   ");
+        assert_eq!(
+            default_install_dir(),
+            PathBuf::from(r"C:\Users\Bob")
+                .join("AppData")
+                .join("Local")
+                .join("DopamineBH")
+        );
+
+        env.remove("LOCALAPPDATA");
+        env.set("USERPROFILE", "");
+        assert_eq!(default_install_dir(), PathBuf::from("DopamineBH"));
+
+        env.remove("USERPROFILE");
+        assert_eq!(default_install_dir(), PathBuf::from("DopamineBH"));
+    }
+
+    #[test]
+    fn merge_user_path_deduplicates_case_insensitively_and_skips_blanks() {
         let merged = merge_user_path(
-            r"C:\Windows\System32;c:\msys64\clang64\bin\",
+            r" C:\Windows\System32 ; ; c:\msys64\clang64\bin\ ",
             &[
                 r"C:\msys64\clang64\bin".to_string(),
+                "   ".to_string(),
                 r"C:\Users\me\AppData\Local\Programs\Python\Python312".to_string(),
+                r"c:\users\me\appdata\local\programs\python\python312\".to_string(),
             ],
         );
         let parts: Vec<&str> = merged.split(';').collect();
         assert_eq!(parts.len(), 3);
+        assert_eq!(parts[0], r"C:\Windows\System32");
         assert_eq!(
             parts[2],
             r"C:\Users\me\AppData\Local\Programs\Python\Python312"
         );
+
+        assert_eq!(merge_user_path("", &[]), "");
+    }
+
+    #[test]
+    fn build_refreshed_env_path_prepends_python_and_scripts_dirs() {
+        let env = EnvGuard::new(&["PATH"]);
+        let py_root = TempDir::new("py_env");
+        let py_exe = py_root.path().join("python.exe");
+        fs::write(&py_exe, b"").unwrap();
+
+        // Without Scripts/ directory and with existing PATH
+        env.set("PATH", r"C:\Windows\System32");
+        let p1 = build_refreshed_env_path(Some(&py_exe));
+        assert!(p1.starts_with(&py_root.path().to_string_lossy().to_string()));
+        assert!(p1.ends_with(r";C:\Windows\System32"));
+
+        // With Scripts/ directory and empty PATH
+        let scripts = py_root.path().join("Scripts");
+        fs::create_dir_all(&scripts).unwrap();
+        env.remove("PATH");
+        let p2 = build_refreshed_env_path(Some(&py_exe));
+        assert!(p2.contains(&py_root.path().to_string_lossy().to_string()));
+        assert!(p2.contains(&scripts.to_string_lossy().to_string()));
+        assert!(!p2.ends_with(';'));
+
+        // With python_exe = None
+        env.set("PATH", r"C:\Custom");
+        let p3 = build_refreshed_env_path(None);
+        assert!(p3.ends_with(r"C:\Custom"));
     }
 
     #[test]
@@ -861,17 +1070,194 @@ mod tests {
     {
         "path"        "D:\\SteamLibrary"
     }
+    "1"
+    {
+        "path"        "E:\\Games\\Steam"
+    }
 }
 "#;
         let libs = parse_steam_library_vdf(vdf);
-        assert_eq!(libs, vec![PathBuf::from(r"D:\SteamLibrary")]);
+        assert_eq!(
+            libs,
+            vec![
+                PathBuf::from(r"D:\SteamLibrary"),
+                PathBuf::from(r"E:\Games\Steam"),
+            ]
+        );
     }
 
     #[test]
-    fn uninstall_script_targets_install_dir_safely() {
-        let s = generate_uninstall_script(Path::new(r"C:\Users\test\AppData\Local\DopamineBH"));
-        assert!(s.contains(r"C:\Users\test\AppData\Local\DopamineBH"));
+    fn find_steam_brawlhalla_honors_explicit_game_dir() {
+        let env = EnvGuard::new(&["DOPAMINE_GAME_DIR"]);
+        let tmp = TempDir::new("win_steam");
+        env.set("DOPAMINE_GAME_DIR", tmp.path());
+        #[cfg(not(windows))]
+        assert!(find_steam_brawlhalla().is_none());
+
+        fs::write(tmp.path().join("BrawlhallaAir.swf"), b"FWS").unwrap();
+        assert_eq!(find_steam_brawlhalla(), Some(tmp.path().to_path_buf()));
+
+        env.remove("DOPAMINE_GAME_DIR");
+        #[cfg(not(windows))]
+        assert!(find_steam_brawlhalla().is_none());
+    }
+
+    #[test]
+    fn uninstall_script_targets_install_dir_and_escapes_quotes() {
+        let s = generate_uninstall_script(Path::new(r"C:\Users\O'Brien\AppData\Local\DopamineBH"));
+        assert!(s.contains(r"C:\Users\O''Brien\AppData\Local\DopamineBH"));
         assert!(s.contains("Uninstall\\DopamineBH"));
+        assert!(s.contains("Stop-Process"));
         assert!(!s.contains("steamapps"));
+    }
+
+    #[test]
+    fn register_shortcuts_writes_uninstallers_when_shortcuts_skipped() {
+        let tmp = TempDir::new("uninst_only");
+        let (tx, rx) = mpsc::channel();
+        let opts = InstallOptions {
+            common: CommonInstallOptions::with_default_dir(tmp.path().to_path_buf()),
+            create_start_menu: false,
+            create_desktop_shortcut: false,
+            register_uninstaller: false,
+        };
+        register_shortcuts_and_uninstaller(tmp.path(), &opts, &tx).expect("writes uninstallers");
+        assert!(tmp.path().join("Uninstall-DopamineBH.ps1").is_file());
+        let cmd_txt = fs::read_to_string(tmp.path().join("Uninstall-DopamineBH.cmd")).unwrap();
+        assert!(cmd_txt.contains("Uninstall-DopamineBH.ps1"));
+        drop(tx);
+        assert!(rx.into_iter().any(
+            |e| matches!(e, InstallEvent::Log(l) if l.contains("shortcuts & registry skipped"))
+        ));
+    }
+
+    #[test]
+    fn launch_installed_studio_errors_when_exe_missing() {
+        let tmp = TempDir::new("win_launch_missing");
+        let err = launch_installed_studio(tmp.path(), None).unwrap_err();
+        assert!(err.contains("Launcher not found at"));
+    }
+
+    #[test]
+    fn run_full_install_handles_empty_and_valid_payloads() {
+        let _env = EnvGuard::new(&[]);
+        // 1. Empty payload fails extraction cleanly.
+        let bad_dir = TempDir::new("win_full_empty");
+        let (tx, rx) = mpsc::channel();
+        let opts = InstallOptions {
+            common: CommonInstallOptions {
+                install_dir: bad_dir.path().to_path_buf(),
+                install_deps: false,
+                bootstrap_toolchain: false,
+                telemetry_opt_in: false,
+            },
+            create_start_menu: false,
+            create_desktop_shortcut: false,
+            register_uninstaller: false,
+        };
+        run_full_install(&[], opts, tx);
+        let events: Vec<InstallEvent> = rx.into_iter().collect();
+        assert!(events.iter().any(|e| matches!(
+            e,
+            InstallEvent::Done { ok: false, summary, .. } if summary.contains("Extraction failed")
+        )));
+
+        // 2. Valid DBH1 bundle extracts, writes config, skips deps/toolchain, runs doctor.
+        let good_dir = TempDir::new("win_full_good");
+        let payload: &'static [u8] = Box::leak(
+            pack_dbh1(&[
+                ("dopamine-studio-windows.exe", b"MZFAKE"),
+                ("dopamine.py", b"import sys\nprint('ok')\nsys.exit(0)\n"),
+            ])
+            .into_boxed_slice(),
+        );
+        let (tx2, rx2) = mpsc::channel();
+        let opts2 = InstallOptions {
+            common: CommonInstallOptions {
+                install_dir: good_dir.path().to_path_buf(),
+                install_deps: false,
+                bootstrap_toolchain: false,
+                telemetry_opt_in: true,
+            },
+            create_start_menu: false,
+            create_desktop_shortcut: false,
+            register_uninstaller: false,
+        };
+        run_full_install(payload, opts2, tx2);
+        let events2: Vec<InstallEvent> = rx2.into_iter().collect();
+        assert!(events2
+            .iter()
+            .any(|e| matches!(e, InstallEvent::Done { ok: true, .. })));
+        assert!(good_dir
+            .path()
+            .join("dopamine-studio-windows.exe")
+            .is_file());
+        assert!(good_dir
+            .path()
+            .join("build")
+            .join("dopamine-config.json")
+            .is_file());
+
+        // 3. Bootstrap toolchain ok + doctor non-zero exit.
+        let setup_dir = TempDir::new("win_full_setup_ok");
+        let setup_py = concat!(
+            "import sys\n",
+            "cmd = sys.argv[1] if len(sys.argv) > 1 else ''\n",
+            "print('win ' + cmd)\n",
+            "sys.exit(0 if cmd == 'setup' else 1)\n",
+        );
+        let payload3: &'static [u8] = Box::leak(
+            pack_dbh1(&[
+                ("dopamine-studio-windows.exe", b"MZFAKE"),
+                ("dopamine.py", setup_py.as_bytes()),
+            ])
+            .into_boxed_slice(),
+        );
+        let (tx3, rx3) = mpsc::channel();
+        let opts3 = InstallOptions {
+            common: CommonInstallOptions {
+                install_dir: setup_dir.path().to_path_buf(),
+                install_deps: false,
+                bootstrap_toolchain: true,
+                telemetry_opt_in: false,
+            },
+            create_start_menu: false,
+            create_desktop_shortcut: false,
+            register_uninstaller: false,
+        };
+        run_full_install(payload3, opts3, tx3);
+        assert!(rx3
+            .into_iter()
+            .any(|e| matches!(e, InstallEvent::Done { ok: true, .. })));
+
+        // 4. Bootstrap toolchain fails (exit 2) when Python is available.
+        if find_python().is_some() {
+            let fail_dir = TempDir::new("win_full_setup_fail");
+            let payload4: &'static [u8] = Box::leak(
+                pack_dbh1(&[
+                    ("dopamine-studio-windows.exe", b"MZFAKE"),
+                    ("dopamine.py", b"import sys\nsys.exit(2)\n"),
+                ])
+                .into_boxed_slice(),
+            );
+            let (tx4, rx4) = mpsc::channel();
+            let opts4 = InstallOptions {
+                common: CommonInstallOptions {
+                    install_dir: fail_dir.path().to_path_buf(),
+                    install_deps: false,
+                    bootstrap_toolchain: true,
+                    telemetry_opt_in: true,
+                },
+                create_start_menu: false,
+                create_desktop_shortcut: false,
+                register_uninstaller: false,
+            };
+            run_full_install(payload4, opts4, tx4);
+            assert!(rx4
+                .into_iter()
+                .any(|e| matches!(e, InstallEvent::Done { ok: false, .. })));
+        }
+
+        let _ = probe_prerequisites();
     }
 }

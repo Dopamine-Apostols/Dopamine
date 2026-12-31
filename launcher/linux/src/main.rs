@@ -351,14 +351,89 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
+    use std::sync::{Mutex, MutexGuard};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    struct EnvGuard {
+        _lock: MutexGuard<'static, ()>,
+        saved: Vec<(String, Option<OsString>)>,
+    }
+
+    impl EnvGuard {
+        fn new(keys: &[&str]) -> Self {
+            let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let saved = keys
+                .iter()
+                .map(|k| ((*k).to_string(), std::env::var_os(k)))
+                .collect();
+            Self { _lock: lock, saved }
+        }
+
+        fn set(&self, key: &str, val: impl AsRef<std::ffi::OsStr>) {
+            std::env::set_var(key, val);
+        }
+
+        fn remove(&self, key: &str) {
+            std::env::remove_var(key);
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (k, v) in self.saved.iter().rev() {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "dopamine_linux_launcher_{tag}_{}_{nanos}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn linux_launcher_defaults_and_exclusive_modes() {
-        let l = LinuxLauncher::new();
+        let _env = EnvGuard::new(&[]);
+        let l = LinuxLauncher::default();
         assert_eq!(l.os_id(), "linux");
+        assert_eq!(l.window_title(), "DopamineBH Studio — Linux");
+        assert_eq!(l.accent_color(), theme::CYAN);
         assert_eq!(l.default_renderer(), "opengl");
         assert_eq!(l.default_audio_mode(), "async-helper");
         assert_eq!(l.client_binary_name(), "DopamineBH");
+        assert_eq!(l.python_command(), "python3");
+        assert_eq!(l.exclusive_section_title(), "Linux Exclusive");
+        assert!(l.exclusive_section_subtitle().contains("Wayland"));
+        assert!(l.updater_asset_name().contains("linux"));
+        let _picker = l.mod_archive_picker();
         assert!(!l
             .supported_renderers()
             .iter()
@@ -371,5 +446,182 @@ mod tests {
             .supported_audio_modes()
             .iter()
             .any(|(id, _)| *id == "muted"));
+    }
+
+    #[test]
+    fn edition_badge_reflects_flatpak_state() {
+        let native = LinuxLauncher {
+            has_gamemode: false,
+            has_wine: false,
+            in_flatpak: false,
+        };
+        let flatpak = LinuxLauncher {
+            has_gamemode: false,
+            has_wine: false,
+            in_flatpak: true,
+        };
+        assert!(native.edition_badge().starts_with("LINUX "));
+        assert!(!native.edition_badge().contains("FLATPAK"));
+        assert!(flatpak.edition_badge().contains("FLATPAK"));
+    }
+
+    #[test]
+    fn sidebar_highlights_reflect_sdl_driver_and_gamemode() {
+        let l = LinuxLauncher {
+            has_gamemode: true,
+            has_wine: true,
+            in_flatpak: false,
+        };
+        let mut cfg = DopamineConfig::default();
+        cfg.linux.sdl_video_driver = "auto".to_string();
+        cfg.linux.gamemode = false;
+        assert_eq!(
+            l.sidebar_highlights(&cfg),
+            vec![
+                ("Display".to_string(), "AUTO".to_string()),
+                ("GameMode".to_string(), "OFF".to_string()),
+            ]
+        );
+
+        cfg.linux.sdl_video_driver = "wayland".to_string();
+        cfg.linux.gamemode = true;
+        assert_eq!(
+            l.sidebar_highlights(&cfg),
+            vec![
+                ("Display".to_string(), "WAYLAND".to_string()),
+                ("GameMode".to_string(), "ON".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn binary_in_path_finds_and_rejects_entries() {
+        let env = EnvGuard::new(&["PATH"]);
+        let tmp = TempDir::new("binpath");
+        let fake_bin = tmp.path().join("dopamine-fake-tool");
+        std::fs::write(&fake_bin, b"").unwrap();
+
+        let joined = std::env::join_paths([tmp.path()]).unwrap();
+        env.set("PATH", &joined);
+        assert!(binary_in_path("dopamine-fake-tool"));
+        assert!(!binary_in_path("definitely-not-present-xyz"));
+
+        env.remove("PATH");
+        assert!(!binary_in_path("dopamine-fake-tool"));
+    }
+
+    #[test]
+    fn has_proton_wine_checks_compat_and_proton_dirs() {
+        let env = EnvGuard::new(&["HOME"]);
+        env.remove("HOME");
+        assert!(!has_proton_wine());
+
+        let tmp = TempDir::new("proton");
+        env.set("HOME", tmp.path());
+        assert!(!has_proton_wine());
+
+        // Non-Proton directory in steamapps/common must be ignored.
+        let other = tmp
+            .path()
+            .join(".steam/steam/steamapps/common/SomeGame/files/bin");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("wine"), b"").unwrap();
+        assert!(!has_proton_wine());
+
+        // Proton directory with dist/bin/wine must be detected.
+        let proton_dist = tmp
+            .path()
+            .join(".steam/steam/steamapps/common/Proton - Experimental/dist/bin");
+        std::fs::create_dir_all(&proton_dist).unwrap();
+        std::fs::write(proton_dist.join("wine"), b"").unwrap();
+        assert!(has_proton_wine());
+
+        // Compatibility tools directory with files/bin/wine must also be detected.
+        let tmp2 = TempDir::new("proton_compat");
+        env.set("HOME", tmp2.path());
+        let ge = tmp2
+            .path()
+            .join(".local/share/Steam/compatibilitytools.d/GE-Proton9/files/bin");
+        std::fs::create_dir_all(&ge).unwrap();
+        std::fs::write(ge.join("wine"), b"").unwrap();
+        assert!(has_proton_wine());
+    }
+
+    #[test]
+    fn steam_game_candidates_collects_defaults_and_vdf_libraries() {
+        let env = EnvGuard::new(&["HOME"]);
+        env.remove("HOME");
+        let l = LinuxLauncher {
+            has_gamemode: false,
+            has_wine: false,
+            in_flatpak: false,
+        };
+        assert!(l.steam_game_candidates().is_empty());
+
+        let tmp = TempDir::new("steam_vdf");
+        let steamapps = tmp.path().join(".local/share/Steam/steamapps");
+        std::fs::create_dir_all(&steamapps).unwrap();
+        let vdf = r#"
+"libraryfolders"
+{
+    "0"
+    {
+        "path" "/mnt/games/SteamLibrary"
+    }
+    "1"
+    {
+        "path" "/mnt/games/SteamLibrary"
+    }
+}
+"#;
+        std::fs::write(steamapps.join("libraryfolders.vdf"), vdf).unwrap();
+        env.set("HOME", tmp.path());
+
+        let candidates = l.steam_game_candidates();
+        assert_eq!(candidates.len(), 5);
+        assert!(candidates.contains(
+            &tmp.path()
+                .join(".local/share/Steam/steamapps/common/Brawlhalla")
+        ));
+        assert!(candidates.contains(&PathBuf::from(
+            "/mnt/games/SteamLibrary/steamapps/common/Brawlhalla"
+        )));
+    }
+
+    #[test]
+    fn render_exclusive_settings_covers_all_ui_branches() {
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx, theme::CYAN);
+        let mut cfg = DopamineConfig::default();
+
+        let cases = [
+            (true, true, true, "async-helper", "wayland"),
+            (false, false, false, "muted", "x11"),
+            (false, true, false, "async-helper", "auto"),
+        ];
+        for (has_gamemode, has_wine, in_flatpak, audio_mode, sdl_driver) in cases {
+            let mut l = LinuxLauncher {
+                has_gamemode,
+                has_wine,
+                in_flatpak,
+            };
+            cfg.audio_mode = audio_mode.to_string();
+            cfg.linux.sdl_video_driver = sdl_driver.to_string();
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    l.render_exclusive_settings(ui, &mut cfg);
+                });
+            });
+        }
+    }
+
+    #[test]
+    fn pick_mod_archive_returns_error_when_no_dialog_tool_installed() {
+        let env = EnvGuard::new(&["PATH", "XDG_CURRENT_DESKTOP"]);
+        let empty = TempDir::new("empty_path");
+        env.set("PATH", empty.path());
+        env.set("XDG_CURRENT_DESKTOP", "KDE");
+        let err = pick_mod_archive_linux().unwrap_err();
+        assert!(err.contains("No file dialog tool found"));
     }
 }

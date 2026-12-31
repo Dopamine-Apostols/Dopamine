@@ -859,4 +859,308 @@ mod tests {
             1
         );
     }
+
+    struct RichMockInstaller {
+        payload_embedded: bool,
+        succeed: bool,
+        launch_err: Option<String>,
+        fallback_cmd: Option<String>,
+        rescans: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl PlatformInstaller for RichMockInstaller {
+        fn window_title(&self) -> String {
+            "Rich Setup".to_string()
+        }
+        fn accent_color(&self) -> Color32 {
+            Color32::from_rgb(56, 189, 248)
+        }
+        fn header_badge(&self) -> String {
+            "RICH SETUP".to_string()
+        }
+        fn subtitle(&self) -> String {
+            "Rich installer subtitle".to_string()
+        }
+        fn payload_embedded(&self) -> bool {
+            self.payload_embedded
+        }
+        fn dev_placeholder_warning(&self) -> Option<String> {
+            Some("Dev build has no embedded payload".to_string())
+        }
+        fn default_install_dir(&self) -> PathBuf {
+            PathBuf::from("/tmp/rich-default")
+        }
+        fn parse_extra_flag(&mut self, arg: &str) -> Option<Result<ExtraFlagResult, String>> {
+            match arg {
+                "/? " | "/?" => Some(Ok(ExtraFlagResult::Help)),
+                "--bad-extra" => Some(Err("bad extra flag".to_string())),
+                _ => None,
+            }
+        }
+        fn help_text(&self) -> String {
+            "rich help".to_string()
+        }
+        fn rescan_prerequisites(&mut self) {
+            self.rescans
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        fn prereq_badge(&self) -> Option<String> {
+            Some("ARCH".to_string())
+        }
+        fn render_prerequisites(&self, ui: &mut egui::Ui) {
+            status_row(ui, "Python", "3.12.0 detected", "OK", STATUS_OK);
+        }
+        fn location_hint(&self) -> Option<&'static str> {
+            Some("Pick a writable folder")
+        }
+        fn location_presets(&self) -> Vec<(&'static str, PathBuf)> {
+            vec![
+                ("Default", self.default_install_dir()),
+                ("Custom", PathBuf::from("/tmp/rich-custom")),
+            ]
+        }
+        fn render_options(&mut self, ui: &mut egui::Ui, common: &mut CommonInstallOptions) {
+            ui.checkbox(&mut common.install_deps, "Install deps");
+        }
+        fn spawn_install(
+            &self,
+            common: CommonInstallOptions,
+            _gui_mode: bool,
+            tx: Sender<InstallEvent>,
+        ) -> thread::JoinHandle<()> {
+            let ok = self.succeed;
+            let fallback = self.fallback_cmd.clone();
+            thread::spawn(move || {
+                emit_step(&tx, 1, 2, "Extracting");
+                emit_log(&tx, "$ extract payload");
+                emit_log(&tx, "Note: minor note");
+                emit_log(&tx, "Warning: minor warn");
+                emit_log(&tx, "ERROR: sample err line");
+                emit_log(&tx, "[err] stderr line");
+                emit_log(&tx, "plain log line");
+                let _ = tx.send(InstallEvent::Done {
+                    ok,
+                    summary: if ok {
+                        "Installed successfully".into()
+                    } else {
+                        "Install failed".into()
+                    },
+                    install_target: common.install_dir,
+                    python_exe: Some(PathBuf::from("/usr/bin/python3")),
+                    fallback_cmd: fallback,
+                });
+            })
+        }
+        fn launch_installed(&self, _: &Path, _: Option<&Path>) -> Result<(), String> {
+            match &self.launch_err {
+                Some(e) => Err(e.clone()),
+                None => Ok(()),
+            }
+        }
+    }
+
+    #[test]
+    fn parse_cli_help_errors_and_trait_defaults() {
+        let mut mock = MockInstaller {
+            extra_flag_seen: false,
+            succeed: true,
+        };
+        assert_eq!(mock.window_size(), Vec2::new(760.0, 640.0));
+        assert_eq!(mock.min_window_size(), Vec2::new(660.0, 560.0));
+        assert!(mock.dev_placeholder_warning().is_none());
+        assert_eq!(
+            mock.resolve_install_target(Path::new("/tmp/x")),
+            PathBuf::from("/tmp/x")
+        );
+        assert_eq!(mock.dir_arg_error(), "--dir requires a directory path");
+        assert!(!mock.print_help_on_cli_error());
+        assert!(mock.prereq_badge().is_none());
+        assert_eq!(
+            mock.location_section_title(),
+            "Installation Location & Components"
+        );
+        assert_eq!(mock.location_label(), "Folder:");
+        assert!(mock.location_hint().is_none());
+        assert_eq!(mock.location_presets().len(), 1);
+        assert_eq!(mock.help_text(), "mock help");
+
+        let help_short = parse_cli_args(&mut mock, &["setup".into(), "-h".into()]).unwrap();
+        assert!(help_short.help);
+        let help_long = parse_cli_args(&mut mock, &["setup".into(), "--help".into()]).unwrap();
+        assert!(help_long.help);
+
+        let mut rich = RichMockInstaller {
+            payload_embedded: true,
+            succeed: true,
+            launch_err: None,
+            fallback_cmd: Some("dopamine-studio".into()),
+            rescans: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        };
+        let extra_help = parse_cli_args(&mut rich, &["setup".into(), "/?".into()]).unwrap();
+        assert!(extra_help.help);
+        let extra_err =
+            parse_cli_args(&mut rich, &["setup".into(), "--bad-extra".into()]).unwrap_err();
+        assert_eq!(extra_err, "bad extra flag");
+
+        assert_eq!(
+            run_silent(
+                &rich,
+                CommonInstallOptions::with_default_dir(PathBuf::from("/tmp/silent"))
+            ),
+            0
+        );
+    }
+
+    #[test]
+    fn installer_app_wizard_transitions_configure_installing_finished_and_back() {
+        use crate::test_support::{click_at, find_text_center};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let ctx = egui::Context::default();
+        apply_theme(&ctx, Color32::from_rgb(56, 189, 248));
+        let size = Vec2::new(820.0, 720.0);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+
+        // 1. Placeholder mode renders warning banner and ignores empty dir_buf
+        let rescans = Arc::new(AtomicUsize::new(0));
+        let placeholder = RichMockInstaller {
+            payload_embedded: false,
+            succeed: true,
+            launch_err: None,
+            fallback_cmd: None,
+            rescans: rescans.clone(),
+        };
+        let mut app = InstallerApp::new(
+            placeholder,
+            CommonInstallOptions::with_default_dir(PathBuf::from("/tmp/rich-default")),
+        );
+        // Exercise push_log 800-line ring buffer cap
+        for i in 0..805 {
+            app.push_log(format!("line {i}"));
+        }
+        assert_eq!(app.logs.len(), 800);
+        assert_eq!(app.logs.front().map(String::as_str), Some("line 5"));
+
+        app.dir_buf = "   ".to_string();
+        app.start_install();
+        assert_eq!(app.stage, InstallerStage::Configure);
+
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| app.render_ui(ctx),
+        );
+        assert!(!out.shapes.is_empty());
+
+        // 2. Full flow: preset click -> Re-scan -> Install -> Installing -> Finished (launch err & ok)
+        let rescans = Arc::new(AtomicUsize::new(0));
+        let rich = RichMockInstaller {
+            payload_embedded: true,
+            succeed: true,
+            launch_err: Some("launch boom".into()),
+            fallback_cmd: None,
+            rescans: rescans.clone(),
+        };
+        let mut app = InstallerApp::new(
+            rich,
+            CommonInstallOptions::with_default_dir(PathBuf::from("/tmp/rich-default")),
+        );
+
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| app.render_ui(ctx),
+        );
+        if let Some(pos) = find_text_center(&out.shapes, "CUSTOM") {
+            let _ = click_at(&ctx, size, pos, |ctx| app.render_ui(ctx));
+            assert_eq!(app.dir_buf, "/tmp/rich-custom");
+        }
+        if let Some(pos) = find_text_center(&out.shapes, "RE-SCAN") {
+            let _ = click_at(&ctx, size, pos, |ctx| app.render_ui(ctx));
+            assert!(rescans.load(Ordering::Relaxed) >= 1);
+        }
+        let install_pos =
+            find_text_center(&out.shapes, "INSTALL DOPAMINEBH STUDIO").expect("install button");
+        let _ = click_at(&ctx, size, install_pos, |ctx| app.render_ui(ctx));
+        assert_eq!(app.stage, InstallerStage::Installing);
+
+        // Render Installing stage with total == 0 and total > 0 while polling events
+        app.progress = (0, 0, "Preparing".into());
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| app.render_ui(ctx),
+        );
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while app.stage == InstallerStage::Installing && std::time::Instant::now() < deadline {
+            app.poll_events();
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| app.render_ui(ctx),
+            );
+            if app.stage == InstallerStage::Installing {
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        assert_eq!(app.stage, InstallerStage::Finished);
+        assert!(app.done_ok);
+
+        // Click Launch when launch_installed returns Err -> sets launch_error and renders it
+        let fin_out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| app.render_ui(ctx),
+        );
+        let launch_pos =
+            find_text_center(&fin_out.shapes, "LAUNCH DOPAMINEBH STUDIO").expect("launch button");
+        let _ = click_at(&ctx, size, launch_pos, |ctx| app.render_ui(ctx));
+        assert_eq!(app.launch_error.as_deref(), Some("launch boom"));
+        // Render error label and then switch to Ok and click Launch again
+        app.platform.launch_err = None;
+        let _ = click_at(&ctx, size, launch_pos, |ctx| app.render_ui(ctx));
+
+        // 3. Failing install -> Finished (done_ok == false) -> Back returns to Configure
+        let failing = RichMockInstaller {
+            payload_embedded: true,
+            succeed: false,
+            launch_err: None,
+            fallback_cmd: None,
+            rescans: Arc::new(AtomicUsize::new(0)),
+        };
+        let mut fail_app = InstallerApp::new(
+            failing,
+            CommonInstallOptions::with_default_dir(PathBuf::from("/tmp/rich-fail")),
+        );
+        fail_app.start_install();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while fail_app.stage == InstallerStage::Installing && std::time::Instant::now() < deadline {
+            fail_app.poll_events();
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(fail_app.stage, InstallerStage::Finished);
+        assert!(!fail_app.done_ok);
+        let fail_out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| fail_app.render_ui(ctx),
+        );
+        let back_pos = find_text_center(&fail_out.shapes, "BACK").expect("back button");
+        let _ = click_at(&ctx, size, back_pos, |ctx| fail_app.render_ui(ctx));
+        assert_eq!(fail_app.stage, InstallerStage::Configure);
+    }
 }

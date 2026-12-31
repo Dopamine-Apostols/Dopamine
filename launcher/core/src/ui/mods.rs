@@ -116,3 +116,110 @@ impl<P: PlatformLauncher> StudioApp<P> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{click_at, find_text_center, unique_temp_dir, TestPlatform};
+    use std::sync::mpsc;
+
+    #[test]
+    fn ui_mods_covers_empty_actions_import_busy_and_mod_toggling() {
+        let base = unique_temp_dir("dopamine_ui_mods");
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx, theme::CYAN);
+        let size = Vec2::new(1000.0, 720.0);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+
+        let mut app = StudioApp::new(TestPlatform::default());
+        app.data_root = base.clone();
+        app.mods = scan_mods(&app.data_root);
+        assert!(app.mods.is_empty());
+
+        let render = |ctx: &egui::Context, app: &mut StudioApp<TestPlatform>| {
+            egui::CentralPanel::default().show(ctx, |ui| app.ui_mods(ui));
+        };
+
+        // 1. Empty list: click Open Mod Folder (Ok), then Err, then Refresh List, then Add Mod
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| render(ctx, &mut app),
+        );
+        let open_pos = find_text_center(&out.shapes, "OPEN MOD FOLDER").expect("open folder btn");
+        let _ = click_at(&ctx, size, open_pos, |ctx| render(ctx, &mut app));
+        assert!(app.status_banner.starts_with("Opened mods folder:"));
+        assert!(base.join("build/mods").is_dir());
+
+        app.platform.open_folder_err = Some("no file manager".into());
+        let _ = click_at(&ctx, size, open_pos, |ctx| render(ctx, &mut app));
+        assert!(app
+            .status_banner
+            .contains("Open folder error: no file manager"));
+        app.platform.open_folder_err = None;
+
+        // Add two mods on disk, then click Refresh List
+        let mod_a = base.join("build/mods/AlphaMap/mapArt");
+        fs::create_dir_all(&mod_a).unwrap();
+        fs::write(mod_a.join("bg.png"), b"png").unwrap();
+        fs::write(
+            base.join("build/mods/Spear.bmod"),
+            b"FWS\x0f\x08\x00\x00\x00",
+        )
+        .unwrap();
+
+        let refresh_pos = find_text_center(&out.shapes, "REFRESH LIST").expect("refresh btn");
+        let _ = click_at(&ctx, size, refresh_pos, |ctx| render(ctx, &mut app));
+        assert_eq!(app.mods.len(), 2);
+
+        // Enable first mod so both ACTIVE and DISABLED pills render
+        let first_mod = app.mods[0].clone();
+        set_mod_enabled(&base, &first_mod, true).unwrap();
+        app.mods = scan_mods(&base);
+
+        // Render with mod_import_rx active ("Adding Mod..." disabled button)
+        let (_tx, rx) = mpsc::channel();
+        app.mod_import_rx = Some(rx);
+        let busy_out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| render(ctx, &mut app),
+        );
+        assert!(find_text_center(&busy_out.shapes, "ADDING MOD...").is_some());
+        app.mod_import_rx = None;
+
+        // Click Add Mod button -> starts background import thread
+        let list_out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| render(ctx, &mut app),
+        );
+        assert!(find_text_center(&list_out.shapes, "ACTIVE").is_some());
+        assert!(find_text_center(&list_out.shapes, "DISABLED").is_some());
+
+        let add_pos = find_text_center(&list_out.shapes, "ADD MOD").expect("add mod btn");
+        let _ = click_at(&ctx, size, add_pos, |ctx| render(ctx, &mut app));
+        assert!(app.mod_import_rx.is_some());
+        app.mod_import_rx = None;
+
+        // Click the toggle immediately to the left of the first mod's label to disable it
+        let name_upper = app.mods[0].name.to_uppercase();
+        let name_pos = find_text_center(&list_out.shapes, &name_upper).expect("mod name");
+        // Toggle is 50px wide directly to the left of the mod name
+        let toggle_pos = egui::Pos2::new((name_pos.x - 75.0).max(20.0), name_pos.y);
+        let _ = click_at(&ctx, size, toggle_pos, |ctx| render(ctx, &mut app));
+        assert!(
+            app.status_banner.contains("disabled") || app.status_banner.contains("enabled"),
+            "unexpected status_banner after toggle click: {}",
+            app.status_banner
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+}

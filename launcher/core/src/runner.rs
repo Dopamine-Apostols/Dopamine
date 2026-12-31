@@ -777,4 +777,356 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn parse_step_handles_malformed_and_whitespace_inputs() {
+        assert_eq!(
+            parse_step("step  3 / 10 :  Trimmed label  "),
+            Some((3, 10, "Trimmed label".to_string()))
+        );
+        assert!(parse_step("step 1/2 missing colon").is_none());
+        assert!(parse_step("step 1: missing slash").is_none());
+        assert!(parse_step("step a/2: bad num").is_none());
+        assert!(parse_step("step 1/b: bad denom").is_none());
+    }
+
+    #[test]
+    fn read_lossy_lines_handles_empty_and_io_error() {
+        let mut out = Vec::new();
+        read_lossy_lines(&b""[..], |l| out.push(l));
+        assert!(out.is_empty());
+
+        struct FailingReader;
+        impl Read for FailingReader {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("broken pipe"))
+            }
+        }
+        read_lossy_lines(FailingReader, |l| out.push(l));
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn run_streamed_reports_spawn_error_and_nonzero_exit() {
+        let mut bad = Command::new("/nonexistent/dopamine_no_such_binary_xyz");
+        assert!(run_streamed(&mut bad, |_, _| {}).is_err());
+
+        #[cfg(unix)]
+        let mut fail_cmd = {
+            let mut c = Command::new("/bin/sh");
+            c.args(["-c", "exit 7"]);
+            c
+        };
+        #[cfg(windows)]
+        let mut fail_cmd = {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "exit /B 7"]);
+            c
+        };
+        assert_eq!(run_streamed(&mut fail_cmd, |_, _| {}).unwrap(), 7);
+    }
+
+    #[test]
+    fn build_macos_env_path_covers_empty_existing_and_relative_python() {
+        let path = build_macos_env_path("   ", "python3");
+        let parts: Vec<&str> = path.split(':').collect();
+        assert_eq!(parts[0], "/opt/homebrew/bin");
+        assert!(parts.contains(&"/opt/homebrew/sbin"));
+        assert!(parts.contains(&"/usr/local/bin"));
+        assert!(parts.contains(&"/usr/local/sbin"));
+        assert!(parts.contains(&"/usr/bin"));
+        assert!(parts.contains(&"/bin"));
+        assert!(parts.contains(&"/usr/sbin"));
+        assert!(parts.contains(&"/sbin"));
+
+        let dot_py = build_macos_env_path("/usr/bin/", "./python3");
+        assert!(!dot_py.split(':').any(|p| p == "."));
+        assert_eq!(dot_py.split(':').filter(|p| *p == "/usr/bin").count(), 1);
+    }
+
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    #[test]
+    fn linux_augmented_path_adds_existing_tool_dirs_without_duplicates() {
+        use crate::test_support::{unique_temp_dir, EnvGuard};
+        let mut env = EnvGuard::lock();
+        let base = unique_temp_dir("dopamine_linux_path");
+        let py_dir = base.join("py/bin");
+        let home = base.join("home");
+        let brew = base.join("brew");
+        std::fs::create_dir_all(&py_dir).unwrap();
+        std::fs::create_dir_all(home.join(".cargo/bin")).unwrap();
+        std::fs::create_dir_all(home.join(".local/bin")).unwrap();
+        std::fs::create_dir_all(home.join(".linuxbrew/bin")).unwrap();
+        std::fs::create_dir_all(brew.join("bin")).unwrap();
+        std::fs::create_dir_all(brew.join("sbin")).unwrap();
+
+        env.prepend_path(&py_dir);
+        env.set("HOME", &home);
+        env.set("HOMEBREW_PREFIX", &brew);
+
+        let py_exe = py_dir.join("python3");
+        let joined = linux_augmented_path(Some(&py_exe.to_string_lossy())).expect("joined path");
+        let dirs: Vec<PathBuf> = std::env::split_paths(&joined).collect();
+        assert_eq!(dirs.iter().filter(|d| *d == &py_dir).count(), 1);
+        assert!(dirs.contains(&home.join(".cargo/bin")));
+        assert!(dirs.contains(&home.join(".local/bin")));
+        assert!(dirs.contains(&home.join(".linuxbrew/bin")));
+        assert!(dirs.contains(&brew.join("bin")));
+        assert!(dirs.contains(&brew.join("sbin")));
+
+        let joined_none = linux_augmented_path(None).expect("joined path without py");
+        assert!(!joined_none.is_empty());
+
+        drop(env);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_python_honors_env_override_and_backslash_fallback() {
+        use crate::test_support::{unique_temp_dir, EnvGuard};
+        let mut env = EnvGuard::lock();
+        let base = unique_temp_dir("dopamine_resolve_py");
+
+        // Existing file inside WindowsApps directory is still rejected by probe_python
+        let win_apps = base.join("WindowsApps");
+        std::fs::create_dir_all(&win_apps).unwrap();
+        let fake_store_py = win_apps.join("python.exe");
+        std::fs::write(&fake_store_py, b"").unwrap();
+        assert!(probe_python(&fake_store_py).is_none());
+
+        // DOPAMINE_PYTHON pointing to existing file wins immediately in resolve_python.
+        // On Unix, make it forward to real python3 so concurrent tests are never disrupted.
+        let fake_py = base.join("custom_python");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(&fake_py, "#!/bin/sh\nexec python3 \"$@\"\n").unwrap();
+            std::fs::set_permissions(&fake_py, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        #[cfg(not(unix))]
+        std::fs::write(&fake_py, b"").unwrap();
+        env.set("DOPAMINE_PYTHON", &fake_py);
+        assert_eq!(resolve_python("python3"), fake_py.to_string_lossy());
+
+        // Nonexistent DOPAMINE_PYTHON falls through to path fallback
+        env.set("DOPAMINE_PYTHON", base.join("missing_python"));
+        assert_eq!(
+            resolve_python(r"C:\Python312\python.exe"),
+            r"C:\Python312\python.exe"
+        );
+
+        // Repeated calls exercise cache lookup
+        env.remove("DOPAMINE_PYTHON");
+        let first = resolve_python("python3");
+        let second = resolve_python("python3");
+        assert_eq!(first, second);
+
+        drop(env);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_python_and_find_python_validate_version_bounds() {
+        use crate::test_support::{unique_temp_dir, EnvGuard};
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut env = EnvGuard::lock();
+        let base = unique_temp_dir("dopamine_probe_py");
+        let make_script = |name: &str, body: &str| {
+            let p = base.join(name);
+            std::fs::write(&p, body).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+
+        let old_py = make_script("py310", "#!/bin/sh\necho 3.10.9\n");
+        let min_py = make_script(
+            "py311",
+            "#!/bin/sh\ncase \"$2\" in\n  *sys.version_info*) echo 3.11.0 ;;\n  *) exec python3 \"$@\" ;;\nesac\n",
+        );
+        let py4 = make_script("py400", "#!/bin/sh\necho 4.0.1\n");
+        let bad_ver = make_script("pybad", "#!/bin/sh\necho not-a-version\n");
+        let fail_py = make_script("pyfail", "#!/bin/sh\nexit 1\n");
+
+        assert!(probe_python(&old_py).is_none());
+        assert_eq!(probe_python(&min_py).as_deref(), Some("3.11.0"));
+        assert_eq!(probe_python(&py4).as_deref(), Some("4.0.1"));
+        assert!(probe_python(&bad_ver).is_none());
+        assert!(probe_python(&fail_py).is_none());
+
+        env.set("DOPAMINE_PYTHON", &min_py);
+        assert_eq!(find_python(), Some((min_py.clone(), "3.11.0".to_string())));
+
+        drop(env);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn task_runner_start_task_wake_busy_guard_and_stream_command() {
+        use crate::test_support::unique_temp_dir;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let base = unique_temp_dir("dopamine_task_runner");
+        let mut runner = TaskRunner::default();
+        assert!(!runner.is_busy());
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wakes_clone = wakes.clone();
+        runner.set_wake(Arc::new(move || {
+            wakes_clone.fetch_add(1, Ordering::Relaxed);
+        }));
+
+        let base_for_task = base.clone();
+        runner.start_task("CustomTask", move |tx| {
+            #[cfg(unix)]
+            let (prog, args) = (
+                PathBuf::from("/bin/sh"),
+                vec![
+                    "-c".to_string(),
+                    "echo 'step 2/4: Compiling'; echo ok_out; echo warn_err 1>&2; exit 2"
+                        .to_string(),
+                ],
+            );
+            #[cfg(windows)]
+            let (prog, args) = (
+                PathBuf::from("cmd"),
+                vec![
+                    "/C".to_string(),
+                    "echo step 2/4: Compiling& echo ok_out& echo warn_err 1>&2& exit /B 2"
+                        .to_string(),
+                ],
+            );
+
+            let rc = stream_command(&prog, &args, &base_for_task, &tx).expect("stream_command");
+            let missing = stream_command(
+                Path::new("/nonexistent/dopamine_missing_tool_xyz"),
+                &[],
+                &base_for_task,
+                &tx,
+            );
+            let _ = tx.send(TaskEvent::Line(format!(
+                "rc={rc} missing_err={}",
+                missing.is_err()
+            )));
+            let _ = tx.send(TaskEvent::Finished {
+                ok: rc == 2 && missing.is_err(),
+                summary: "done".to_string(),
+            });
+        });
+
+        assert!(runner.is_busy());
+        assert_eq!(runner.active_name.as_deref(), Some("CustomTask"));
+        // Concurrent start_task / start_python_in are ignored while busy
+        runner.start_task("Ignored", |_| {});
+        runner.start_python("python3", base.clone(), "IgnoredPy", vec![]);
+        assert_eq!(runner.active_name.as_deref(), Some("CustomTask"));
+
+        let mut lines = Vec::new();
+        let mut progress = None;
+        let mut finished = None;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while finished.is_none() && std::time::Instant::now() < deadline {
+            for ev in runner.poll() {
+                match ev {
+                    TaskEvent::Line(l) => lines.push(l),
+                    TaskEvent::Progress {
+                        current,
+                        total,
+                        label,
+                    } => progress = Some((current, total, label)),
+                    TaskEvent::Finished { ok, summary } => finished = Some((ok, summary)),
+                }
+            }
+            if finished.is_none() {
+                thread::sleep(std::time::Duration::from_millis(15));
+            }
+        }
+
+        assert!(!runner.is_busy());
+        assert!(runner.active_name.is_none());
+        assert!(wakes.load(Ordering::Relaxed) >= 2);
+        assert_eq!(progress, Some((2, 4, "Compiling".to_string())));
+        assert!(lines.iter().any(|l| l.starts_with("$ ")));
+        assert!(lines.iter().any(|l| l.trim() == "ok_out"));
+        assert!(lines
+            .iter()
+            .any(|l| l.contains("[err]") && l.contains("warn_err")));
+        assert!(lines.iter().any(|l| l == "rc=2 missing_err=true"));
+        assert_eq!(finished, Some((true, "done".to_string())));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn start_python_streams_progress_stderr_nonzero_and_spawn_error() {
+        use crate::test_support::unique_temp_dir;
+
+        let base = unique_temp_dir("dopamine_py_runner");
+        std::fs::write(
+            base.join("dopamine.py"),
+            "import sys\nprint('step 1/2: Stage one')\nprint('hello')\nsys.stderr.write('err_msg\\n')\nsys.exit(3)\n",
+        )
+        .unwrap();
+
+        let py_cmd = if cfg!(windows) { "python" } else { "python3" };
+        let mut runner = TaskRunner::new();
+        runner.start_python(py_cmd, base.clone(), "Build", vec!["build".to_string()]);
+
+        let mut lines = Vec::new();
+        let mut progress = None;
+        let mut finished = None;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while finished.is_none() && std::time::Instant::now() < deadline {
+            for ev in runner.poll() {
+                match ev {
+                    TaskEvent::Line(l) => lines.push(l),
+                    TaskEvent::Progress {
+                        current,
+                        total,
+                        label,
+                    } => progress = Some((current, total, label)),
+                    TaskEvent::Finished { ok, summary } => finished = Some((ok, summary)),
+                }
+            }
+            if finished.is_none() {
+                thread::sleep(std::time::Duration::from_millis(15));
+            }
+        }
+        assert_eq!(progress, Some((1, 2, "Stage one".to_string())));
+        assert!(lines.iter().any(|l| l == "[err] err_msg"));
+        assert_eq!(
+            finished,
+            Some((false, "Build exited with code 3".to_string()))
+        );
+
+        // Spawn error path when python executable does not exist
+        runner.start_python_in(
+            "/nonexistent/dopamine_missing_python_xyz",
+            base.clone(),
+            base.clone(),
+            "BadPy",
+            vec![],
+        );
+        let mut spawn_lines = Vec::new();
+        let mut spawn_done = None;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while spawn_done.is_none() && std::time::Instant::now() < deadline {
+            for ev in runner.poll() {
+                match ev {
+                    TaskEvent::Line(l) => spawn_lines.push(l),
+                    TaskEvent::Finished { ok, summary } => spawn_done = Some((ok, summary)),
+                    TaskEvent::Progress { .. } => {}
+                }
+            }
+            if spawn_done.is_none() {
+                thread::sleep(std::time::Duration::from_millis(15));
+            }
+        }
+        let (ok, summary) = spawn_done.expect("spawn finish");
+        assert!(!ok);
+        assert!(summary.contains("BadPy failed to start"));
+        assert!(spawn_lines.iter().any(|l| l.starts_with("spawn error:")));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

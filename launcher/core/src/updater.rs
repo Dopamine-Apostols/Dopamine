@@ -1080,4 +1080,338 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn update_repo_asset_names_and_installer_classification() {
+        use crate::test_support::EnvGuard;
+
+        let mut env = EnvGuard::lock();
+        env.remove("DOPAMINE_UPDATE_REPO");
+        assert_eq!(update_repo(), DEFAULT_GITHUB_REPO);
+        env.set("DOPAMINE_UPDATE_REPO", "   ");
+        assert_eq!(update_repo(), DEFAULT_GITHUB_REPO);
+        env.set("DOPAMINE_UPDATE_REPO", " CustomOrg/CustomRepo ");
+        assert_eq!(update_repo(), "CustomOrg/CustomRepo");
+        drop(env);
+
+        assert_eq!(
+            updater_asset_name_for("macos", "x86_64"),
+            "DopamineBH-Updater-macos-x86_64"
+        );
+        assert_eq!(
+            updater_asset_name_for("macos", "arm64"),
+            "DopamineBH-Updater-macos-arm64"
+        );
+        assert_eq!(
+            updater_asset_name_for("linux", "aarch64"),
+            "DopamineBH-Updater-linux-arm64"
+        );
+        assert!(current_updater_asset_name().starts_with("DopamineBH-Updater-"));
+
+        assert!(is_installer_asset_name("DopamineBH-Setup-x64.msi"));
+        assert!(is_installer_asset_name("foo-setup-bar"));
+        assert!(is_installer_asset_name("app.dmg"));
+        assert!(is_installer_asset_name("app.flatpak"));
+        assert!(!is_installer_asset_name("DopamineBH-Updater-linux-x86_64"));
+        assert!(!is_installer_asset_name("SHA256SUMS.txt"));
+    }
+
+    #[test]
+    fn parse_version_tuple_edge_cases_and_fallback_comparison() {
+        assert_eq!(parse_version_tuple("2"), Some((2, 0, 0, false)));
+        assert_eq!(parse_version_tuple("V1.2"), Some((1, 2, 0, false)));
+        assert_eq!(
+            parse_version_tuple("v1.2.3+build.99"),
+            Some((1, 2, 3, false))
+        );
+        assert_eq!(parse_version_tuple("1.2.3-"), Some((1, 2, 3, false)));
+        assert_eq!(
+            parse_version_tuple("v1.2.3-beta.1 extra"),
+            Some((1, 2, 3, true))
+        );
+        assert!(parse_version_tuple("1.x.0").is_none());
+        assert!(parse_version_tuple("").is_none());
+
+        // Non-semver fallback compares normalized strings
+        assert!(is_newer_version("nightly-1", "nightly-2"));
+        assert!(!is_newer_version("vnightly", "nightly"));
+        assert!(!is_newer_version("nightly", ""));
+    }
+
+    #[test]
+    fn parse_sha256sums_ignores_comments_and_malformed_lines_and_hashes_large_file() {
+        use crate::test_support::unique_temp_dir;
+
+        let valid = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let content = format!(
+            "# comment\n\nno_space_line\nshort_hash  file.bin\nzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz  badhex.bin\n{valid}   \n{valid}  sub/dir/ok.bin\n"
+        );
+        let sums = parse_sha256sums(&content);
+        assert_eq!(sums.len(), 1);
+        assert_eq!(sums.get("ok.bin").map(String::as_str), Some(valid));
+
+        // >56 bytes (triggers second padding block) and >64 KiB file (multi-chunk read)
+        let dir = unique_temp_dir("dopamine_sha_large");
+        let payload: Vec<u8> = (0..70_000usize).map(|i| (i % 251) as u8).collect();
+        let file = dir.join("blob.bin");
+        fs::write(&file, &payload).unwrap();
+        assert_eq!(sha256_file(&file).unwrap(), sha256_bytes(&payload));
+        assert!(sha256_file(&dir.join("missing.bin")).is_err());
+
+        // Exactly 57 bytes forces buf_len > 56 padding wrap
+        let fifty_seven = b"012345678901234567890123456789012345678901234567890123456";
+        assert_eq!(sha256_bytes(fifty_seven).len(), 64);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_binary_cleanup_permissions_and_version_detection_modes() {
+        use crate::test_support::unique_temp_dir;
+
+        let base = unique_temp_dir("dopamine_ver_modes");
+        let exe = base.join("dopamine-studio");
+        let old = old_binary_path(&exe);
+        assert!(old.to_string_lossy().ends_with("dopamine-studio.old"));
+
+        // Safe no-op when absent, removes when present
+        cleanup_stale_old_binary(&exe);
+        fs::write(&old, b"stale").unwrap();
+        cleanup_stale_old_binary(&exe);
+        assert!(!old.exists());
+
+        // set_executable_0755
+        fs::write(&exe, b"bin").unwrap();
+        set_executable_0755(&exe).expect("set_executable_0755");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&exe).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o755);
+        }
+
+        // Standalone without stamp falls back to crate version
+        let root_dir = base.join("root");
+        let data_dir = base.join("data");
+        fs::create_dir_all(&root_dir).unwrap();
+        fs::create_dir_all(&data_dir).unwrap();
+        let (v, mode) = detect_installed_version_for(&root_dir, &data_dir, false);
+        assert_eq!(v, format!("v{CRATE_VERSION}"));
+        assert_eq!(mode, "Standalone installation");
+
+        // Stamp in root used when data_root has none; empty tag ignored
+        write_version_stamp(
+            &root_dir,
+            &InstalledVersionStamp {
+                tag: "v1.1.0".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            detect_installed_version_for(&root_dir, &data_dir, false).0,
+            "v1.1.0"
+        );
+        write_version_stamp(
+            &data_dir,
+            &InstalledVersionStamp {
+                tag: "  ".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            detect_installed_version_for(&root_dir, &data_dir, false).0,
+            format!("v{CRATE_VERSION}")
+        );
+
+        // Corrupt .git directory falls back cleanly
+        let bad_git = base.join("bad_git");
+        fs::create_dir_all(bad_git.join(".git")).unwrap();
+        let (gv, gmode) = detect_installed_version(&bad_git);
+        assert_eq!(gv, format!("v{CRATE_VERSION}"));
+        assert!(gmode.starts_with("Git checkout ("));
+
+        // Real git repo with commit and tag exercises git_output success paths
+        let real_git = base.join("real_git");
+        fs::create_dir_all(&real_git).unwrap();
+        if Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&real_git)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+        {
+            fs::write(real_git.join("README.md"), b"hi\n").unwrap();
+            let _ = Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.com",
+                    "add",
+                    "README.md",
+                ])
+                .current_dir(&real_git)
+                .status();
+            let committed = Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.com",
+                    "commit",
+                    "-q",
+                    "-m",
+                    "init",
+                ])
+                .current_dir(&real_git)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if committed {
+                let _ = Command::new("git")
+                    .args(["tag", "v9.8.7"])
+                    .current_dir(&real_git)
+                    .status();
+                let (tag, mode_str) = detect_installed_version(&real_git);
+                assert_eq!(tag, "v9.8.7");
+                assert!(mode_str.starts_with("Git checkout ("));
+                assert!(!mode_str.contains("unknown"));
+            }
+        }
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn https_helpers_reject_untrusted_urls_without_network() {
+        let dir = crate::test_support::unique_temp_dir("dopamine_https_reject");
+        assert!(https_get_text("http://github.com/test", None).is_err());
+        assert!(https_get_text("https://evil.example.com/a", None).is_err());
+        assert!(https_download_file("http://github.com/test", &dir.join("out")).is_err());
+        assert!(https_download_file("https://evil.example.com/a", &dir.join("out")).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn offline_curl_mock_covers_fetch_check_and_download_flows() {
+        use crate::test_support::{unique_temp_dir, EnvGuard};
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut env = EnvGuard::lock();
+        let base = unique_temp_dir("dopamine_curl_mock");
+        let bin_dir = base.join("bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let curl_path = bin_dir.join("curl");
+
+        // Mock curl controlled via MOCK_CURL_MODE env var (zero network access).
+        let script = r#"#!/bin/sh
+OUT=""
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "-o" ]; then
+    shift
+    OUT="$1"
+  fi
+  shift
+done
+case "$MOCK_CURL_MODE" in
+  release)
+    printf '%s\n' '{"tag_name":"v2.0.0","name":"Release 2.0","published_at":"2026-12-01T00:00:00Z","html_url":"https://github.com/Dopamine-Apostols/Dopamine/releases/tag/v2.0.0","body":"Notes","assets":[{"name":"DopamineBH-Updater-linux-x86_64","browser_download_url":"https://github.com/Dopamine-Apostols/Dopamine/releases/download/v2.0.0/DopamineBH-Updater-linux-x86_64","size":1234},{"name":"DopamineBH-Setup-linux-x86_64","browser_download_url":"https://github.com/Dopamine-Apostols/Dopamine/releases/download/v2.0.0/DopamineBH-Setup-linux-x86_64","size":9999}]}'
+    exit 0
+    ;;
+  bad_json)
+    echo "not json"
+    exit 0
+    ;;
+  download_ok)
+    printf "payload-bytes" > "$OUT"
+    exit 0
+    ;;
+  download_empty)
+    : > "$OUT"
+    exit 0
+    ;;
+  *)
+    echo "simulated curl failure" 1>&2
+    exit 22
+    ;;
+esac
+"#;
+        fs::write(&curl_path, script).unwrap();
+        fs::set_permissions(&curl_path, fs::Permissions::from_mode(0o755)).unwrap();
+
+        env.prepend_path(&bin_dir);
+        env.set("DOPAMINE_UPDATE_REPO", "Dopamine-Apostols/Dopamine");
+        env.remove("DOPAMINE_UPDATE_API_URL");
+
+        // 1. Successful check_for_updates
+        env.set("MOCK_CURL_MODE", "release");
+        let root = base.join("install");
+        fs::create_dir_all(&root).unwrap();
+        write_version_stamp(
+            &root,
+            &InstalledVersionStamp {
+                tag: "v1.0.0".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let res =
+            check_for_updates(&root, "DopamineBH-Updater-linux-x86_64").expect("check_for_updates");
+        assert_eq!(res.latest_tag, "v2.0.0");
+        assert!(res.update_available);
+        assert!(res.updater_asset.is_some());
+        assert_eq!(
+            res.skipped_installers,
+            vec!["DopamineBH-Setup-linux-x86_64"]
+        );
+
+        // 2. Invalid JSON error
+        env.set("MOCK_CURL_MODE", "bad_json");
+        let err = fetch_latest_release("Dopamine-Apostols/Dopamine").unwrap_err();
+        assert!(err.contains("Failed to parse GitHub release JSON"));
+
+        // 3. HTTP GET failure
+        env.set("MOCK_CURL_MODE", "fail");
+        let err = https_get_text("https://api.github.com/repos/a/b", Some("application/json"))
+            .unwrap_err();
+        assert!(err.contains("HTTP GET"));
+
+        // 4. Download success
+        env.set("MOCK_CURL_MODE", "download_ok");
+        let dst = base.join("downloads/updater.bin");
+        let sz = https_download_file(
+            "https://github.com/Dopamine-Apostols/Dopamine/releases/download/v2.0.0/bin",
+            &dst,
+        )
+        .expect("download_ok");
+        assert_eq!(sz, 13);
+        assert_eq!(fs::read(&dst).unwrap(), b"payload-bytes");
+
+        // 5. Empty download rejected
+        env.set("MOCK_CURL_MODE", "download_empty");
+        let empty_dst = base.join("downloads/empty.bin");
+        let err = https_download_file(
+            "https://github.com/Dopamine-Apostols/Dopamine/releases/download/v2.0.0/empty",
+            &empty_dst,
+        )
+        .unwrap_err();
+        assert!(err.contains("is empty"));
+        assert!(!empty_dst.exists());
+
+        // 6. Download non-zero exit rejected
+        env.set("MOCK_CURL_MODE", "fail");
+        let fail_dst = base.join("downloads/fail.bin");
+        let err = https_download_file(
+            "https://github.com/Dopamine-Apostols/Dopamine/releases/download/v2.0.0/fail",
+            &fail_dst,
+        )
+        .unwrap_err();
+        assert!(err.contains("Download "));
+
+        drop(env);
+        let _ = fs::remove_dir_all(&base);
+    }
 }

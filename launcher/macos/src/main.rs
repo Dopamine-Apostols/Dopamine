@@ -183,11 +183,69 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
+    use std::sync::{Mutex, MutexGuard};
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    struct EnvGuard {
+        _lock: MutexGuard<'static, ()>,
+        saved: Vec<(String, Option<OsString>)>,
+    }
+
+    impl EnvGuard {
+        fn new(keys: &[&str]) -> Self {
+            let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let saved = keys
+                .iter()
+                .map(|k| ((*k).to_string(), std::env::var_os(k)))
+                .collect();
+            Self { _lock: lock, saved }
+        }
+
+        fn set(&self, key: &str, val: impl AsRef<std::ffi::OsStr>) {
+            std::env::set_var(key, val);
+        }
+
+        fn remove(&self, key: &str) {
+            std::env::remove_var(key);
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (k, v) in self.saved.iter().rev() {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
 
     #[test]
     fn macos_launcher_supports_metal_and_opengl_only() {
         let l = MacosLauncher;
+        let _def = MacosLauncher;
         assert_eq!(l.os_id(), "macos");
+        assert_eq!(l.window_title(), "DopamineBH Studio — macOS");
+        assert_eq!(l.accent_color(), theme::CYAN);
+        assert_eq!(l.python_command(), "python3");
+        assert_eq!(l.exclusive_section_title(), "macOS Exclusive");
+        assert!(l.exclusive_section_subtitle().contains("Apple Silicon"));
+        assert!(l.updater_asset_name().contains("macos"));
+        let _picker = l.mod_archive_picker();
+
+        if cfg!(target_arch = "aarch64") {
+            assert_eq!(l.edition_badge(), "MACOS APPLE SILICON");
+            assert_eq!(l.default_renderer(), "metal");
+            assert_eq!(l.default_audio_mode(), "async-helper");
+        } else {
+            assert_eq!(l.edition_badge(), "MACOS INTEL x64");
+            assert_eq!(l.default_renderer(), "opengl");
+            assert_eq!(l.default_audio_mode(), "native");
+        }
+
         assert!(l.supported_renderers().iter().any(|(id, _)| *id == "metal"));
         assert!(l
             .supported_renderers()
@@ -197,6 +255,85 @@ mod tests {
             .supported_renderers()
             .iter()
             .any(|(id, _)| *id == "dx11" || *id == "dx12"));
+        assert_eq!(l.supported_audio_modes().len(), 3);
         assert_eq!(l.client_binary_name(), "DopamineBH");
+    }
+
+    #[test]
+    fn steam_game_candidates_uses_home_library_paths() {
+        let env = EnvGuard::new(&["HOME"]);
+        let l = MacosLauncher;
+
+        env.remove("HOME");
+        assert!(l.steam_game_candidates().is_empty());
+
+        env.set("HOME", "/Users/alice");
+        let cands = l.steam_game_candidates();
+        assert_eq!(cands.len(), 2);
+        assert_eq!(
+            cands[0],
+            PathBuf::from("/Users/alice/Library/Application Support/Steam/steamapps/common/Brawlhalla/Brawlhalla.app/Contents/Resources")
+        );
+        assert_eq!(
+            cands[1],
+            PathBuf::from(
+                "/Users/alice/Library/Application Support/Steam/steamapps/common/Brawlhalla"
+            )
+        );
+    }
+
+    #[test]
+    fn sidebar_highlights_toggles_metal_hud_by_renderer() {
+        let l = MacosLauncher;
+        let mut cfg = DopamineConfig {
+            renderer: "metal".to_string(),
+            pcore_qos: true,
+            ..DopamineConfig::default()
+        };
+        cfg.macos.metal_hud = true;
+        assert_eq!(
+            l.sidebar_highlights(&cfg),
+            vec![
+                ("P-Core QoS".to_string(), "ON".to_string()),
+                ("Metal HUD".to_string(), "ON".to_string()),
+            ]
+        );
+
+        cfg.pcore_qos = false;
+        cfg.macos.metal_hud = false;
+        assert_eq!(
+            l.sidebar_highlights(&cfg),
+            vec![
+                ("P-Core QoS".to_string(), "OFF".to_string()),
+                ("Metal HUD".to_string(), "OFF".to_string()),
+            ]
+        );
+
+        cfg.renderer = "opengl".to_string();
+        cfg.pcore_qos = true;
+        cfg.macos.metal_hud = true;
+        assert_eq!(
+            l.sidebar_highlights(&cfg),
+            vec![("P-Core QoS".to_string(), "ON".to_string())]
+        );
+    }
+
+    #[test]
+    fn render_exclusive_settings_headless_metal_and_opengl() {
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx, theme::CYAN);
+        let mut l = MacosLauncher;
+        let mut cfg = DopamineConfig::default();
+
+        for (renderer, qos, hud) in [("metal", true, true), ("opengl", false, false)] {
+            cfg.renderer = renderer.to_string();
+            cfg.pcore_qos = qos;
+            cfg.macos.metal_hud = hud;
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    l.render_exclusive_settings(ui, &mut cfg);
+                });
+            });
+        }
     }
 }

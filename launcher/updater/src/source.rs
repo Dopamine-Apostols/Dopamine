@@ -525,11 +525,12 @@ fn unix_timestamp_string() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{EnvGuard, TempDir};
     use flate2::write::GzEncoder;
     use flate2::Compression;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::io::Cursor;
 
-    fn tar_header(path: &str, size: u64, typeflag: u8) -> [u8; 512] {
+    fn tar_header_with_prefix(path: &str, prefix: &str, size: u64, typeflag: u8) -> [u8; 512] {
         let mut hdr = [0u8; 512];
         let pb = path.as_bytes();
         let n = pb.len().min(100);
@@ -546,17 +547,24 @@ mod tests {
         hdr[156] = typeflag;
         hdr[257..263].copy_from_slice(b"ustar\0");
         hdr[263..265].copy_from_slice(b"00");
+        let pref = prefix.as_bytes();
+        let pn = pref.len().min(155);
+        hdr[345..345 + pn].copy_from_slice(&pref[..pn]);
         let sum: u32 = hdr.iter().map(|&b| b as u32).sum();
         let chk = format!("{sum:06o}\0 ");
         hdr[148..156].copy_from_slice(chk.as_bytes());
         hdr
     }
 
-    fn write_test_tar_gz(path: &Path, entries: &[(&str, &[u8])]) {
+    fn tar_header(path: &str, size: u64, typeflag: u8) -> [u8; 512] {
+        tar_header_with_prefix(path, "", size, typeflag)
+    }
+
+    fn write_raw_tar_entries(path: &Path, entries: &[(&str, &str, u8, &[u8])]) {
         let f = File::create(path).expect("create tar.gz");
         let mut enc = GzEncoder::new(f, Compression::default());
-        for (name, data) in entries {
-            let hdr = tar_header(name, data.len() as u64, b'0');
+        for (name, prefix, typeflag, data) in entries {
+            let hdr = tar_header_with_prefix(name, prefix, data.len() as u64, *typeflag);
             enc.write_all(&hdr).unwrap();
             enc.write_all(data).unwrap();
             let pad = (512 - (data.len() % 512)) % 512;
@@ -568,20 +576,163 @@ mod tests {
         enc.finish().unwrap();
     }
 
-    fn unique_tmp(tag: &str) -> PathBuf {
-        let ns = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        std::env::temp_dir().join(format!(
-            "dopamine_updater_src_{tag}_{}_{ns}",
-            std::process::id()
-        ))
+    fn write_test_tar_gz(path: &Path, entries: &[(&str, &[u8])]) {
+        let raw: Vec<(&str, &str, u8, &[u8])> = entries
+            .iter()
+            .map(|(name, data)| (*name, "", b'0', *data))
+            .collect();
+        write_raw_tar_entries(path, &raw);
+    }
+
+    fn pax_record(key: &str, val: &str) -> Vec<u8> {
+        let body = format!(" {key}={val}\n");
+        let mut len = body.len() + 1;
+        while format!("{len}{body}").len() != len {
+            len = format!("{len}{body}").len();
+        }
+        format!("{len}{body}").into_bytes()
+    }
+
+    fn run_test_git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("spawn git");
+        assert!(
+            out.status.success(),
+            "git {:?} failed in {}: {}",
+            args,
+            dir.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn git_commit(dir: &Path, msg: &str) {
+        run_test_git(
+            dir,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-m",
+                msg,
+            ],
+        );
+    }
+
+    #[test]
+    fn is_allowed_source_rel_enforces_allowlist_exclusions_and_forbidden_exts() {
+        assert!(!is_allowed_source_rel(Path::new("")).unwrap());
+        assert!(is_allowed_source_rel(Path::new("/dopamine.py")).is_err());
+        assert!(is_allowed_source_rel(Path::new("../dopamine.py")).is_err());
+
+        for root_file in ALLOWED_ROOT_FILES {
+            assert!(
+                is_allowed_source_rel(Path::new(root_file)).unwrap(),
+                "expected allowed root file: {root_file}"
+            );
+        }
+        assert!(!is_allowed_source_rel(Path::new("Cargo.toml")).unwrap());
+        assert!(!is_allowed_source_rel(Path::new(".env")).unwrap());
+
+        for dir in ALLOWED_TOP_DIRS {
+            let p = PathBuf::from(dir).join("file.rs");
+            assert!(
+                is_allowed_source_rel(&p).unwrap(),
+                "expected allowed dir: {dir}"
+            );
+        }
+        assert!(!is_allowed_source_rel(Path::new("build/foo.txt")).unwrap());
+        assert!(!is_allowed_source_rel(Path::new(".tools/haxe")).unwrap());
+        assert!(!is_allowed_source_rel(Path::new(".github/workflows/ci.yml")).unwrap());
+
+        // Excluded cache / metadata dirs inside allowed trees
+        assert!(!is_allowed_source_rel(Path::new("pipeline/__pycache__/x.pyc")).unwrap());
+        assert!(!is_allowed_source_rel(Path::new("launcher/.git/HEAD")).unwrap());
+        assert!(!is_allowed_source_rel(Path::new("launcher/target/debug/app")).unwrap());
+        assert!(!is_allowed_source_rel(Path::new("docs/.DS_Store")).unwrap());
+
+        // Forbidden binary extensions (case-insensitive)
+        for ext in FORBIDDEN_EXTENSIONS {
+            let lower = PathBuf::from(format!("engine/asset.{ext}"));
+            let upper = PathBuf::from(format!("native/asset.{}", ext.to_ascii_uppercase()));
+            assert!(is_allowed_source_rel(&lower).is_err(), "ext {ext}");
+            assert!(is_allowed_source_rel(&upper).is_err(), "EXT {ext}");
+        }
+    }
+
+    #[test]
+    fn sanitize_stripped_tar_path_normalizes_and_rejects_unsafe() {
+        assert!(sanitize_stripped_tar_path("repo/a\0b").is_err());
+        assert!(sanitize_stripped_tar_path("/etc/passwd").is_err());
+        assert!(sanitize_stripped_tar_path("\\etc\\passwd").is_err());
+        assert!(sanitize_stripped_tar_path("repo/../evil").is_err());
+        assert!(sanitize_stripped_tar_path("repo/sub/../../evil").is_err());
+
+        assert_eq!(
+            sanitize_stripped_tar_path("DopamineBH-0.3.0").unwrap(),
+            None
+        );
+        assert_eq!(
+            sanitize_stripped_tar_path("DopamineBH-0.3.0/").unwrap(),
+            None
+        );
+        assert_eq!(
+            sanitize_stripped_tar_path("DopamineBH-0.3.0/./pipeline/./a.py").unwrap(),
+            Some(PathBuf::from("pipeline").join("a.py"))
+        );
+        assert_eq!(
+            sanitize_stripped_tar_path(r"DopamineBH-0.3.0\pipeline\a.py").unwrap(),
+            Some(PathBuf::from("pipeline").join("a.py"))
+        );
+    }
+
+    #[test]
+    fn parses_tar_octal_cstr_pax_and_skips_exact() {
+        assert_eq!(parse_tar_octal(b"00000000123\0").unwrap(), 0o123);
+        assert_eq!(parse_tar_octal(b"  755 \0").unwrap(), 0o755);
+        assert_eq!(parse_tar_octal(b"\0\0\0\0").unwrap(), 0);
+        // GNU base-256 size encoding
+        let base256 = [0x80u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x02];
+        assert_eq!(parse_tar_octal(&base256).unwrap(), 0x0102);
+        // Invalid UTF-8 and invalid octal
+        assert!(parse_tar_octal(&[0xff, 0xfe]).is_err());
+        assert!(parse_tar_octal(b"0089\0").is_err());
+
+        assert_eq!(parse_cstr(b"hello\0world"), "hello");
+        assert_eq!(parse_cstr(b"no-nul"), "no-nul");
+        assert_eq!(parse_cstr(b"\0leading"), "");
+
+        let mut pax = pax_record("mtime", "1700000000");
+        pax.extend(pax_record("path", "Dopamine-1.0/docs/guide.md"));
+        assert_eq!(
+            parse_pax_path(&pax),
+            Some("Dopamine-1.0/docs/guide.md".to_string())
+        );
+        assert_eq!(parse_pax_path(&pax_record("mtime", "123")), None);
+        assert_eq!(parse_pax_path(&[0xff, 0xfe]), None);
+        assert_eq!(parse_pax_path(b"badrecord"), None);
+        assert_eq!(parse_pax_path(b"0 path=a\n"), None);
+        assert_eq!(parse_pax_path(b"999 path=a\n"), None);
+
+        // skip_exact across multiple 8 KiB buffer chunks
+        let data = vec![42u8; 20_000];
+        let mut cur = Cursor::new(data);
+        skip_exact(&mut cur, 0).unwrap();
+        skip_exact(&mut cur, 19_995).unwrap();
+        assert_eq!(cur.position(), 19_995);
+        assert!(skip_exact(&mut cur, 10).is_err());
     }
 
     #[test]
     fn extracts_allowed_sources_and_preserves_user_data() {
-        let dir = unique_tmp("ok");
+        let tmp = TempDir::new("src_ok");
+        let dir = tmp.path();
         fs::create_dir_all(dir.join("build/storage")).unwrap();
         fs::write(dir.join("build/storage/user.sav"), b"keep-me").unwrap();
         fs::create_dir_all(dir.join(".tools/haxe")).unwrap();
@@ -591,6 +742,7 @@ mod tests {
         fs::write(dir.join("pipeline/deleted_old.py"), b"# stale").unwrap();
         fs::create_dir_all(dir.join("launcher/target/debug")).unwrap();
         fs::write(dir.join("launcher/target/debug/cache.bin"), b"keep-cargo").unwrap();
+        fs::write(dir.join("dopamine.py"), b"# old root file").unwrap();
 
         let arc = dir.join("release.tar.gz");
         write_test_tar_gz(
@@ -602,6 +754,7 @@ mod tests {
                 ),
                 ("DopamineBH-0.3.0/launcher/Cargo.toml", b"[workspace]\n"),
                 ("DopamineBH-0.3.0/pipeline/build_client.py", b"# updated\n"),
+                ("DopamineBH-0.3.0/pipeline/helper.sh", b"#!/bin/sh\n"),
                 (
                     "DopamineBH-0.3.0/build/storage/user.sav",
                     b"MUST_NOT_OVERWRITE",
@@ -610,8 +763,8 @@ mod tests {
             ],
         );
 
-        let n = extract_source_tar_gz(&arc, &dir).expect("extract ok");
-        assert_eq!(n, 3);
+        let n = extract_source_tar_gz(&arc, dir).expect("extract ok");
+        assert_eq!(n, 4);
         assert_eq!(
             fs::read_to_string(dir.join("dopamine.py")).unwrap(),
             "#!/usr/bin/env python3\n# new\n"
@@ -634,25 +787,255 @@ mod tests {
         );
         assert!(!dir.join("pipeline/deleted_old.py").exists());
         assert!(!dir.join(".github").exists());
-        let _ = fs::remove_dir_all(&dir);
+
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(dir.join("dopamine.py"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o755
+            );
+            assert_eq!(
+                fs::metadata(dir.join("pipeline/helper.sh"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o755
+            );
+        }
     }
 
     #[test]
-    fn rejects_traversal_and_forbidden_binaries() {
-        let dir = unique_tmp("bad");
-        fs::create_dir_all(&dir).unwrap();
+    fn extracts_pax_gnu_longlink_ustar_prefix_nul_typeflag_and_skips_non_regular() {
+        let tmp = TempDir::new("src_tar_variants");
+        let dir = tmp.path();
+        let arc = dir.join("variants.tar.gz");
+
+        let pax_meta = pax_record("path", "Dopamine-1.0/docs/pax_long_name.md");
+        let global_pax = pax_record("comment", "global-header");
+        let gnu_long = b"Dopamine-1.0/native/gnu_long_file.c\0".to_vec();
+        let big_payload = vec![b'A'; 70 * 1024]; // > 64 KiB copy buffer
+
+        write_raw_tar_entries(
+            &arc,
+            &[
+                ("pax_global_header", "", b'g', &global_pax),
+                ("Dopamine-1.0/", "", b'5', b""),
+                ("Dopamine-1.0/docs/link", "", b'2', b""),
+                ("Dopamine-1.0/docs/hardlink", "", b'1', b""),
+                ("PaxHeaders/file", "", b'x', &pax_meta),
+                ("ignored_short_name", "", b'0', b"pax-content"),
+                ("././@LongLink", "", b'L', &gnu_long),
+                ("truncated_name", "", 0, b"gnu-nul-typeflag"),
+                ("prefixed.py", "Dopamine-1.0/pipeline", b'0', &big_payload),
+                ("Dopamine-1.0", "", b'0', b"top-wrapper-ignored"),
+            ],
+        );
+
+        let count = extract_source_tar_gz(&arc, dir).expect("extract variants ok");
+        assert_eq!(count, 3);
+        assert_eq!(
+            fs::read_to_string(dir.join("docs/pax_long_name.md")).unwrap(),
+            "pax-content"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("native/gnu_long_file.c")).unwrap(),
+            "gnu-nul-typeflag"
+        );
+        assert_eq!(
+            fs::read(dir.join("pipeline/prefixed.py")).unwrap(),
+            big_payload
+        );
+        assert!(!dir.join("docs/link").exists());
+        assert!(!dir.join("docs/hardlink").exists());
+    }
+
+    #[test]
+    fn rejects_traversal_forbidden_empty_missing_corrupt_and_oversized_tar_metadata() {
+        let tmp = TempDir::new("src_bad");
+        let dir = tmp.path();
 
         let trav = dir.join("trav.tar.gz");
         write_test_tar_gz(&trav, &[("DopamineBH-0.3.0/../../evil.txt", b"nope")]);
-        assert!(extract_source_tar_gz(&trav, &dir).is_err());
+        assert!(extract_source_tar_gz(&trav, dir).is_err());
 
         let swf = dir.join("swf.tar.gz");
         write_test_tar_gz(
             &swf,
             &[("DopamineBH-0.3.0/engine/BrawlhallaAir.swf", b"FWS")],
         );
-        assert!(extract_source_tar_gz(&swf, &dir).is_err());
+        assert!(extract_source_tar_gz(&swf, dir).is_err());
 
-        let _ = fs::remove_dir_all(&dir);
+        // Missing archive
+        assert!(extract_source_tar_gz(&dir.join("missing.tar.gz"), dir).is_err());
+
+        // Corrupt gzip
+        let corrupt = dir.join("corrupt.tar.gz");
+        fs::write(&corrupt, b"not a gzip stream").unwrap();
+        assert!(extract_source_tar_gz(&corrupt, dir).is_err());
+
+        // Archive with zero recognized DopamineBH files
+        let empty = dir.join("empty.tar.gz");
+        write_test_tar_gz(&empty, &[("DopamineBH-0.3.0/unrecognized.txt", b"hi")]);
+        let err = extract_source_tar_gz(&empty, dir).expect_err("no recognized files");
+        assert!(err.contains("no recognized DopamineBH files"), "err: {err}");
+
+        // Oversized PAX metadata header (> 1 MiB)
+        let oversized = dir.join("oversized.tar.gz");
+        {
+            let f = File::create(&oversized).unwrap();
+            let mut enc = GzEncoder::new(f, Compression::default());
+            let hdr = tar_header("PaxHeaders/big", 2 * 1024 * 1024, b'x');
+            enc.write_all(&hdr).unwrap();
+            enc.write_all(&[0u8; 1024]).unwrap();
+            enc.finish().unwrap();
+        }
+        let err = extract_source_tar_gz(&oversized, dir).expect_err("oversized meta");
+        assert!(err.contains("Oversized tar metadata entry"), "err: {err}");
+    }
+
+    #[test]
+    fn pull_via_release_tarball_validates_tag_and_repo_without_network() {
+        let tmp = TempDir::new("src_tarball_validate");
+        let err = pull_via_release_tarball(tmp.path(), "owner/repo", "   ")
+            .expect_err("empty tag should fail");
+        assert!(err.contains("Target release tag is required"), "err: {err}");
+
+        assert!(pull_via_release_tarball(tmp.path(), "owner/repo", "../bad").is_err());
+        assert!(pull_via_release_tarball(tmp.path(), "bad-slug", "v1.0.0").is_err());
+
+        // pull_modifications on a non-git dir routes to pull_via_release_tarball
+        let _env = EnvGuard::lock();
+        let err = pull_modifications(tmp.path(), "owner/repo", "", false)
+            .expect_err("empty tag via pull_modifications");
+        assert!(err.contains("Target release tag is required"), "err: {err}");
+    }
+
+    #[test]
+    fn pull_via_git_covers_dirty_ff_ahead_diverged_detached_and_branch_pull() {
+        let _env = EnvGuard::lock();
+        if !has_git_binary() {
+            return;
+        }
+
+        let tmp = TempDir::new("src_git_flow");
+        let remote = tmp.path().join("origin.git");
+        let seed = tmp.path().join("seed");
+        let work = tmp.path().join("work");
+        fs::create_dir_all(&remote).unwrap();
+        fs::create_dir_all(&seed).unwrap();
+
+        run_test_git(&remote, &["init", "--bare"]);
+        run_test_git(&remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        run_test_git(&seed, &["init"]);
+        run_test_git(&seed, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        fs::write(seed.join(".gitignore"), "build/\n").unwrap();
+        fs::write(seed.join("dopamine.py"), "# v1\n").unwrap();
+        run_test_git(&seed, &["add", ".gitignore", "dopamine.py"]);
+        git_commit(&seed, "v1");
+        run_test_git(&seed, &["tag", "v1.0.0"]);
+        run_test_git(
+            &seed,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        run_test_git(&seed, &["push", "-u", "origin", "main", "--tags"]);
+
+        // Clone into work
+        run_test_git(
+            tmp.path(),
+            &["clone", remote.to_str().unwrap(), work.to_str().unwrap()],
+        );
+
+        // 1. Dirty tree without allow_dirty -> Err
+        fs::write(work.join("dopamine.py"), "# dirty\n").unwrap();
+        let err = pull_modifications(&work, "owner/repo", "v1.0.0", false)
+            .expect_err("dirty tree rejected");
+        assert!(err.contains("uncommitted local changes"), "err: {err}");
+
+        // 2. Dirty tree with allow_dirty -> Ok("git-dirty")
+        let stamp =
+            pull_modifications(&work, "owner/repo", "v1.0.0", true).expect("allow_dirty ok");
+        assert_eq!(stamp.source, "git-dirty");
+        assert_eq!(stamp.tag, "v1.0.0");
+        assert!(!stamp.commit.is_empty());
+
+        // Clean working tree
+        run_test_git(&work, &["checkout", "--", "dopamine.py"]);
+
+        // Push v1.1.0 to origin from seed
+        fs::write(seed.join("dopamine.py"), "# v1.1\n").unwrap();
+        run_test_git(&seed, &["add", "dopamine.py"]);
+        git_commit(&seed, "v1.1");
+        run_test_git(&seed, &["tag", "v1.1.0"]);
+        run_test_git(&seed, &["push", "origin", "main", "--tags"]);
+
+        // 3. Fast-forward branch to tag v1.1.0
+        let stamp = pull_via_git(&work, "owner/repo", "v1.1.0", false).expect("ff to tag");
+        assert_eq!(stamp.source, "git");
+        assert_eq!(stamp.tag, "v1.1.0");
+        assert_eq!(
+            fs::read_to_string(work.join("dopamine.py")).unwrap().trim(),
+            "# v1.1"
+        );
+
+        // 4. Branch already ahead of tag v1.0.0 (has upstream @{u})
+        let stamp = pull_via_git(&work, "owner/repo", "v1.0.0", false).expect("ahead of tag");
+        assert_eq!(stamp.source, "git");
+        assert_eq!(stamp.tag, "v1.0.0");
+
+        // 5. Pull on branch with empty tag (falls through to `git pull --ff-only`)
+        fs::write(seed.join("dopamine.py"), "# v1.2\n").unwrap();
+        run_test_git(&seed, &["add", "dopamine.py"]);
+        git_commit(&seed, "v1.2");
+        run_test_git(&seed, &["push", "origin", "main"]);
+        let stamp = pull_via_git(&work, "owner/repo", "", false).expect("branch ff pull");
+        assert_eq!(stamp.source, "git");
+        assert_eq!(
+            fs::read_to_string(work.join("dopamine.py")).unwrap().trim(),
+            "# v1.2"
+        );
+
+        // 6. Detached HEAD with valid tag -> checks out tag
+        run_test_git(&work, &["checkout", "--detach", "HEAD"]);
+        let stamp =
+            pull_via_git(&work, "owner/repo", "v1.0.0", false).expect("detached checkout tag");
+        assert_eq!(stamp.tag, "v1.0.0");
+        assert_eq!(
+            fs::read_to_string(work.join("dopamine.py")).unwrap().trim(),
+            "# v1"
+        );
+
+        // 7. Detached HEAD with no valid tag -> Err
+        let err = pull_via_git(&work, "owner/repo", "", false)
+            .expect_err("detached without tag should fail");
+        assert!(err.contains("detached HEAD"), "err: {err}");
+
+        // 8. Diverged local branch vs tag v1.1.0 -> Err
+        run_test_git(&work, &["checkout", "-b", "diverged", "v1.0.0"]);
+        fs::write(work.join("local_only.txt"), "diverge").unwrap();
+        run_test_git(&work, &["add", "local_only.txt"]);
+        git_commit(&work, "diverge");
+        let err = pull_via_git(&work, "owner/repo", "v1.1.0", false)
+            .expect_err("diverged branch should fail");
+        assert!(err.contains("has diverged from release tag"), "err: {err}");
+
+        // Direct test of failing run_git & git_succeeds
+        assert!(!git_succeeds(
+            &work,
+            &["rev-parse", "--verify", "no-such-ref-xyz"]
+        ));
+        assert!(run_git(&work, &["rev-parse", "--verify", "no-such-ref-xyz"]).is_err());
+    }
+
+    #[test]
+    fn unix_timestamp_string_is_formatted() {
+        let ts = unix_timestamp_string();
+        let num = ts.strip_prefix("unix:").expect("unix: prefix");
+        assert!(num.parse::<u64>().expect("valid u64") > 0);
     }
 }

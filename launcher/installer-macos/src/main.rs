@@ -267,10 +267,20 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dopamine_launcher_core::installer::parse_cli_args;
+    use dopamine_launcher_core::installer::{parse_cli_args, InstallerApp, InstallerStage};
+    use dopamine_launcher_core::theme::apply_theme;
+    use std::sync::mpsc;
+
+    fn make_installer(prereqs: PrereqStatus) -> MacosInstaller {
+        MacosInstaller {
+            install_rosetta: is_apple_silicon(),
+            prereqs,
+        }
+    }
 
     #[test]
     fn parses_silent_cli_flags_and_ignores_macos_psn() {
+        let _lock = deps::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let args: Vec<String> = [
             "DopamineBH-Setup-macos",
             "-psn_0_123456",
@@ -308,10 +318,105 @@ mod tests {
 
     #[test]
     fn parses_help_and_rejects_bad_flags() {
-        let mut inst = MacosInstaller::new();
+        let _lock = deps::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inst = make_installer(PrereqStatus::default());
         let help = parse_cli_args(&mut inst, &["bin".into(), "--help".into()]).expect("help");
         assert!(help.help);
-        assert!(parse_cli_args(&mut inst, &["bin".into(), "--dir".into()]).is_err());
+        let dir_err = parse_cli_args(&mut inst, &["bin".into(), "--dir".into()]).unwrap_err();
+        assert_eq!(dir_err, inst.dir_arg_error());
         assert!(parse_cli_args(&mut inst, &["bin".into(), "--bogus".into()]).is_err());
+    }
+
+    #[test]
+    fn metadata_presets_and_launch_error_paths() {
+        let _lock = deps::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inst = make_installer(PrereqStatus::default());
+        assert!(inst.window_title().contains("DopamineBH Studio Setup"));
+        assert_eq!(inst.window_size(), Vec2::new(780.0, 650.0));
+        assert_eq!(inst.min_window_size(), Vec2::new(680.0, 560.0));
+        assert_eq!(inst.accent_color(), ACCENT);
+        assert!(inst.header_badge().contains("MACOS"));
+        assert!(inst.subtitle().contains(arch_label()));
+        assert_eq!(inst.payload_embedded(), PAYLOAD_EMBEDDED);
+        assert_eq!(
+            inst.resolve_install_target(Path::new("/Applications")),
+            PathBuf::from("/Applications/DopamineBH Studio.app")
+        );
+        assert_eq!(inst.prereq_badge().as_deref(), Some(arch_label()));
+        assert_eq!(
+            inst.location_section_title(),
+            "Installation Destination & Components"
+        );
+        assert_eq!(inst.location_label(), "App Bundle:");
+        let presets = inst.location_presets();
+        assert_eq!(presets.len(), 2);
+        assert_eq!(
+            presets[1].1,
+            PathBuf::from("/Applications/DopamineBH Studio.app")
+        );
+
+        inst.rescan_prerequisites();
+        let err = inst
+            .launch_installed(Path::new("/nonexistent/DopamineBH Studio.app"), None)
+            .unwrap_err();
+        assert!(err.contains("Launcher binary not found"));
+
+        if !PAYLOAD_EMBEDDED {
+            let (tx, rx) = mpsc::channel();
+            let common = CommonInstallOptions {
+                install_dir: std::env::temp_dir().join("dopamine-macos-spawn-test"),
+                install_deps: false,
+                bootstrap_toolchain: false,
+                telemetry_opt_in: false,
+            };
+            inst.spawn_install(common, false, tx).join().unwrap();
+            assert!(rx
+                .into_iter()
+                .any(|e| matches!(e, InstallEvent::Done { ok: false, .. })));
+        }
+    }
+
+    #[test]
+    fn render_wizard_stages_and_prereq_branches_headless() {
+        let _lock = deps::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let ctx = egui::Context::default();
+        apply_theme(&ctx, ACCENT);
+
+        let all_ready = PrereqStatus {
+            xcode_clt_dir: Some(PathBuf::from("/Library/Developer/CommandLineTools")),
+            clang_version: Some("Apple clang 16.0".to_string()),
+            rosetta_ok: true,
+            brew_exe: Some(PathBuf::from("/opt/homebrew/bin/brew")),
+            brew_prefix: Some(PathBuf::from("/opt/homebrew")),
+            python_exe: Some(PathBuf::from("/opt/homebrew/bin/python3")),
+            python_version: Some("3.12.5".to_string()),
+            missing_brew_libs: Vec::new(),
+            steam_game_dir: Some(PathBuf::from("/Users/alice/Steam/Brawlhalla")),
+        };
+        let partial_brew = PrereqStatus {
+            brew_exe: Some(PathBuf::from("/opt/homebrew/bin/brew")),
+            brew_prefix: Some(PathBuf::from("/opt/homebrew")),
+            missing_brew_libs: vec!["libuv".to_string(), "zlib".to_string()],
+            ..PrereqStatus::default()
+        };
+        let all_missing = PrereqStatus::default();
+
+        for prereqs in [all_ready, partial_brew, all_missing] {
+            let inst = make_installer(prereqs);
+            let common = CommonInstallOptions::with_default_dir(inst.default_install_dir());
+            let mut app = InstallerApp::new(inst, common);
+            for stage in [
+                InstallerStage::Configure,
+                InstallerStage::Installing,
+                InstallerStage::Finished,
+            ] {
+                app.stage = stage;
+                app.done_ok = stage == InstallerStage::Finished;
+                app.done_summary = "Installed cleanly".to_string();
+                let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                    app.render_ui(ctx);
+                });
+            }
+        }
     }
 }

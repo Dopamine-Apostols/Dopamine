@@ -316,28 +316,289 @@ pub fn launch_studio(root: &Path, launcher_bin: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{EnvGuard, TempDir};
 
     #[test]
-    fn plist_version_updater_rewrites_both_keys() {
-        let sample = "<dict>\n    <key>CFBundleShortVersionString</key>\n    <string>0.2.0</string>\n    <key>CFBundleVersion</key>\n    <string>0.2.0</string>\n</dict>\n";
-        let out = update_plist_version(sample, "0.3.0");
-        assert!(out.contains("    <string>0.3.0</string>"));
-        assert!(!out.contains("0.2.0"));
+    fn studio_crate_and_binary_matches_target_os() {
+        let (crate_name, bin_name) = studio_crate_and_binary();
+        if cfg!(target_os = "windows") {
+            assert_eq!(crate_name, "dopamine-studio-windows");
+            assert_eq!(bin_name, "dopamine-studio-windows.exe");
+        } else if cfg!(target_os = "macos") {
+            assert_eq!(crate_name, "dopamine-studio-macos");
+            assert_eq!(bin_name, "dopamine-studio-macos");
+        } else {
+            assert_eq!(crate_name, "dopamine-studio-linux");
+            assert_eq!(bin_name, "dopamine-studio-linux");
+        }
     }
 
     #[test]
-    fn resolves_macos_app_and_standard_targets() {
+    fn plist_version_updater_rewrites_both_keys() {
+        let sample = "<dict>\n    <key>CFBundleIdentifier</key>\n    <string>com.dopamine.studio</string>\n    <key>CFBundleShortVersionString</key>\n    <string>0.2.0</string>\n    <key>CFBundleVersion</key>\n    <string>0.2.0</string>\n</dict>\n";
+        let out = update_plist_version(sample, "0.3.0");
+        assert!(out.contains("    <string>com.dopamine.studio</string>"));
+        assert!(out.contains("    <string>0.3.0</string>"));
+        assert!(!out.contains("0.2.0"));
+
+        // Empty input and trailing key on final line do not panic
+        assert_eq!(update_plist_version("", "1.0.0"), "\n");
+        let trailing = "<key>CFBundleVersion</key>";
+        assert_eq!(
+            update_plist_version(trailing, "1.0.0"),
+            "<key>CFBundleVersion</key>\n"
+        );
+    }
+
+    #[test]
+    fn resolves_explicit_macos_app_root_bin_and_default_targets() {
         let (_, bin) = studio_crate_and_binary();
-        let tmp = std::env::temp_dir().join(format!("dopamine_up_target_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
-        let app_res = tmp.join("DopamineBH Studio.app/Contents/Resources");
-        let app_mac = tmp.join("DopamineBH Studio.app/Contents/MacOS");
+        let tmp = TempDir::new("build_target");
+
+        // Explicit target always wins
+        let explicit = tmp.path().join("custom/my-studio");
+        assert_eq!(
+            resolve_target_launcher_bin(tmp.path(), Some(&explicit)),
+            explicit
+        );
+
+        // macOS .app/Contents/Resources with sibling MacOS dir
+        let app_res = tmp.path().join("DopamineBH Studio.app/Contents/Resources");
+        let app_mac = tmp.path().join("DopamineBH Studio.app/Contents/MacOS");
         fs::create_dir_all(&app_res).unwrap();
         fs::create_dir_all(&app_mac).unwrap();
         assert_eq!(
             resolve_target_launcher_bin(&app_res, None),
             app_mac.join(bin)
         );
-        let _ = fs::remove_dir_all(&tmp);
+
+        // Resources without sibling MacOS falls back to standard target
+        let lone_res = tmp.path().join("other/Resources");
+        fs::create_dir_all(&lone_res).unwrap();
+        assert_eq!(
+            resolve_target_launcher_bin(&lone_res, None),
+            lone_res
+                .join("launcher")
+                .join("target")
+                .join("release")
+                .join(bin)
+        );
+
+        // Pre-existing binary at root/<bin> takes precedence over launcher/target/release/<bin>
+        let root_with_bin = tmp.path().join("installed");
+        fs::create_dir_all(&root_with_bin).unwrap();
+        let root_bin = root_with_bin.join(bin);
+        fs::write(&root_bin, b"existing").unwrap();
+        assert_eq!(resolve_target_launcher_bin(&root_with_bin, None), root_bin);
+
+        // Default dev checkout fallback
+        let dev_root = tmp.path().join("dev");
+        fs::create_dir_all(&dev_root).unwrap();
+        assert_eq!(
+            resolve_target_launcher_bin(&dev_root, None),
+            dev_root
+                .join("launcher")
+                .join("target")
+                .join("release")
+                .join(bin)
+        );
+    }
+
+    #[test]
+    fn paths_match_handles_canonical_and_missing_paths() {
+        let tmp = TempDir::new("build_paths_match");
+        let a = tmp.path().join("file_a");
+        let b = tmp.path().join("file_b");
+        fs::write(&a, b"a").unwrap();
+        fs::write(&b, b"b").unwrap();
+
+        let non_canon = tmp.path().join(".").join("file_a");
+        assert!(paths_match(&a, &non_canon));
+        assert!(!paths_match(&a, &b));
+
+        let missing1 = tmp.path().join("missing_x");
+        let missing2 = tmp.path().join("missing_y");
+        assert!(paths_match(&missing1, &missing1));
+        assert!(!paths_match(&missing1, &missing2));
+    }
+
+    #[test]
+    fn install_binary_atomically_creates_parents_replaces_and_rolls_back_on_error() {
+        let tmp = TempDir::new("build_atomic_install");
+        let built = tmp.path().join("built_bin");
+        fs::write(&built, b"v1-binary").unwrap();
+
+        // Install into nested non-existent parent dir
+        let dest = tmp.path().join("nested/dir/studio-bin");
+        install_binary_atomically(&built, &dest).expect("first install ok");
+        assert_eq!(fs::read(&dest).unwrap(), b"v1-binary");
+
+        // Overwrite existing binary cleanly
+        fs::write(&built, b"v2-binary").unwrap();
+        install_binary_atomically(&built, &dest).expect("overwrite install ok");
+        assert_eq!(fs::read(&dest).unwrap(), b"v2-binary");
+
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o755);
+            let mut tmp_name = dest.as_os_str().to_os_string();
+            tmp_name.push(".new");
+            assert!(!PathBuf::from(tmp_name).exists());
+        }
+
+        // Missing source fails and preserves existing dest intact
+        let missing_src = tmp.path().join("does_not_exist");
+        let err =
+            install_binary_atomically(&missing_src, &dest).expect_err("missing source should fail");
+        assert!(err.contains("copy "), "err: {err}");
+        assert_eq!(fs::read(&dest).unwrap(), b"v2-binary");
+    }
+
+    #[test]
+    fn rebuild_and_install_launcher_validates_workspace_and_cargo() {
+        let mut env = EnvGuard::lock();
+        let tmp = TempDir::new("build_validate");
+
+        // Missing launcher/Cargo.toml
+        let err = rebuild_and_install_launcher(tmp.path(), None, "v1.0.0", None)
+            .expect_err("missing workspace");
+        assert!(err.contains("Launcher workspace not found"), "err: {err}");
+
+        // Workspace exists, but cargo cannot be found anywhere
+        fs::create_dir_all(tmp.path().join("launcher")).unwrap();
+        fs::write(tmp.path().join("launcher/Cargo.toml"), "[workspace]\n").unwrap();
+        env.set("PATH", tmp.path());
+        env.remove("CARGO_HOME");
+        env.remove("HOME");
+        env.remove("USERPROFILE");
+
+        let err = rebuild_and_install_launcher(tmp.path(), None, "v1.0.0", None)
+            .expect_err("missing cargo");
+        assert!(err.contains("cargo not found"), "err: {err}");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn rebuild_and_install_launcher_handles_fake_cargo_outcomes() {
+        let mut env = EnvGuard::lock();
+        let tmp = TempDir::new("build_fake_cargo");
+        let root = tmp.path().join("repo");
+        let fake_bin_dir = tmp.path().join("fake_cargo_bin");
+        fs::create_dir_all(root.join("launcher")).unwrap();
+        fs::write(root.join("launcher/Cargo.toml"), "[workspace]\n").unwrap();
+
+        let (crate_name, bin_name) = studio_crate_and_binary();
+        let fake_cargo = fake_bin_dir.join("cargo");
+        env.set("PATH", &fake_bin_dir);
+        env.remove("CARGO_HOME");
+
+        // 1. Cargo exits non-zero
+        crate::test_support::write_executable_script(
+            &fake_cargo,
+            "#!/bin/sh\necho \"$*\" > cargo_args.txt\nexit 101\n",
+        );
+        let err = rebuild_and_install_launcher(&root, None, "v1.0.0", None)
+            .expect_err("non-zero cargo should fail");
+        assert!(err.contains("failed (exit 101)"), "err: {err}");
+        let args_seen = fs::read_to_string(root.join("launcher/cargo_args.txt")).unwrap();
+        assert_eq!(args_seen.trim(), format!("build --release -p {crate_name}"));
+
+        // 2. Cargo exits 0 without producing binary
+        crate::test_support::write_executable_script(&fake_cargo, "#!/bin/sh\nexit 0\n");
+        let err = rebuild_and_install_launcher(&root, None, "v1.0.0", None)
+            .expect_err("missing output binary should fail");
+        assert!(err.contains("expected binary was not found"), "err: {err}");
+
+        // 3. Cargo exits 0 and produces binary -> installs to explicit target
+        let script = format!(
+            "#!/bin/sh\nmkdir -p target/release\nprintf 'compiled-bin' > target/release/{bin_name}\n"
+        );
+        crate::test_support::write_executable_script(&fake_cargo, &script);
+        let explicit_dest = tmp.path().join("installed/custom-studio");
+        let installed = rebuild_and_install_launcher(&root, Some(&explicit_dest), "v1.2.3", None)
+            .expect("rebuild and install ok");
+        assert_eq!(installed, explicit_dest);
+        assert_eq!(fs::read(&explicit_dest).unwrap(), b"compiled-bin");
+
+        // 4. In-place dev checkout where cargo_out == target_bin
+        let inplace =
+            rebuild_and_install_launcher(&root, None, "v1.2.3", None).expect("in-place rebuild ok");
+        assert_eq!(inplace, root.join("launcher/target/release").join(bin_name));
+    }
+
+    #[test]
+    fn rebuild_native_client_passes_args_and_handles_failures() {
+        let _env = EnvGuard::lock();
+        let tmp = TempDir::new("build_native_client");
+
+        // Non-existent python binary fails immediately
+        let err = rebuild_native_client(
+            tmp.path(),
+            Path::new("/nonexistent/dopamine-python-xyz"),
+            None,
+        )
+        .expect_err("missing python");
+        assert!(err.contains("dopamine-python-xyz"), "err: {err}");
+
+        let Some((python, _)) = dopamine_launcher_core::find_python() else {
+            return;
+        };
+
+        let marker = tmp.path().join("client_args.txt");
+        fs::write(
+            tmp.path().join("dopamine.py"),
+            "import sys, pathlib\npathlib.Path('client_args.txt').write_text('|'.join(sys.argv[1:]))\n",
+        )
+        .unwrap();
+
+        // Without game_dir
+        rebuild_native_client(tmp.path(), &python, None).expect("build ok");
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "build");
+
+        // Empty game_dir is omitted
+        rebuild_native_client(tmp.path(), &python, Some(Path::new(""))).expect("build empty game");
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "build");
+
+        // With non-empty game_dir
+        let game = tmp.path().join("brawlhalla_dir");
+        rebuild_native_client(tmp.path(), &python, Some(&game)).expect("build with game");
+        assert_eq!(
+            fs::read_to_string(&marker).unwrap(),
+            format!("build|--game|{}", game.display())
+        );
+
+        // Non-zero exit returns Err
+        fs::write(tmp.path().join("dopamine.py"), "import sys\nsys.exit(3)\n").unwrap();
+        let err = rebuild_native_client(tmp.path(), &python, None).expect_err("exit 3 fails");
+        assert!(err.contains("exit code 3"), "err: {err}");
+    }
+
+    #[test]
+    fn launch_studio_errors_on_missing_binary_and_spawns_valid_binary() {
+        let _env = EnvGuard::lock();
+        let tmp = TempDir::new("build_launch");
+        let missing = tmp.path().join("no_such_studio_bin");
+        let err = launch_studio(tmp.path(), &missing).expect_err("missing binary fails");
+        assert!(err.contains("failed to launch"), "err: {err}");
+
+        #[cfg(not(windows))]
+        {
+            let script = tmp.path().join("fake_studio");
+            crate::test_support::write_executable_script(&script, "#!/bin/sh\nexit 0\n");
+            launch_studio(tmp.path(), &script).expect("spawn ok");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn maybe_update_macos_bundle_ignores_non_bundle_paths() {
+        let tmp = TempDir::new("build_macos_bundle");
+        // Not inside a MacOS/ directory -> Ok(()) no-op
+        assert!(maybe_update_macos_bundle(&tmp.path().join("studio"), "v1.0.0").is_ok());
+        // Inside MacOS/ but grandparent is not .app -> Ok(()) no-op
+        let non_app = tmp.path().join("Folder/Contents/MacOS/studio");
+        assert!(maybe_update_macos_bundle(&non_app, "v1.0.0").is_ok());
     }
 }

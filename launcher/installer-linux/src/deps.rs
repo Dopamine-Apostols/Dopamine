@@ -998,8 +998,131 @@ pub fn launch_installed_studio(
 }
 
 #[cfg(test)]
+pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{mpsc, MutexGuard};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct EnvGuard {
+        _lock: MutexGuard<'static, ()>,
+        saved: Vec<(String, Option<OsString>)>,
+    }
+
+    impl EnvGuard {
+        fn new(keys: &[&str]) -> Self {
+            let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let saved = keys
+                .iter()
+                .map(|k| ((*k).to_string(), std::env::var_os(k)))
+                .collect();
+            Self { _lock: lock, saved }
+        }
+
+        fn set(&self, key: &str, val: impl AsRef<std::ffi::OsStr>) {
+            std::env::set_var(key, val);
+        }
+
+        fn remove(&self, key: &str) {
+            std::env::remove_var(key);
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (k, v) in self.saved.iter().rev() {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "dopamine_linux_deps_{tag}_{}_{nanos}_{seq}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn crc32_ieee(data: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for &b in data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                if (crc & 1) != 0 {
+                    crc = (crc >> 1) ^ 0xedb8_8320;
+                } else {
+                    crc >>= 1;
+                }
+            }
+        }
+        !crc
+    }
+
+    fn gzip_stored(raw: &[u8]) -> Vec<u8> {
+        let mut out = vec![0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0, 0xff];
+        let mut offset = 0usize;
+        loop {
+            let end = (offset + 65535).min(raw.len());
+            let chunk = &raw[offset..end];
+            let is_final = end == raw.len();
+            out.push(if is_final { 0x01 } else { 0x00 });
+            let len = chunk.len() as u16;
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&(!len).to_le_bytes());
+            out.extend_from_slice(chunk);
+            offset = end;
+            if is_final {
+                break;
+            }
+        }
+        out.extend_from_slice(&crc32_ieee(raw).to_le_bytes());
+        out.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+        out
+    }
+
+    fn pack_dbh1(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(bundle::BUNDLE_MAGIC);
+        raw.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        for (path, data) in entries {
+            let pb = path.as_bytes();
+            raw.extend_from_slice(&(pb.len() as u32).to_le_bytes());
+            raw.extend_from_slice(pb);
+            raw.extend_from_slice(&(data.len() as u64).to_le_bytes());
+            raw.extend_from_slice(data);
+        }
+        gzip_stored(&raw)
+    }
 
     #[test]
     fn parse_os_release_detects_supported_families() {
@@ -1061,22 +1184,35 @@ mod tests {
         assert!(args.contains(&"wine".to_string()));
         assert!(human.starts_with("sudo pacman -S --needed --noconfirm"));
 
-        let (_, args_no_wine, _) = distro_install_command(LinuxDistro::Arch, false).unwrap();
+        let (_, args_no_wine, human_no_wine) =
+            distro_install_command(LinuxDistro::Arch, false).unwrap();
         assert!(!args_no_wine.contains(&"wine".to_string()));
+        assert!(!human_no_wine.contains(" wine"));
 
         let (deb_prog, deb_args, deb_human) =
             distro_install_command(LinuxDistro::Debian, true).unwrap();
         assert_eq!(deb_prog, "sh");
+        assert_eq!(deb_args[0], "-c");
         assert!(deb_args[1].contains("apt-get update && apt-get install -y"));
         assert!(deb_args[1].contains("libturbojpeg0-dev"));
         assert!(deb_args[1].contains("wine64-tools"));
         assert!(deb_human.contains("libsdl2-dev"));
 
-        let (fed_prog, fed_args, _) = distro_install_command(LinuxDistro::Fedora, true).unwrap();
+        let (_, deb_no_wine, _) = distro_install_command(LinuxDistro::Debian, false).unwrap();
+        assert!(!deb_no_wine[1].contains("wine64-tools"));
+        assert!(!deb_no_wine[1].contains(" wine"));
+
+        let (fed_prog, fed_args, fed_human) =
+            distro_install_command(LinuxDistro::Fedora, true).unwrap();
         assert_eq!(fed_prog, "dnf");
         assert!(fed_args.contains(&"SDL2-devel".to_string()));
         assert!(fed_args.contains(&"turbojpeg-devel".to_string()));
         assert!(fed_args.contains(&"wine-devel".to_string()));
+        assert!(fed_human.starts_with("sudo dnf install -y"));
+
+        let (_, fed_no_wine, _) = distro_install_command(LinuxDistro::Fedora, false).unwrap();
+        assert!(!fed_no_wine.contains(&"wine".to_string()));
+        assert!(!fed_no_wine.contains(&"wine-devel".to_string()));
 
         let (baz_prog, baz_args, baz_human) =
             distro_install_command(LinuxDistro::FedoraAtomic, true).unwrap();
@@ -1090,7 +1226,65 @@ mod tests {
         let (_, baz_no_wine, _) = distro_install_command(LinuxDistro::FedoraAtomic, false).unwrap();
         assert!(!baz_no_wine.contains(&"mingw-w64".to_string()));
 
+        assert!(distro_install_command(LinuxDistro::Unknown, true).is_none());
         assert!(distro_install_command(LinuxDistro::Unknown, false).is_none());
+    }
+
+    #[test]
+    fn prereq_status_and_install_options_defaults() {
+        let _env = EnvGuard::new(&[]);
+        let opts = InstallOptions::default();
+        assert!(opts.with_wine);
+        assert!(opts.create_app_menu);
+        assert!(opts.create_desktop_shortcut);
+        assert!(opts.common.install_deps);
+        assert!(opts.common.bootstrap_toolchain);
+        assert!(opts.common.telemetry_opt_in);
+
+        let mut st = PrereqStatus::default();
+        assert_eq!(st.resolved_distro(), LinuxDistro::Unknown);
+        assert!(!st.core_deps_ready());
+
+        st.distro = Some(LinuxDistro::Arch);
+        assert_eq!(st.resolved_distro(), LinuxDistro::Arch);
+
+        st.python = Some((PathBuf::from("/usr/bin/python3"), "3.12.0".to_string()));
+        assert!(!st.core_deps_ready());
+        st.compiler = Some(PathBuf::from("/usr/bin/clang"));
+        assert!(!st.core_deps_ready());
+        st.pkg_config = Some(PathBuf::from("/usr/bin/pkg-config"));
+        assert!(st.core_deps_ready());
+
+        st.missing_dev_libs = vec!["sdl2".to_string()];
+        assert!(!st.core_deps_ready());
+    }
+
+    #[test]
+    fn default_install_dir_prefers_xdg_then_home_then_relative() {
+        let env = EnvGuard::new(&["XDG_DATA_HOME", "HOME"]);
+
+        env.set("XDG_DATA_HOME", "  /custom/data  ");
+        env.set("HOME", "/home/alice");
+        assert_eq!(
+            default_install_dir(),
+            PathBuf::from("/custom/data").join("DopamineBH")
+        );
+
+        env.set("XDG_DATA_HOME", "   ");
+        assert_eq!(
+            default_install_dir(),
+            PathBuf::from("/home/alice")
+                .join(".local")
+                .join("share")
+                .join("DopamineBH")
+        );
+
+        env.remove("XDG_DATA_HOME");
+        env.set("HOME", " ");
+        assert_eq!(default_install_dir(), PathBuf::from("DopamineBH"));
+
+        env.remove("HOME");
+        assert_eq!(default_install_dir(), PathBuf::from("DopamineBH"));
     }
 
     #[test]
@@ -1119,7 +1313,51 @@ mod tests {
     }
 
     #[test]
-    fn generates_valid_desktop_entry_and_uninstaller() {
+    fn has_proton_wine_and_probe_steam_brawlhalla_discover_paths() {
+        let env = EnvGuard::new(&["HOME"]);
+        let tmp = TempDir::new("steam_proton");
+        env.set("HOME", tmp.path());
+
+        assert!(!has_proton_wine());
+        assert!(probe_steam_brawlhalla().is_none());
+
+        // Non-Proton directory should not satisfy has_proton_wine.
+        let other = tmp
+            .path()
+            .join(".steam/steam/steamapps/common/OtherGame/files/bin");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("wine"), b"").unwrap();
+        assert!(!has_proton_wine());
+
+        // Proton compatibility tool satisfies has_proton_wine.
+        let proton = tmp
+            .path()
+            .join(".local/share/Steam/compatibilitytools.d/GE-Proton9/files/bin");
+        fs::create_dir_all(&proton).unwrap();
+        fs::write(proton.join("wine"), b"").unwrap();
+        assert!(has_proton_wine());
+
+        // Secondary library via libraryfolders.vdf satisfies probe_steam_brawlhalla.
+        let ext_lib = TempDir::new("steam_ext_lib");
+        let bh_dir = ext_lib.path().join("steamapps/common/Brawlhalla");
+        fs::create_dir_all(&bh_dir).unwrap();
+        let steamapps = tmp.path().join(".local/share/Steam/steamapps");
+        fs::create_dir_all(&steamapps).unwrap();
+        let ext_path_str = ext_lib.path().to_string_lossy().replace('\\', "\\\\");
+        fs::write(
+            steamapps.join("libraryfolders.vdf"),
+            format!("\"libraryfolders\"\n{{\n  \"0\"\n  {{\n    \"path\" \"{ext_path_str}\"\n  }}\n}}\n"),
+        )
+        .unwrap();
+        // Without BrawlhallaAir.swf it must still be None.
+        assert!(probe_steam_brawlhalla().is_none());
+
+        fs::write(bh_dir.join("BrawlhallaAir.swf"), b"FWS").unwrap();
+        assert_eq!(probe_steam_brawlhalla(), Some(bh_dir));
+    }
+
+    #[test]
+    fn generates_valid_desktop_entry_and_uninstaller_with_escaping() {
         let install = Path::new("/home/alice/.local/share/DopamineBH");
         let desktop = generate_desktop_entry(install);
         assert!(desktop.contains("[Desktop Entry]"));
@@ -1131,16 +1369,298 @@ mod tests {
         assert!(desktop.contains("Categories=Game;Utility;"));
         assert!(desktop.contains("StartupWMClass=dopamine-studio-linux"));
 
+        let tricky = Path::new(r#"/home/a "b"/$USER/`id`/DopamineBH/"#);
+        let tricky_desktop = generate_desktop_entry(tricky);
+        assert!(tricky_desktop.contains(r#"\"b\""#));
+        assert!(tricky_desktop.contains(r#"\$USER"#));
+        assert!(tricky_desktop.contains(r#"\`id\`"#));
+        assert!(!tricky_desktop.contains("//dopamine-studio-linux"));
+
         let uninstall = generate_uninstall_script(
-            install,
-            Path::new("/home/alice/.local/bin/dopamine-studio"),
-            Path::new("/home/alice/.local/share/applications/dopamine-studio.desktop"),
-            Path::new("/home/alice/Desktop/DopamineBH Studio.desktop"),
+            Path::new("/home/o'brien/DopamineBH"),
+            Path::new("/home/o'brien/.local/bin/dopamine-studio"),
+            Path::new("/home/o'brien/.local/share/applications/dopamine-studio.desktop"),
+            Path::new("/home/o'brien/Desktop/DopamineBH Studio.desktop"),
         );
         assert!(uninstall.starts_with("#!/usr/bin/env bash"));
+        assert!(uninstall.contains("o'\"'\"'brien"));
         assert!(uninstall.contains("rm -f \"$BIN_LINK\" \"$APP_DESKTOP\" \"$USER_DESKTOP\""));
         assert!(
             uninstall.contains("if [ -d \"$INSTALL_DIR\" ] && [ -f \"$INSTALL_DIR/dopamine.py\" ]")
         );
+    }
+
+    #[test]
+    fn resolve_home_and_desktop_dir_variants() {
+        let env = EnvGuard::new(&["HOME", "XDG_DESKTOP_DIR"]);
+        let tmp = TempDir::new("xdg_desk");
+
+        env.remove("HOME");
+        assert_eq!(resolve_home_dir(), PathBuf::from("."));
+        env.set("HOME", tmp.path());
+        assert_eq!(resolve_home_dir(), tmp.path());
+
+        env.set("XDG_DESKTOP_DIR", "/override/desktop");
+        assert_eq!(
+            resolve_desktop_dir(tmp.path()),
+            PathBuf::from("/override/desktop")
+        );
+
+        env.remove("XDG_DESKTOP_DIR");
+        assert_eq!(resolve_desktop_dir(tmp.path()), tmp.path().join("Desktop"));
+
+        let cfg_dir = tmp.path().join(".config");
+        fs::create_dir_all(&cfg_dir).unwrap();
+        fs::write(
+            cfg_dir.join("user-dirs.dirs"),
+            "# comment\nXDG_DESKTOP_DIR=\"$HOME/Bureau\"\n",
+        )
+        .unwrap();
+        assert_eq!(resolve_desktop_dir(tmp.path()), tmp.path().join("Bureau"));
+
+        fs::write(
+            cfg_dir.join("user-dirs.dirs"),
+            "XDG_DESKTOP_DIR=\"/var/custom/Desktop\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_desktop_dir(tmp.path()),
+            PathBuf::from("/var/custom/Desktop")
+        );
+    }
+
+    #[test]
+    fn create_desktop_integration_writes_uninstaller_menu_and_shortcuts() {
+        let env = EnvGuard::new(&["HOME", "XDG_DESKTOP_DIR"]);
+        let home = TempDir::new("desktop_home");
+        let install = TempDir::new("desktop_install");
+        env.set("HOME", home.path());
+        env.remove("XDG_DESKTOP_DIR");
+
+        // Case 1: Desktop dir exists, create both app menu and desktop shortcut.
+        fs::create_dir_all(home.path().join("Desktop")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let opts = InstallOptions {
+            common: CommonInstallOptions::with_default_dir(install.path().to_path_buf()),
+            with_wine: false,
+            create_app_menu: true,
+            create_desktop_shortcut: true,
+        };
+        create_desktop_integration(install.path(), &opts, &tx).expect("integration ok");
+        assert!(install.path().join("uninstall-dopaminebh.sh").is_file());
+        assert!(home
+            .path()
+            .join(".local/share/applications/dopamine-studio.desktop")
+            .is_file());
+        assert!(home
+            .path()
+            .join("Desktop/DopamineBH Studio.desktop")
+            .is_file());
+        #[cfg(unix)]
+        assert!(home
+            .path()
+            .join(".local/bin/dopamine-studio")
+            .symlink_metadata()
+            .is_ok());
+
+        // Re-running replaces existing symlink cleanly.
+        create_desktop_integration(install.path(), &opts, &tx).expect("re-run ok");
+
+        // Case 2: Desktop dir absent -> logs skip message and succeeds.
+        fs::remove_dir_all(home.path().join("Desktop")).unwrap();
+        let opts2 = InstallOptions {
+            common: CommonInstallOptions::with_default_dir(install.path().to_path_buf()),
+            with_wine: false,
+            create_app_menu: false,
+            create_desktop_shortcut: true,
+        };
+        create_desktop_integration(install.path(), &opts2, &tx).expect("no-desktop ok");
+        drop(tx);
+        let logs: Vec<String> = rx
+            .into_iter()
+            .filter_map(|e| match e {
+                InstallEvent::Log(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        assert!(logs.iter().any(|l| l.contains("Wrote uninstaller:")));
+        assert!(logs.iter().any(|l| l.contains("skipped Desktop shortcut")));
+    }
+
+    #[test]
+    fn install_system_deps_handles_unknown_and_ready_fedora_atomic() {
+        let (tx, _rx) = mpsc::channel();
+        let ready = PrereqStatus {
+            distro: Some(LinuxDistro::FedoraAtomic),
+            distro_name: "Bazzite".to_string(),
+            python: Some((PathBuf::from("/usr/bin/python3"), "3.12".to_string())),
+            compiler: Some(PathBuf::from("/usr/bin/gcc")),
+            pkg_config: Some(PathBuf::from("/usr/bin/pkgconf")),
+            missing_dev_libs: Vec::new(),
+            wine_ready: true,
+            wine_missing: Vec::new(),
+            gamemode: None,
+            steam_brawlhalla: None,
+        };
+        assert!(install_system_deps(LinuxDistro::FedoraAtomic, &ready, false, false, &tx).is_ok());
+
+        let err = install_system_deps(LinuxDistro::Unknown, &ready, false, false, &tx).unwrap_err();
+        assert!(err.0.contains("not supported"));
+        assert!(err.1.is_none());
+    }
+
+    #[test]
+    fn helpers_absolutize_refreshed_path_is_root_and_missing_launch() {
+        let abs = std::env::temp_dir();
+        assert_eq!(absolutize_install_dir(&abs), abs);
+        let rel = absolutize_install_dir(Path::new("rel-dopamine-dir"));
+        assert!(rel.is_absolute());
+        assert!(rel.ends_with("rel-dopamine-dir"));
+
+        assert!(refreshed_linux_path().is_some());
+        let _ = is_root();
+
+        let tmp = TempDir::new("missing_studio");
+        let err = launch_installed_studio(tmp.path(), None).unwrap_err();
+        assert!(err.contains("Studio binary not found"));
+
+        let (tx, _rx) = mpsc::channel();
+        let cmd_err = run_cmd_logged(
+            Path::new("definitely-missing-binary-xyz-999"),
+            &[],
+            None,
+            &[],
+            &tx,
+        )
+        .unwrap_err();
+        assert!(cmd_err.contains("definitely-missing-binary-xyz-999"));
+    }
+
+    #[test]
+    fn run_full_install_handles_empty_payload_and_valid_bundle() {
+        let env = EnvGuard::new(&["HOME", "XDG_DESKTOP_DIR"]);
+        let home = TempDir::new("run_install_home");
+        env.set("HOME", home.path());
+        env.remove("XDG_DESKTOP_DIR");
+
+        // 1. Empty payload fails at Step 1.
+        let bad_dir = TempDir::new("run_install_empty");
+        let (tx, rx) = mpsc::channel();
+        let opts = InstallOptions {
+            common: CommonInstallOptions {
+                install_dir: bad_dir.path().to_path_buf(),
+                install_deps: false,
+                bootstrap_toolchain: false,
+                telemetry_opt_in: false,
+            },
+            with_wine: false,
+            create_app_menu: false,
+            create_desktop_shortcut: false,
+        };
+        run_full_install(&[], opts, false, tx);
+        let events: Vec<InstallEvent> = rx.into_iter().collect();
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, InstallEvent::Done { ok: false, .. })));
+
+        // 2. Valid DBH1 bundle succeeds end-to-end with --skip-deps and --skip-toolchain.
+        let good_dir = TempDir::new("run_install_good");
+        let payload = pack_dbh1(&[
+            ("dopamine-studio-linux", b"\x7fELF_FAKE"),
+            (
+                "dopamine.py",
+                b"import sys\nprint('doctor ok')\nsys.exit(0)\n",
+            ),
+        ]);
+        let (tx2, rx2) = mpsc::channel();
+        let opts2 = InstallOptions {
+            common: CommonInstallOptions {
+                install_dir: good_dir.path().to_path_buf(),
+                install_deps: false,
+                bootstrap_toolchain: false,
+                telemetry_opt_in: true,
+            },
+            with_wine: false,
+            create_app_menu: true,
+            create_desktop_shortcut: false,
+        };
+        run_full_install(&payload, opts2, false, tx2);
+        let events2: Vec<InstallEvent> = rx2.into_iter().collect();
+        assert!(events2
+            .iter()
+            .any(|e| matches!(e, InstallEvent::Done { ok: true, .. })));
+        assert!(good_dir.path().join("dopamine-studio-linux").is_file());
+        assert!(good_dir.path().join("uninstall-dopaminebh.sh").is_file());
+        assert!(good_dir
+            .path()
+            .join("build")
+            .join("dopamine-config.json")
+            .is_file());
+
+        // 3. Bootstrap toolchain path (setup exits 0, doctor exits 1) + stderr logging.
+        let setup_dir = TempDir::new("run_install_setup_ok");
+        let setup_py = concat!(
+            "import sys\n",
+            "cmd = sys.argv[1] if len(sys.argv) > 1 else ''\n",
+            "print('stdout ' + cmd)\n",
+            "print('stderr ' + cmd, file=sys.stderr)\n",
+            "sys.exit(0 if cmd == 'setup' else 1)\n",
+        );
+        let payload3 = pack_dbh1(&[
+            ("dopamine-studio-linux", b"\x7fELF_FAKE"),
+            ("dopamine.py", setup_py.as_bytes()),
+        ]);
+        let (tx3, rx3) = mpsc::channel();
+        let opts3 = InstallOptions {
+            common: CommonInstallOptions {
+                install_dir: setup_dir.path().to_path_buf(),
+                install_deps: false,
+                bootstrap_toolchain: true,
+                telemetry_opt_in: false,
+            },
+            with_wine: false,
+            create_app_menu: false,
+            create_desktop_shortcut: false,
+        };
+        run_full_install(&payload3, opts3, false, tx3);
+        let events3: Vec<InstallEvent> = rx3.into_iter().collect();
+        if find_python().is_some() {
+            assert!(events3
+                .iter()
+                .any(|e| matches!(e, InstallEvent::Done { ok: true, .. })));
+            assert!(events3
+                .iter()
+                .any(|e| matches!(e, InstallEvent::Log(l) if l.contains("[err]"))));
+            assert!(events3
+                .iter()
+                .any(|e| matches!(e, InstallEvent::Log(l) if l.contains("exited with code 1"))));
+        } else {
+            assert!(events3
+                .iter()
+                .any(|e| matches!(e, InstallEvent::Done { ok: false, .. })));
+        }
+
+        // 4. Bootstrap toolchain failure path (setup exits 2).
+        let fail_setup_dir = TempDir::new("run_install_setup_fail");
+        let payload4 = pack_dbh1(&[
+            ("dopamine-studio-linux", b"\x7fELF_FAKE"),
+            ("dopamine.py", b"import sys\nsys.exit(2)\n"),
+        ]);
+        let (tx4, rx4) = mpsc::channel();
+        let opts4 = InstallOptions {
+            common: CommonInstallOptions {
+                install_dir: fail_setup_dir.path().to_path_buf(),
+                install_deps: false,
+                bootstrap_toolchain: true,
+                telemetry_opt_in: true,
+            },
+            with_wine: false,
+            create_app_menu: false,
+            create_desktop_shortcut: false,
+        };
+        run_full_install(&payload4, opts4, false, tx4);
+        assert!(rx4
+            .into_iter()
+            .any(|e| matches!(e, InstallEvent::Done { ok: false, .. })));
     }
 }

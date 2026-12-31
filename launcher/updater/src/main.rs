@@ -287,12 +287,110 @@ fn main() {
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use std::ffi::{OsStr, OsString};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Mutex, MutexGuard};
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    pub(crate) struct EnvGuard {
+        _lock: MutexGuard<'static, ()>,
+        saved: Vec<(String, Option<OsString>)>,
+    }
+
+    impl EnvGuard {
+        pub(crate) fn lock() -> Self {
+            let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            Self {
+                _lock: lock,
+                saved: Vec::new(),
+            }
+        }
+
+        fn save_once(&mut self, key: &str) {
+            if !self.saved.iter().any(|(k, _)| k == key) {
+                self.saved.push((key.to_string(), std::env::var_os(key)));
+            }
+        }
+
+        pub(crate) fn set(&mut self, key: &str, val: impl AsRef<OsStr>) {
+            self.save_once(key);
+            std::env::set_var(key, val);
+        }
+
+        pub(crate) fn remove(&mut self, key: &str) {
+            self.save_once(key);
+            std::env::remove_var(key);
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (k, v) in self.saved.drain(..).rev() {
+                match v {
+                    Some(val) => std::env::set_var(&k, val),
+                    None => std::env::remove_var(&k),
+                }
+            }
+        }
+    }
+
+    pub(crate) struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        pub(crate) fn new(prefix: &str) -> Self {
+            let id = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "dopamine_updater_test_{prefix}_{}_{id}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("create temp test dir");
+            Self { path }
+        }
+
+        pub(crate) fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub(crate) fn write_executable_script(path: &Path, body: &str) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create script parent dir");
+        }
+        fs::write(path, body).expect("write script");
+        dopamine_launcher_core::updater::set_executable_0755(path).expect("chmod 0755");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{EnvGuard, TempDir};
+    use std::fs;
+    use std::process::Command;
+
+    fn strs(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
 
     #[test]
     fn parses_cli_flags_and_rejects_unknown() {
-        let args: Vec<String> = [
+        let _env = EnvGuard::lock();
+        let args = strs(&[
             "DopamineBH-Updater",
             "--root",
             "/tmp/dbh",
@@ -308,10 +406,7 @@ mod tests {
             "/tmp/brawlhalla",
             "--allow-dirty",
             "--restart",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+        ]);
         let o = parse_cli(&args).expect("parse ok");
         assert_eq!(o.root, Some(PathBuf::from("/tmp/dbh")));
         assert_eq!(
@@ -321,16 +416,259 @@ mod tests {
         assert_eq!(o.tag.as_deref(), Some("v0.3.0"));
         assert_eq!(o.repo, "Dopamine-Apostols/Dopamine");
         assert!(o.skip_deps);
+        assert!(!o.skip_pull);
+        assert!(!o.skip_build);
         assert!(o.rebuild_client);
         assert_eq!(o.game_dir, Some(PathBuf::from("/tmp/brawlhalla")));
         assert!(o.allow_dirty);
         assert!(o.restart);
+        assert!(!o.check_deps);
+        assert!(!o.help);
 
-        assert!(parse_cli(&["bin".into(), "--bogus".into()]).is_err());
-        assert!(parse_cli(&["bin".into(), "--root".into()]).is_err());
-        assert!(parse_cli(&["bin".into(), "--tag".into(), "../evil".into()]).is_err());
-        assert!(parse_cli(&["bin".into(), "--tag".into(), "v1.0.0/bad".into()]).is_err());
-        assert!(parse_cli(&["bin".into(), "--repo".into(), "not-a-slug".into()]).is_err());
-        assert!(parse_cli(&["bin".into(), "--repo".into(), "a/b/c".into()]).is_err());
+        assert!(parse_cli(&strs(&["bin", "--bogus"])).is_err());
+        assert!(parse_cli(&strs(&["bin", "--root"])).is_err());
+        assert!(parse_cli(&strs(&["bin", "--launcher-bin"])).is_err());
+        assert!(parse_cli(&strs(&["bin", "--tag"])).is_err());
+        assert!(parse_cli(&strs(&["bin", "--repo"])).is_err());
+        assert!(parse_cli(&strs(&["bin", "--game"])).is_err());
+        assert!(parse_cli(&strs(&["bin", "--tag", "../evil"])).is_err());
+        assert!(parse_cli(&strs(&["bin", "--tag", "v1.0.0/bad"])).is_err());
+        assert!(parse_cli(&strs(&["bin", "--tag", ""])).is_err());
+        assert!(parse_cli(&strs(&["bin", "--repo", "not-a-slug"])).is_err());
+        assert!(parse_cli(&strs(&["bin", "--repo", "a/b/c"])).is_err());
+        assert!(parse_cli(&strs(&["bin", "--repo", "../b"])).is_err());
+    }
+
+    #[test]
+    fn parses_remaining_boolean_flags_and_defaults() {
+        let mut env = EnvGuard::lock();
+        env.remove("DOPAMINE_UPDATE_REPO");
+
+        let default_opts = parse_cli(&strs(&["DopamineBH-Updater"])).expect("defaults");
+        assert!(default_opts.root.is_none());
+        assert!(default_opts.launcher_bin.is_none());
+        assert!(default_opts.tag.is_none());
+        assert_eq!(
+            default_opts.repo,
+            dopamine_launcher_core::updater::DEFAULT_GITHUB_REPO
+        );
+        assert!(!default_opts.skip_deps);
+        assert!(!default_opts.skip_pull);
+        assert!(!default_opts.skip_build);
+        assert!(!default_opts.rebuild_client);
+        assert!(default_opts.game_dir.is_none());
+        assert!(!default_opts.allow_dirty);
+        assert!(!default_opts.restart);
+        assert!(!default_opts.check_deps);
+        assert!(!default_opts.help);
+
+        let h_short = parse_cli(&strs(&["bin", "-h"])).expect("-h");
+        assert!(h_short.help);
+
+        let combo = parse_cli(&strs(&[
+            "bin",
+            "--help",
+            "--skip-pull",
+            "--skip-build",
+            "--check-deps",
+        ]))
+        .expect("combo flags");
+        assert!(combo.help);
+        assert!(combo.skip_pull);
+        assert!(combo.skip_build);
+        assert!(combo.check_deps);
+
+        env.set("DOPAMINE_UPDATE_REPO", "custom-owner/custom-repo");
+        let custom_default = CliOpts::default();
+        assert_eq!(custom_default.repo, "custom-owner/custom-repo");
+    }
+
+    #[test]
+    fn print_help_and_emit_step_succeed() {
+        print_help();
+        emit_step(1, 4, "Test step");
+    }
+
+    #[test]
+    fn run_update_check_deps_returns_ok() {
+        let _env = EnvGuard::lock();
+        let opts = CliOpts {
+            check_deps: true,
+            ..CliOpts::default()
+        };
+        run_update(opts).expect("check_deps should succeed");
+    }
+
+    #[test]
+    fn run_update_rejects_flatpak_sandbox() {
+        let mut env = EnvGuard::lock();
+        env.set("FLATPAK_ID", "io.github.dopamine.Test");
+        let err = run_update(CliOpts::default()).expect_err("flatpak should fail");
+        assert!(err.contains("Flatpak"), "unexpected err: {err}");
+    }
+
+    #[test]
+    fn run_update_rejects_explicit_root_missing_dopamine_py() {
+        let mut env = EnvGuard::lock();
+        env.remove("FLATPAK_ID");
+        let tmp = TempDir::new("main_missing_py");
+        let opts = CliOpts {
+            root: Some(tmp.path().to_path_buf()),
+            ..CliOpts::default()
+        };
+        let err = run_update(opts).expect_err("missing dopamine.py should fail");
+        assert!(err.contains("does not contain dopamine.py"), "err: {err}");
+    }
+
+    #[test]
+    fn run_update_skips_all_stages_cleanly() {
+        let mut env = EnvGuard::lock();
+        env.remove("FLATPAK_ID");
+        let tmp = TempDir::new("main_skip_all");
+        fs::write(tmp.path().join("dopamine.py"), "# stub\n").unwrap();
+
+        let opts = CliOpts {
+            root: Some(tmp.path().to_path_buf()),
+            launcher_bin: Some(tmp.path().join("nonexistent-launcher")),
+            tag: Some("v1.0.0".to_string()),
+            skip_deps: true,
+            skip_pull: true,
+            skip_build: true,
+            restart: true, // launcher_bin does not exist, so should not attempt spawn
+            ..CliOpts::default()
+        };
+        run_update(opts).expect("skip-all update should succeed");
+    }
+
+    #[test]
+    fn run_update_errors_when_build_enabled_without_launcher_workspace() {
+        let mut env = EnvGuard::lock();
+        env.remove("FLATPAK_ID");
+        let tmp = TempDir::new("main_no_launcher");
+        fs::write(tmp.path().join("dopamine.py"), "# stub\n").unwrap();
+
+        let opts = CliOpts {
+            root: Some(tmp.path().to_path_buf()),
+            skip_deps: true,
+            skip_pull: true,
+            skip_build: false,
+            ..CliOpts::default()
+        };
+        let err = run_update(opts).expect_err("missing launcher workspace should fail");
+        assert!(err.contains("Launcher workspace not found"), "err: {err}");
+    }
+
+    #[test]
+    fn run_update_pulls_dirty_git_repo_when_allow_dirty() {
+        let mut env = EnvGuard::lock();
+        env.remove("FLATPAK_ID");
+        let git_ok = Command::new("git")
+            .arg("--version")
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !git_ok {
+            return;
+        }
+
+        let tmp = TempDir::new("main_git_dirty");
+        let root = tmp.path();
+        fs::write(root.join("dopamine.py"), "# initial\n").unwrap();
+        let run = |args: &[&str]| {
+            let st = Command::new("git")
+                .args(args)
+                .current_dir(root)
+                .status()
+                .expect("git");
+            assert!(st.success(), "git {args:?} failed");
+        };
+        run(&["init"]);
+        run(&["add", "dopamine.py"]);
+        run(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "init",
+        ]);
+        fs::write(root.join("dopamine.py"), "# modified locally\n").unwrap();
+
+        let opts = CliOpts {
+            root: Some(root.to_path_buf()),
+            tag: Some("v2.0.0".to_string()),
+            skip_deps: true,
+            skip_pull: false,
+            skip_build: true,
+            allow_dirty: true,
+            ..CliOpts::default()
+        };
+        run_update(opts).expect("allow-dirty pull should succeed");
+
+        let stamp = dopamine_launcher_core::updater::read_version_stamp(root)
+            .expect("version stamp written");
+        assert_eq!(stamp.tag, "v2.0.0");
+        assert_eq!(stamp.source, "git-dirty");
+        assert!(!stamp.commit.is_empty());
+    }
+
+    #[test]
+    fn run_update_rebuild_client_runs_dopamine_build_when_python_present() {
+        let mut env = EnvGuard::lock();
+        env.remove("FLATPAK_ID");
+        if dopamine_launcher_core::find_python().is_none() {
+            return;
+        }
+
+        let tmp = TempDir::new("main_rebuild_client");
+        let root = tmp.path();
+        let marker = root.join("args.txt");
+        let game = root.join("game_dir");
+        fs::create_dir_all(&game).unwrap();
+        fs::write(
+            root.join("dopamine.py"),
+            "import sys, pathlib\npathlib.Path('args.txt').write_text('|'.join(sys.argv[1:]))\n",
+        )
+        .unwrap();
+
+        let opts = CliOpts {
+            root: Some(root.to_path_buf()),
+            skip_deps: true,
+            skip_pull: true,
+            skip_build: true,
+            rebuild_client: true,
+            game_dir: Some(game.clone()),
+            ..CliOpts::default()
+        };
+        run_update(opts).expect("rebuild_client should succeed");
+        let recorded = fs::read_to_string(&marker).expect("args marker");
+        assert!(recorded.starts_with("build|--game|"), "got: {recorded}");
+        assert!(recorded.contains("game_dir"), "got: {recorded}");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn run_update_restart_launches_existing_binary() {
+        let mut env = EnvGuard::lock();
+        env.remove("FLATPAK_ID");
+        let tmp = TempDir::new("main_restart");
+        let root = tmp.path();
+        fs::write(root.join("dopamine.py"), "# stub\n").unwrap();
+        let fake_bin = root.join("fake-studio");
+        crate::test_support::write_executable_script(&fake_bin, "#!/bin/sh\nexit 0\n");
+
+        let opts = CliOpts {
+            root: Some(root.to_path_buf()),
+            launcher_bin: Some(fake_bin),
+            skip_deps: true,
+            skip_pull: true,
+            skip_build: true,
+            restart: true,
+            ..CliOpts::default()
+        };
+        run_update(opts).expect("restart launch should succeed");
     }
 }

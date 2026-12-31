@@ -220,3 +220,94 @@ pub(super) fn render_console_box(
             }
         });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{click_at, find_text_center, TestPlatform};
+
+    #[test]
+    fn render_shell_covers_all_tabs_sidebar_states_footer_and_nav_clicks() {
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx, theme::CYAN);
+        let mut app = StudioApp::new(TestPlatform::default());
+        let size = egui::Vec2::new(1280.0, 820.0);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+
+        // Populate console logs hitting every color branch in render_console_box
+        for line in [
+            "step 1/4: Preparing build",
+            "$ python3 dopamine.py build",
+            "[err] warning stderr",
+            "Build FAILED",
+            "ERROR: fatal problem",
+            "[PASS] checks ok",
+            "Build complete",
+            "OK",
+            "regular diagnostic output",
+        ] {
+            app.push_log(line.to_string());
+        }
+
+        // Exercise CLIENT READY + Uncapped FPS + error banner + progress strip
+        app.cached_client_built = true;
+        app.cfg.fps_cap = 0;
+        app.status_banner = "Build failed with error".to_string();
+        app.progress = Some((3, 8, "Compiling".to_string()));
+
+        for tab in [
+            Tab::Dashboard,
+            Tab::Settings,
+            Tab::Mods,
+            Tab::Telemetry,
+            Tab::Updates,
+            Tab::Diagnostics,
+        ] {
+            app.tab = tab;
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| app.render_shell(ctx),
+            );
+            assert!(
+                !out.shapes.is_empty(),
+                "shell tab {tab:?} produced no shapes"
+            );
+        }
+
+        // Exercise BUILD REQUIRED + capped FPS + busy runner dot color + empty logs
+        app.cached_client_built = false;
+        app.cfg.fps_cap = 240;
+        app.status_banner = "Ready".to_string();
+        app.progress = None;
+        app.logs.clear();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        app.runner.start_task("HoldBusy", move |tx| {
+            let _ = done_rx.recv();
+            let _ = tx.send(crate::runner::TaskEvent::Finished {
+                ok: true,
+                summary: "done".into(),
+            });
+        });
+
+        app.tab = Tab::Dashboard;
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| app.render_shell(ctx),
+        );
+        assert!(!out.shapes.is_empty());
+
+        // Click sidebar nav button "SETTINGS" to switch tab
+        let settings_pos =
+            find_text_center(&out.shapes, "SETTINGS").expect("sidebar SETTINGS button");
+        let _ = click_at(&ctx, size, settings_pos, |ctx| app.render_shell(ctx));
+        assert_eq!(app.tab, Tab::Settings);
+
+        let _ = done_tx.send(());
+    }
+}

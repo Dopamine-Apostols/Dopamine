@@ -1404,4 +1404,245 @@ mod tests {
         assert_eq!(stored.map(|t| t.size()), Some([2, 1]));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn decodes_grayscale_grayscale_alpha_and_indexed_pngs() {
+        let gray =
+            decode_png(&tiny_png(png::ColorType::Grayscale, &[100, 200], 2, 1)).expect("gray png");
+        assert_eq!(gray.pixels[0], Color32::from_rgb(100, 100, 100));
+        assert_eq!(gray.pixels[1], Color32::from_rgb(200, 200, 200));
+
+        let ga = decode_png(&tiny_png(
+            png::ColorType::GrayscaleAlpha,
+            &[80, 255, 160, 128],
+            2,
+            1,
+        ))
+        .expect("gray-alpha png");
+        assert_eq!(ga.size, [2, 1]);
+        assert_eq!(
+            ga.pixels[0],
+            Color32::from_rgba_unmultiplied(80, 80, 80, 255)
+        );
+
+        // Indexed palette PNG is expanded to RGB by normalize_to_color8
+        let mut pal_png = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut pal_png, 2, 1);
+            enc.set_color(png::ColorType::Indexed);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.set_palette(vec![255, 0, 0, 0, 255, 0]);
+            let mut w = enc.write_header().unwrap();
+            w.write_image_data(&[0, 1]).unwrap();
+        }
+        let indexed = decode_png(&pal_png).expect("indexed png");
+        assert_eq!(indexed.pixels[0], Color32::from_rgb(255, 0, 0));
+        assert_eq!(indexed.pixels[1], Color32::from_rgb(0, 255, 0));
+    }
+
+    #[test]
+    fn apply_theme_with_assets_and_split_roots_load_fonts_and_background() {
+        let base = crate::test_support::unique_temp_dir("dopamine_theme_split");
+        let data_root = base.join("data");
+        let app_root = base.join("app");
+        std::fs::create_dir_all(data_root.join(UI_ASSETS_DIR)).unwrap();
+        std::fs::create_dir_all(app_root.join(BRAND_FONT_DIR)).unwrap();
+
+        let art = tiny_png(png::ColorType::Rgb, &[1, 2, 3, 4, 5, 6], 2, 1);
+        std::fs::write(data_root.join(UI_ASSETS_DIR).join("background.png"), art).unwrap();
+        let bundled = include_bytes!("../assets/fonts/Nunito-Bold.ttf");
+        std::fs::write(
+            app_root.join(BRAND_FONT_DIR).join("BespokeSans-Bold.otf"),
+            bundled,
+        )
+        .unwrap();
+        std::fs::write(
+            app_root
+                .join(BRAND_FONT_DIR)
+                .join("BespokeSans-Extrabold.otf"),
+            bundled,
+        )
+        .unwrap();
+
+        let ctx = egui::Context::default();
+        let found = apply_theme_with_assets(&ctx, CYAN, &data_root, &app_root);
+        assert_eq!(
+            found,
+            LocalAssets {
+                brand_font: true,
+                background: true,
+            }
+        );
+
+        let same_found = load_local_assets_from(&ctx, &app_root, &app_root);
+        assert!(same_found.brand_font && !same_found.background);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn geometry_color_helpers_and_paint_background_branches() {
+        assert_eq!(text_on(Color32::WHITE), INK);
+        assert_eq!(text_on(CONSOLE), Color32::WHITE);
+        assert_eq!(with_alpha(CYAN, 42).a(), 42);
+        assert_eq!(
+            lerp_color(Color32::BLACK, Color32::WHITE, -1.0),
+            Color32::BLACK
+        );
+        assert_eq!(
+            lerp_color(Color32::BLACK, Color32::WHITE, 2.0),
+            Color32::WHITE
+        );
+
+        let r = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(100.0, 40.0));
+        assert_eq!(slant_points(r, 6.0).len(), 4);
+        assert_eq!(cut_points(r, 8.0).len(), 6);
+        assert!(matches!(plate(YELLOW, r, 6.0, 0.0), Shape::Vec(v) if v.len() == 1));
+        assert!(matches!(plate(YELLOW, r, 6.0, 4.0), Shape::Vec(v) if v.len() == 2));
+        assert!(matches!(panel_shape(r, 8.0, 0.0), Shape::Vec(v) if v.len() == 2));
+        assert!(matches!(panel_shape(r, 8.0, 4.0), Shape::Vec(v) if v.len() == 3));
+
+        // 1. Gradient background (no art loaded)
+        let ctx = egui::Context::default();
+        apply_theme(&ctx, CYAN);
+        let out_grad = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                ..Default::default()
+            },
+            paint_background,
+        );
+        assert!(!out_grad.shapes.is_empty());
+
+        // 2. Art texture loaded: test both screen_aspect > image_aspect and screen_aspect <= image_aspect
+        let tex_img = decode_png(&tiny_png(
+            png::ColorType::Rgb,
+            &[10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120],
+            2,
+            2,
+        ))
+        .unwrap();
+        let tex = ctx.load_texture(BG_TEXTURE_ID, tex_img, egui::TextureOptions::LINEAR);
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new(BG_TEXTURE_ID), tex));
+
+        for size in [Vec2::new(1200.0, 400.0), Vec2::new(400.0, 1000.0)] {
+            let out_art = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+                paint_background,
+            );
+            assert!(!out_art.shapes.is_empty());
+        }
+    }
+
+    #[test]
+    fn renders_all_widgets_and_handles_toggle_and_hover_interactions() {
+        use crate::test_support::{click_at, find_text_center};
+
+        let ctx = egui::Context::default();
+        apply_theme(&ctx, CYAN);
+        let mut toggle_val = false;
+        let mut text_buf = "hello".to_string();
+        let size = Vec2::new(900.0, 900.0);
+
+        let mut render = |ctx: &egui::Context| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                page_header(ui, "Arena", "Subtitle text");
+                section_header(ui, "Section", "Desc", Some(("BADGE", CYAN)));
+                section_header(ui, "Bare", "", None);
+                console_frame(ui, |ui| {
+                    ui.label("console");
+                });
+                accent_card(ui, CYAN, |ui| {
+                    ui.horizontal(|ui| {
+                        pill(ui, "LIGHT", YELLOW);
+                        pill(ui, "DARK", TEAM_RED);
+                        status_dot_pill(ui, "READY", STATUS_OK);
+                        dark_badge(ui, "LINUX");
+                    });
+                    ui.horizontal(|ui| {
+                        let _ = primary_button(
+                            ui,
+                            "Play DopamineBH",
+                            CYAN,
+                            Vec2::new(140.0, 36.0),
+                            true,
+                        );
+                        let _ = primary_button(ui, "Disabled", CYAN, Vec2::new(100.0, 36.0), false);
+                        let _ = secondary_button(ui, "Secondary", Vec2::new(100.0, 32.0), true);
+                        let _ = danger_button(ui, "Danger", Vec2::new(100.0, 32.0), true);
+                        let _ = choice_button(ui, "60", true);
+                        let _ = choice_button(ui, "120", false);
+                    });
+                    let _ = nav_button(ui, "Dashboard", true, CYAN);
+                    let _ = nav_button(ui, "Settings", false, CYAN);
+                    setting_row(ui, "VSync", "Locks frame pacing", |ui| {
+                        let _ = toggle(ui, &mut toggle_val);
+                    });
+                    setting_row(ui, "NoDesc", "", |ui| {
+                        ui.add(dark_input(egui::TextEdit::singleline(&mut text_buf)));
+                    });
+                    key_hints(ui, &[("F10", "Overlay"), ("Esc", "Back")]);
+                    meta_chips(ui, &["v1.0".to_string(), "x86_64".to_string()]);
+                    kpi_tile(ui, "FPS", "240.0", "avg 4.16 ms", STATUS_OK);
+                    sidebar_rail(ui, 10.0);
+                    status_strip(ui, STATUS_OK, "Short status");
+                    status_strip(ui, STATUS_ERR, &"x".repeat(120));
+                    progress_strip(ui, 0.5, 160.0, "Halfway");
+                });
+                draw_area_chart(ui, "Empty", " ms", std::iter::empty(), CYAN, None);
+                draw_area_chart(
+                    ui,
+                    "Constant",
+                    " ms",
+                    [8.0, 8.0, 8.0].into_iter(),
+                    CYAN,
+                    Some((8.33, "120 Hz")),
+                );
+                draw_area_chart(
+                    ui,
+                    "Trend",
+                    " fps",
+                    [110.0, 120.0, 118.0, 125.0].into_iter(),
+                    STATUS_OK,
+                    None,
+                );
+            });
+        };
+
+        let out1 = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                ..Default::default()
+            },
+            &mut render,
+        );
+        assert!(!out1.shapes.is_empty());
+
+        // Hover and press on the Play button to exercise hover lift & pointer-down color lerp
+        if let Some(play_pos) = find_text_center(&out1.shapes, "PLAY DOPAMINEBH") {
+            let _ = click_at(&ctx, size, play_pos, &mut render);
+        }
+
+        // Render a standalone toggle at known coordinates and click it to verify state flip
+        let mut flipped_state = false;
+        let toggle_rect = std::cell::Cell::new(Rect::NOTHING);
+        let mut render_toggle = |ctx: &egui::Context| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                toggle_rect.set(toggle(ui, &mut flipped_state).rect);
+            });
+        };
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(200.0, 100.0))),
+                ..Default::default()
+            },
+            &mut render_toggle,
+        );
+        let pos = toggle_rect.get().center();
+        let _ = click_at(&ctx, Vec2::new(200.0, 100.0), pos, &mut render_toggle);
+        assert!(flipped_state, "clicking toggle should flip state to true");
+    }
 }

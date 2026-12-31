@@ -248,10 +248,22 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dopamine_launcher_core::installer::parse_cli_args;
+    use dopamine_launcher_core::installer::{parse_cli_args, InstallerApp, InstallerStage};
+    use dopamine_launcher_core::theme::apply_theme;
+    use std::sync::mpsc;
+
+    fn make_installer(prereqs: PrereqStatus) -> WindowsInstaller {
+        WindowsInstaller {
+            create_start_menu: true,
+            create_desktop_shortcut: true,
+            register_uninstaller: true,
+            prereqs,
+        }
+    }
 
     #[test]
-    fn parses_silent_cli_flags() {
+    fn parses_silent_and_windows_style_cli_flags() {
+        let _lock = deps::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let args: Vec<String> = [
             "DopamineBH-Setup-x64.exe",
             "--silent",
@@ -281,10 +293,116 @@ mod tests {
 
         let opt_out = parse_cli_args(
             &mut inst,
-            &["bin".into(), "--silent".into(), "--no-telemetry".into()],
+            &["bin".into(), "/S".into(), "--no-telemetry".into()],
         )
         .expect("opt-out");
+        assert!(opt_out.silent);
         assert!(!opt_out.common.telemetry_opt_in);
         assert!(inst.help_text().contains("--no-telemetry"));
+
+        let mut inst2 = make_installer(PrereqStatus::default());
+        let slash_silent = parse_cli_args(
+            &mut inst2,
+            &[
+                "bin".into(),
+                "/silent".into(),
+                "--no-desktop".into(),
+                "--no-start-menu".into(),
+            ],
+        )
+        .expect("slash silent");
+        assert!(slash_silent.silent);
+        assert!(!inst2.create_desktop_shortcut);
+        assert!(!inst2.create_start_menu);
+        assert!(inst2.register_uninstaller);
+
+        let slash_help = parse_cli_args(&mut inst2, &["bin".into(), "/?".into()]).expect("help");
+        assert!(slash_help.help);
+
+        assert!(parse_cli_args(&mut inst2, &["bin".into(), "--dir".into()]).is_err());
+        assert!(parse_cli_args(&mut inst2, &["bin".into(), "--bogus".into()]).is_err());
+    }
+
+    #[test]
+    fn metadata_console_stub_and_launch_error_paths() {
+        let _lock = deps::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(not(windows))]
+        attach_parent_console_if_cli();
+
+        let mut inst = make_installer(PrereqStatus::default());
+        assert!(inst.window_title().contains("DopamineBH Studio Setup"));
+        assert_eq!(inst.window_size(), Vec2::new(760.0, 620.0));
+        assert_eq!(inst.min_window_size(), Vec2::new(660.0, 540.0));
+        assert_eq!(inst.accent_color(), ACCENT);
+        assert!(inst.header_badge().contains("WINDOWS x64 SETUP"));
+        assert!(inst.subtitle().contains("MSYS2 CLANG64"));
+        assert_eq!(inst.payload_embedded(), PAYLOAD_EMBEDDED);
+
+        inst.rescan_prerequisites();
+        let err = inst
+            .launch_installed(Path::new("/nonexistent/dopamine-win-dir"), None)
+            .unwrap_err();
+        assert!(err.contains("Launcher not found at"));
+
+        if !PAYLOAD_EMBEDDED {
+            let (tx, rx) = mpsc::channel();
+            let common = CommonInstallOptions {
+                install_dir: std::env::temp_dir().join("dopamine-win-spawn-test"),
+                install_deps: false,
+                bootstrap_toolchain: false,
+                telemetry_opt_in: false,
+            };
+            inst.spawn_install(common, false, tx).join().unwrap();
+            assert!(rx
+                .into_iter()
+                .any(|e| matches!(e, InstallEvent::Done { ok: false, .. })));
+        }
+    }
+
+    #[test]
+    fn render_wizard_stages_and_all_msys2_prereq_branches_headless() {
+        let _lock = deps::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let ctx = egui::Context::default();
+        apply_theme(&ctx, ACCENT);
+
+        let states = [
+            PrereqStatus {
+                python_exe: Some(PathBuf::from(r"C:\Python312\python.exe")),
+                python_version: Some("3.12.10".to_string()),
+                msys2_bash: Some(PathBuf::from(r"C:\msys64\usr\bin\bash.exe")),
+                clang_exe: Some(PathBuf::from(r"C:\msys64\clang64\bin\clang.exe")),
+                static_libs_ok: true,
+                steam_game_dir: Some(PathBuf::from(r"C:\Steam\steamapps\common\Brawlhalla")),
+            },
+            PrereqStatus {
+                static_libs_ok: true,
+                clang_exe: None,
+                ..PrereqStatus::default()
+            },
+            PrereqStatus {
+                static_libs_ok: false,
+                msys2_bash: Some(PathBuf::from(r"C:\msys64\usr\bin\bash.exe")),
+                ..PrereqStatus::default()
+            },
+            PrereqStatus::default(),
+        ];
+
+        for prereqs in states {
+            let inst = make_installer(prereqs);
+            let common = CommonInstallOptions::with_default_dir(inst.default_install_dir());
+            let mut app = InstallerApp::new(inst, common);
+            for stage in [
+                InstallerStage::Configure,
+                InstallerStage::Installing,
+                InstallerStage::Finished,
+            ] {
+                app.stage = stage;
+                app.done_ok = stage == InstallerStage::Finished;
+                app.done_summary = "Installed cleanly".to_string();
+                let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                    app.render_ui(ctx);
+                });
+            }
+        }
     }
 }

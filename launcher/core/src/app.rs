@@ -1084,4 +1084,409 @@ mod tests {
 
         let _ = fs::remove_dir_all(&base);
     }
+
+    fn drain_runner<P: PlatformLauncher>(
+        app: &mut StudioApp<P>,
+    ) -> (Vec<String>, Option<(bool, String)>) {
+        let mut lines = Vec::new();
+        let mut finished = None;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while finished.is_none() && Instant::now() < deadline {
+            for ev in app.runner.poll() {
+                match ev {
+                    TaskEvent::Line(l) => lines.push(l),
+                    TaskEvent::Finished { ok, summary } => finished = Some((ok, summary)),
+                    TaskEvent::Progress { .. } => {}
+                }
+            }
+            if finished.is_none() {
+                thread::sleep(Duration::from_millis(15));
+            }
+        }
+        (lines, finished)
+    }
+
+    #[test]
+    fn push_log_ingest_telemetry_refresh_disk_state_and_config_errors() {
+        use crate::test_support::{unique_temp_dir, TestPlatform};
+
+        let base = unique_temp_dir("dopamine_app_state");
+        let mut app = StudioApp::new(TestPlatform::default());
+        app.root = base.clone();
+        app.data_root = base.clone();
+
+        // 1. push_log ring buffer eviction at 600
+        app.logs.clear();
+        for i in 0..605 {
+            app.push_log(format!("entry {i}"));
+        }
+        assert_eq!(app.logs.len(), 600);
+        assert_eq!(app.logs.front().map(String::as_str), Some("entry 5"));
+
+        // 2. ingest_telemetry ring buffer cap (120) and zero filtering
+        app.fps_history.clear();
+        app.p99_history.clear();
+        for i in 0..125 {
+            app.ingest_telemetry(TelemetrySnapshot {
+                fps: (i + 1) as f64,
+                p99_ms: (i + 1) as f64 * 0.1,
+                ..Default::default()
+            });
+        }
+        assert_eq!(app.fps_history.len(), 120);
+        assert_eq!(app.p99_history.len(), 120);
+        assert_eq!(app.fps_history.front(), Some(&6.0));
+        // Zero values do not append
+        app.ingest_telemetry(TelemetrySnapshot {
+            fps: 0.0,
+            p99_ms: 0.0,
+            ..Default::default()
+        });
+        assert_eq!(app.fps_history.back(), Some(&125.0));
+
+        // 3. refresh_disk_state reads built client, manifest, telemetry, mods
+        let client_dir = base.join("build/client");
+        let storage_dir = base.join("build/storage");
+        let mod_dir = base.join("build/mods/TestMod/mapArt");
+        fs::create_dir_all(&client_dir).unwrap();
+        fs::create_dir_all(&storage_dir).unwrap();
+        fs::create_dir_all(&mod_dir).unwrap();
+        fs::write(client_dir.join("DopamineBH"), b"elf").unwrap();
+        fs::write(
+            client_dir.join("build-manifest.json"),
+            r#"{"game_version":"9.01","os":"linux","arch":"x86_64","built_at":"2026","build_seconds":1.2,"swf_sha256":"abcdef123456"}"#,
+        )
+        .unwrap();
+        fs::write(
+            storage_dir.join("dopamine-telemetry.json"),
+            r#"{"fps":240.0,"p99_ms":4.2,"total_frames":500}"#,
+        )
+        .unwrap();
+        fs::write(mod_dir.join("a.png"), b"png").unwrap();
+
+        app.refresh_disk_state();
+        assert!(app.client_built());
+        assert!(app.manifest.is_some());
+        assert_eq!(app.mods.len(), 1);
+        assert_eq!(app.telemetry.as_ref().map(|t| t.fps), Some(240.0));
+        let prev_len = app.fps_history.len();
+        // Calling refresh_telemetry_only without file change does not duplicate sample
+        app.refresh_telemetry_only();
+        assert_eq!(app.fps_history.len(), prev_len);
+
+        // 4. extra_args sync + persist_config success and failure
+        app.extra_args_buf = "  --foo   --bar=1  ".to_string();
+        assert!(app.has_unsaved_changes());
+        app.persist_config();
+        assert_eq!(app.cfg.extra_args, vec!["--foo", "--bar=1"]);
+        assert_eq!(app.status_banner, "Configuration saved");
+        assert!(!app.has_unsaved_changes());
+
+        let file_as_dir = base.join("not_a_dir");
+        fs::write(&file_as_dir, b"x").unwrap();
+        app.data_root = file_as_dir;
+        app.persist_config();
+        assert!(app.status_banner.starts_with("Config save error:"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn shortcuts_f10_and_escape_and_restart_launcher_errors() {
+        use crate::test_support::TestPlatform;
+
+        let ctx = egui::Context::default();
+        apply_theme(&ctx, theme::CYAN);
+        let mut app = StudioApp::new(TestPlatform::default());
+        app.tab = Tab::Settings;
+        app.cfg.perf_overlay = "off".to_string();
+
+        let press = |key: egui::Key| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(800.0, 600.0),
+            )),
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+
+        // Escape returns from Settings to Dashboard
+        let _ = ctx.run(press(egui::Key::Escape), |ctx| app.handle_shortcuts(ctx));
+        assert_eq!(app.tab, Tab::Dashboard);
+        // Escape on Dashboard is a no-op
+        let _ = ctx.run(press(egui::Key::Escape), |ctx| app.handle_shortcuts(ctx));
+        assert_eq!(app.tab, Tab::Dashboard);
+
+        // F10 cycles off -> compact -> full -> off
+        for expected in ["compact", "full", "off"] {
+            let _ = ctx.run(press(egui::Key::F10), |ctx| app.handle_shortcuts(ctx));
+            assert_eq!(app.cfg.perf_overlay, expected);
+            assert!(app.status_banner.contains(expected));
+        }
+
+        // restart_launcher error paths
+        app.launcher_exe = None;
+        assert!(app.restart_launcher().is_err());
+        app.launcher_exe = Some(PathBuf::from("/nonexistent/dopamine_missing_exe_xyz"));
+        assert!(app.restart_launcher().is_err());
+    }
+
+    #[test]
+    fn run_action_appends_game_dir_only_for_game_commands() {
+        use crate::test_support::{unique_temp_dir, TestPlatform};
+
+        let base = unique_temp_dir("dopamine_app_run_action");
+        fs::write(
+            base.join("dopamine.py"),
+            "import json, sys\nprint(json.dumps(sys.argv[1:]))\n",
+        )
+        .unwrap();
+
+        let mut app = StudioApp::new(TestPlatform::default());
+        app.root = base.clone();
+        app.data_root = base.clone();
+        app.game_dir = "/tmp/fake-brawlhalla".to_string();
+
+        app.run_action("Doctor", vec!["doctor".to_string()]);
+        let (lines, done) = drain_runner(&mut app);
+        assert_eq!(done.map(|(ok, _)| ok), Some(true));
+        assert!(lines
+            .iter()
+            .any(|l| l.contains("\"--game\"") && l.contains("/tmp/fake-brawlhalla")));
+
+        app.run_action("Other", vec!["version".to_string()]);
+        let (lines2, done2) = drain_runner(&mut app);
+        assert_eq!(done2.map(|(ok, _)| ok), Some(true));
+        assert!(!lines2.iter().any(|l| l.contains("\"--game\"")));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn start_mod_import_handles_cancel_error_and_busy_guard() {
+        use crate::test_support::{unique_temp_dir, TestPlatform};
+
+        let base = unique_temp_dir("dopamine_app_mod_import");
+
+        // 1. Canceled picker -> Ok(None)
+        let mut app = StudioApp::new(TestPlatform {
+            open_folder_err: None,
+            picker: || Ok(None),
+        });
+        app.data_root = base.clone();
+        app.start_mod_import();
+        assert!(app.mod_import_rx.is_some());
+        // Duplicate call while in flight is ignored
+        app.start_mod_import();
+        let res = app
+            .mod_import_rx
+            .take()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5))
+            .expect("recv cancel");
+        assert_eq!(res, Ok(None));
+
+        // 2. Picker error -> Err(...)
+        let mut err_app = StudioApp::new(TestPlatform {
+            open_folder_err: None,
+            picker: || Err("dialog failed".to_string()),
+        });
+        err_app.data_root = base.clone();
+        err_app.start_mod_import();
+        let res = err_app
+            .mod_import_rx
+            .take()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5))
+            .expect("recv err");
+        assert_eq!(res, Err("dialog failed".to_string()));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn start_update_check_and_updater_run_guards_and_offline_flows() {
+        use crate::test_support::{unique_temp_dir, EnvGuard, TestPlatform};
+        use crate::updater::ReleaseAsset;
+
+        let mut env = EnvGuard::lock();
+        let base = unique_temp_dir("dopamine_app_updater");
+        let mut app = StudioApp::new(TestPlatform::default());
+        app.root = base.clone();
+        app.data_root = base.clone();
+        app.in_flatpak = false;
+
+        // 1. start_update_check fails immediately with non-HTTPS API override (zero network)
+        env.set("DOPAMINE_UPDATE_API_URL", "http://127.0.0.1.invalid/latest");
+        app.start_update_check();
+        assert!(app.update_check_rx.is_some());
+        // Second call while pending is ignored
+        app.start_update_check();
+        let chk_res = app
+            .update_check_rx
+            .take()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5))
+            .expect("update check recv");
+        assert!(chk_res.is_err());
+
+        // 2. Guard: missing updater_asset
+        let base_check = UpdateCheckResult {
+            repo: "Dopamine-Apostols/Dopamine".to_string(),
+            installed_version: "v1.0.0".to_string(),
+            latest_tag: "v1.1.0".to_string(),
+            release_name: "v1.1.0".to_string(),
+            published_at: String::new(),
+            notes: String::new(),
+            html_url: String::new(),
+            expected_asset_name: "DopamineBH-Updater-linux-x86_64".to_string(),
+            updater_asset: None,
+            checksums_asset: None,
+            skipped_installers: Vec::new(),
+            update_available: true,
+        };
+        app.start_updater_run(base_check.clone());
+        assert!(!app.runner.is_busy());
+        assert!(app.status_banner.contains("does not contain"));
+
+        // 3. Guard: refuses installer asset name
+        let mut installer_check = base_check.clone();
+        installer_check.updater_asset = Some(ReleaseAsset {
+            name: "DopamineBH-Setup-linux-x86_64".to_string(),
+            browser_download_url: "https://github.com/a/b".to_string(),
+            size: 100,
+        });
+        app.start_updater_run(installer_check);
+        assert!(!app.runner.is_busy());
+        assert!(app
+            .status_banner
+            .contains("Refused to download installer asset"));
+
+        // 4. Local override pointing to missing file -> Finished { ok: false }
+        let mut valid_check = base_check.clone();
+        valid_check.updater_asset = Some(ReleaseAsset {
+            name: "DopamineBH-Updater-linux-x86_64".to_string(),
+            browser_download_url: "http://evil.invalid/updater".to_string(),
+            size: 100,
+        });
+        env.set("DOPAMINE_UPDATER_BIN", base.join("missing_updater"));
+        app.start_updater_run(valid_check.clone());
+        let (_lines, done) = drain_runner(&mut app);
+        let (ok, summary) = done.expect("missing override done");
+        assert!(!ok);
+        assert!(summary.contains("DOPAMINE_UPDATER_BIN not found"));
+
+        // 5. Non-override untrusted download URL -> fails immediately without network
+        env.remove("DOPAMINE_UPDATER_BIN");
+        app.start_updater_run(valid_check.clone());
+        let (_lines, done) = drain_runner(&mut app);
+        let (ok, summary) = done.expect("untrusted download done");
+        assert!(!ok);
+        assert!(summary.contains("Failed to download updater"));
+
+        // 6. Unix mock updater binary + offline curl checksum verification flow
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let mock_up = base.join("mock-updater");
+            fs::write(&mock_up, "#!/bin/sh\necho \"args:$*\"\nexit 0\n").unwrap();
+            fs::set_permissions(&mock_up, fs::Permissions::from_mode(0o755)).unwrap();
+
+            env.set("DOPAMINE_UPDATER_BIN", &mock_up);
+            app.update_deps_opt = false;
+            app.update_rebuild_client_opt = true;
+            app.game_dir = "/tmp/game-dir".to_string();
+            app.launcher_exe = Some(base.join("studio-bin"));
+
+            app.start_updater_run(valid_check.clone());
+            // Busy guard ignores concurrent start_updater_run
+            app.start_updater_run(valid_check.clone());
+            let (lines, done) = drain_runner(&mut app);
+            let (ok, summary) = done.expect("mock updater ok");
+            assert!(ok, "summary={summary} lines={lines:?}");
+            assert!(summary.contains("complete"));
+            let arg_line = lines.iter().find(|l| l.starts_with("args:")).unwrap();
+            assert!(arg_line.contains("--skip-deps"));
+            assert!(arg_line.contains("--rebuild-client"));
+            assert!(arg_line.contains("--game /tmp/game-dir"));
+            assert!(arg_line.contains("--launcher-bin"));
+
+            // Non-zero exit from mock updater
+            let fail_up = base.join("mock-updater-fail");
+            fs::write(&fail_up, "#!/bin/sh\nexit 2\n").unwrap();
+            fs::set_permissions(&fail_up, fs::Permissions::from_mode(0o755)).unwrap();
+            env.set("DOPAMINE_UPDATER_BIN", &fail_up);
+            app.start_updater_run(valid_check.clone());
+            let (_lines, done) = drain_runner(&mut app);
+            let (ok, summary) = done.expect("mock updater fail");
+            assert!(!ok);
+            assert!(summary.contains("exited with code 2"));
+
+            // Offline curl download + SHA-256 verification (missing checksums, fetch err, and PASS)
+            env.remove("DOPAMINE_UPDATER_BIN");
+            let bin_dir = base.join("fake_bin");
+            fs::create_dir_all(&bin_dir).unwrap();
+            let payload_body = "#!/bin/sh\necho downloaded_ran\nexit 0\n";
+            let payload_sha = crate::updater::sha256_bytes(payload_body.as_bytes());
+            let curl_script = format!(
+                "#!/bin/sh\nOUT=\"\"\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = \"-o\" ]; then shift; OUT=\"$1\"; fi\n  shift\ndone\nif [ -n \"$OUT\" ]; then\n  printf '%s' '{payload_body}' > \"$OUT\"\nelse\n  printf '%s  DopamineBH-Updater-linux-x86_64\\n' '{payload_sha}'\nfi\nexit 0\n"
+            );
+            let fake_curl = bin_dir.join("curl");
+            fs::write(&fake_curl, curl_script).unwrap();
+            fs::set_permissions(&fake_curl, fs::Permissions::from_mode(0o755)).unwrap();
+            env.prepend_path(&bin_dir);
+
+            // 6a. Missing checksums asset -> fails closed
+            let mut trusted_no_sums = base_check.clone();
+            trusted_no_sums.updater_asset = Some(ReleaseAsset {
+                name: "DopamineBH-Updater-linux-x86_64".to_string(),
+                browser_download_url:
+                    "https://github.com/Dopamine-Apostols/Dopamine/releases/download/v1.1.0/DopamineBH-Updater-linux-x86_64"
+                        .to_string(),
+                size: 64,
+            });
+            app.start_updater_run(trusted_no_sums.clone());
+            let (_lines, done) = drain_runner(&mut app);
+            assert_eq!(done.map(|(ok, _)| ok), Some(false));
+
+            // 6b. Checksums asset with untrusted URL -> refuses unverified
+            let mut bad_sums_url = trusted_no_sums.clone();
+            bad_sums_url.checksums_asset = Some(ReleaseAsset {
+                name: "SHA256SUMS.txt".to_string(),
+                browser_download_url: "http://evil.invalid/SHA256SUMS.txt".to_string(),
+                size: 64,
+            });
+            app.start_updater_run(bad_sums_url);
+            let (_lines, done) = drain_runner(&mut app);
+            let (ok, summary) = done.expect("bad sums url done");
+            assert!(!ok);
+            assert!(summary.contains("Failed to fetch SHA256SUMS.txt"));
+
+            // 6c. Valid matching checksum -> verifies [PASS] and executes downloaded binary
+            let mut good_all = trusted_no_sums;
+            good_all.checksums_asset = Some(ReleaseAsset {
+                name: "SHA256SUMS.txt".to_string(),
+                browser_download_url:
+                    "https://github.com/Dopamine-Apostols/Dopamine/releases/download/v1.1.0/SHA256SUMS.txt"
+                        .to_string(),
+                size: 64,
+            });
+            app.start_updater_run(good_all);
+            let (lines, done) = drain_runner(&mut app);
+            let (ok, summary) = done.expect("verified download done");
+            assert!(ok, "summary={summary} lines={lines:?}");
+            assert!(lines.iter().any(|l| l.contains("Verified SHA-256")));
+            assert!(lines.iter().any(|l| l == "downloaded_ran"));
+        }
+
+        drop(env);
+        let _ = fs::remove_dir_all(&base);
+    }
 }
