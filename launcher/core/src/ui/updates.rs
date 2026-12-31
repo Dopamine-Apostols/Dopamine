@@ -943,9 +943,10 @@ mod tests {
         assert!(find_text_center(&dlg_out.shapes, "Start Menu").is_some());
         assert!(find_text_center(&dlg_out.shapes, "previous failure").is_some());
 
-        // On Windows, powershell.exe exists and spawns asynchronously even for a missing .ps1;
-        // switch to an uninstaller OS whose shell binary (/bin/bash) is absent on Windows so
-        // Command::spawn() deterministically returns an error across all 3 OSes.
+        // Clear the synthetic error and (on Windows) switch to an uninstaller OS whose shell
+        // binary (/bin/bash) is absent on Windows so Command::spawn() fails deterministically.
+        // Re-render so the dialog height and button coordinates match the active plan.
+        app.uninstall_error = None;
         #[cfg(windows)]
         {
             app.uninstall_plan = UninstallPlan::Script {
@@ -955,6 +956,20 @@ mod tests {
                 separate_data_dir: None,
             };
         }
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| render(ctx, &mut app),
+        );
+        let dlg_out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| render(ctx, &mut app),
+        );
 
         // Click Confirm Uninstall on nonexistent script -> spawn_uninstaller fails and records error
         let confirm_pos =
@@ -963,8 +978,15 @@ mod tests {
         assert!(app.uninstall_error.is_some());
         assert!(app.status_banner.starts_with("Uninstall failed to start:"));
 
-        // Click Cancel -> closes dialog and clears error
-        let cancel_pos = find_text_center(&dlg_out.shapes, "CANCEL").expect("cancel button");
+        // Re-render with the new error banner before measuring Cancel button coordinates
+        let dlg_after = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| render(ctx, &mut app),
+        );
+        let cancel_pos = find_text_center(&dlg_after.shapes, "CANCEL").expect("cancel button");
         let _ = click_at(&ctx, size, cancel_pos, |ctx| render(ctx, &mut app));
         assert!(!app.uninstall_confirm_open);
         assert!(app.uninstall_error.is_none());

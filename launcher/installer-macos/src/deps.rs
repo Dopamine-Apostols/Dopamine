@@ -1345,11 +1345,11 @@ mod tests {
         let err = launch_installed_studio(tmp.path()).unwrap_err();
         assert!(err.contains("Launcher binary not found"));
 
-        let (tx, _rx) = mpsc::channel();
+        let (_tx, _rx) = mpsc::channel::<InstallEvent>();
         #[cfg(not(target_os = "macos"))]
-        assert!(ad_hoc_codesign(tmp.path(), &tx).is_ok());
+        assert!(ad_hoc_codesign(tmp.path(), &_tx).is_ok());
         #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-        assert!(ensure_rosetta(&tx).is_ok());
+        assert!(ensure_rosetta(&_tx).is_ok());
     }
 
     #[test]
