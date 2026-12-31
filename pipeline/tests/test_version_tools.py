@@ -1178,8 +1178,11 @@ class TestPortVersionBuild(unittest.TestCase):
                 files = port_version_build.source_files()
                 rels = [rel.as_posix() for _, rel in files]
                 self.assertEqual(
-                    rels,
-                    ["port/Main.hx", "port/asset.png", "data/runtime/cfg.json", "data/runtime/extra.txt"],
+                    sorted(rels, key=str.lower),
+                    sorted(
+                        ["port/Main.hx", "port/asset.png", "data/runtime/cfg.json", "data/runtime/extra.txt"],
+                        key=str.lower,
+                    ),
                 )
                 # work_root wins over src_root for cfg.json
                 cfg_src = dict((rel.as_posix(), p) for p, rel in files)["data/runtime/cfg.json"]

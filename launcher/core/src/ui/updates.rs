@@ -943,6 +943,19 @@ mod tests {
         assert!(find_text_center(&dlg_out.shapes, "Start Menu").is_some());
         assert!(find_text_center(&dlg_out.shapes, "previous failure").is_some());
 
+        // On Windows, powershell.exe exists and spawns asynchronously even for a missing .ps1;
+        // switch to an uninstaller OS whose shell binary (/bin/bash) is absent on Windows so
+        // Command::spawn() deterministically returns an error across all 3 OSes.
+        #[cfg(windows)]
+        {
+            app.uninstall_plan = UninstallPlan::Script {
+                os_id: "macos".to_string(),
+                script_path: base.join("missing-uninstall.sh"),
+                target_display: r"C:\DopamineBH".to_string(),
+                separate_data_dir: None,
+            };
+        }
+
         // Click Confirm Uninstall on nonexistent script -> spawn_uninstaller fails and records error
         let confirm_pos =
             find_text_center(&dlg_out.shapes, "CONFIRM UNINSTALL").expect("confirm button");

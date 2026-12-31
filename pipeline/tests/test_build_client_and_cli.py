@@ -1140,7 +1140,7 @@ class TestBuildClientPipeline(unittest.TestCase):
 
     def test_build_replay_sim_missing_cached_and_full_build(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            d = Path(td)
+            d = Path(td).resolve()
             work = d / "work"
             out = d / "client"
             work.mkdir()

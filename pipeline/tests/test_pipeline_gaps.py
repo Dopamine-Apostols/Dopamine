@@ -432,7 +432,8 @@ class TestTelemetryGaps(unittest.TestCase):
             )
             existing = root / "telem.json"
             existing.write_text("{}", encoding="utf-8")
-            with mock.patch.object(Path, "stat", side_effect=OSError("stat fail")):
+            with mock.patch.object(Path, "is_file", return_value=True), \
+                    mock.patch.object(Path, "stat", side_effect=OSError("stat fail")):
                 self.assertFalse(
                     telemetry.should_submit(cfg_on, online_mode="official", seconds_arg=None,
                                             telem_path=existing, pre_launch_mtime_ns=1)
@@ -1304,10 +1305,24 @@ class TestLinuxPlatformGaps(unittest.TestCase):
 
             tag_dir = udev / "tags" / linux_plat.SWITCHEROO_DISCRETE_TAG
             tag_dir.mkdir(parents=True)
-            (tag_dir / "c226:1").write_text("", encoding="utf-8")
-            (tag_dir / "+drm:card0-DP-1").write_text("", encoding="utf-8")
+            if os.name == "nt":
+                # ':' is an NTFS Alternate Data Stream separator on Windows; mock tag_dir.iterdir()
+                orig_iterdir = Path.iterdir
+                fake_tags = [mock.Mock(name="c226:1"), mock.Mock(name="+drm:card0-DP-1")]
+                fake_tags[0].name = "c226:1"
+                fake_tags[1].name = "+drm:card0-DP-1"
 
-            gpus = _helpers.REAL_LIST_DRM_GPUS(sysfs, udev)
+                def _iterdir(p: Path):
+                    if p == tag_dir:
+                        return iter(fake_tags)
+                    return orig_iterdir(p)
+
+                with mock.patch.object(Path, "iterdir", _iterdir):
+                    gpus = _helpers.REAL_LIST_DRM_GPUS(sysfs, udev)
+            else:
+                (tag_dir / "c226:1").write_text("", encoding="utf-8")
+                (tag_dir / "+drm:card0-DP-1").write_text("", encoding="utf-8")
+                gpus = _helpers.REAL_LIST_DRM_GPUS(sysfs, udev)
             self.assertEqual([g.card for g in gpus], ["card0", "card1", "card3"])
             self.assertEqual(gpus[0].vendor_name, "Intel")
             self.assertEqual(gpus[1].vendor_name, "AMD")

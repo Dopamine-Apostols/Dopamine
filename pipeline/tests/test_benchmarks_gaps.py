@@ -1274,7 +1274,7 @@ class TestOfficialSubcommandAndHelpers(unittest.TestCase):
 
     def test_steam_proton_helpers(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            d = Path(td)
+            d = Path(td).resolve()
             steam_root = d / "Steam"
             game_dir = steam_root / "steamapps" / "common" / "Brawlhalla"
             game_dir.mkdir(parents=True)

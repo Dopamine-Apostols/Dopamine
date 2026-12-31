@@ -1101,7 +1101,7 @@ class TestAs3ToHaxeCLI(_StateIsolatedTestCase):
 
     def test_cli_convert_cache_hit_no_cache_raw_native_file_and_guards(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_str:
-            tmp = Path(tmp_str)
+            tmp = Path(tmp_str).resolve()
             sample, fake_port, out_dir = self._make_workspace(tmp)
 
             with mock.patch.object(workspace_paths, "port_dir", return_value=fake_port):
@@ -1195,7 +1195,7 @@ class TestAs3ToHaxeCLI(_StateIsolatedTestCase):
 
     def test_cli_summary_check_and_version_dispatch(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_str:
-            tmp = Path(tmp_str)
+            tmp = Path(tmp_str).resolve()
             self._make_workspace(tmp)
 
             # summary
